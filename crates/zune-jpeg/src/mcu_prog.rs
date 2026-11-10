@@ -802,7 +802,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             } else {
                 [(0, 0); MAX_COMPONENTS]
             },
-            dc_seen: self.capture_progressive_dc_seen(),
+            dc_seen:         self.capture_progressive_dc_seen(),
             bitstream_state: stream.snapshot_state()
         })
     }
@@ -1039,8 +1039,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     {
                         return Err(self.suspend_progressive_mcu(stream, transaction, i, j, error));
                     }
-                    if self.progressive_fine_checkpoints_enabled::<B>()
-                        && stream.overread_by() > 0
+                    if self.progressive_fine_checkpoints_enabled::<B>() && stream.overread_by() > 0
                     {
                         return Err(self.suspend_progressive_mcu(
                             stream,
@@ -1142,9 +1141,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         ));
                     }
                 }
-                if self.progressive_fine_checkpoints_enabled::<B>()
-                    && stream.overread_by() > 0
-                {
+                if self.progressive_fine_checkpoints_enabled::<B>() && stream.overread_by() > 0 {
                     return Err(self.suspend_progressive_mcu(
                         stream,
                         transaction,
@@ -1220,9 +1217,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     // libjpeg's no-op handling for the remaining MCUs.
                     return Ok(());
                 }
-                if self.progressive_fine_checkpoints_enabled::<B>()
-                    && stream.overread_by() > 0
-                {
+                if self.progressive_fine_checkpoints_enabled::<B>() && stream.overread_by() > 0 {
                     if let Some((original_data, original_nonzero)) = original {
                         *data = original_data;
                         *nonzero = original_nonzero;
@@ -1413,9 +1408,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         }
                     }
                 }
-                if self.progressive_fine_checkpoints_enabled::<B>()
-                    && stream.overread_by() > 0
-                {
+                if self.progressive_fine_checkpoints_enabled::<B>() && stream.overread_by() > 0 {
                     return Err(self.suspend_progressive_mcu(
                         stream,
                         transaction,
