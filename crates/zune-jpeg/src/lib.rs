@@ -363,6 +363,7 @@ mod marker;
 mod mcu;
 mod mcu_prog;
 mod misc;
+mod pipeline;
 mod scaled;
 mod unsafe_utils;
 mod unsafe_utils_avx2;
