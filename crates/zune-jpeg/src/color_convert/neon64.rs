@@ -71,18 +71,18 @@ unsafe fn convert8(
 unsafe fn ycbcr_to_rgb_baseline_no_clamp(
     y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16]
 ) -> (uint8x16_t, uint8x16_t, uint8x16_t) {
-    // SAFETY: Each input contains the 16 i16 values loaded below, and this module
+    // SAFETY: Each load reads 8 i16 values from an 8-element slice, and this module
     // is compiled only for AArch64 targets where NEON is available.
     unsafe {
         let (r0, g0, b0) = convert8(
-            vld1q_s16(y.as_ptr()),
-            vld1q_s16(cb.as_ptr()),
-            vld1q_s16(cr.as_ptr())
+            vld1q_s16(y[..8].as_ptr()),
+            vld1q_s16(cb[..8].as_ptr()),
+            vld1q_s16(cr[..8].as_ptr())
         );
         let (r1, g1, b1) = convert8(
-            vld1q_s16(y.as_ptr().add(8)),
-            vld1q_s16(cb.as_ptr().add(8)),
-            vld1q_s16(cr.as_ptr().add(8))
+            vld1q_s16(y[8..16].as_ptr()),
+            vld1q_s16(cb[8..16].as_ptr()),
+            vld1q_s16(cr[8..16].as_ptr())
         );
         (
             vcombine_u8(r0, r1),
