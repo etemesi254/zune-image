@@ -1063,7 +1063,7 @@ impl BitStream for BitStreamHuffman {
         }
         return Ok(true);
     }
-    #[allow(clippy::too_many_lines, clippy::op_ref)]
+    #[allow(clippy::too_many_lines)]
     fn decode_mcu_ac_refine<T>(
         &mut self, reader: &mut ZReader<T>, table: &mut HuffmanTable, block: &mut [i16; 64]
     ) -> Result<bool, DecodeErrors>
@@ -1168,16 +1168,16 @@ impl BitStream for BitStreamHuffman {
         if self.eob_run > 0 {
             // only run if block does not consists of purely zeroes
             //
-            // On aarch64, `!= &[0; 63]` is a 126-byte memcmp call per block; OR-ing everything
-            // together is branch-free and compiles to a few vector instructions. Elsewhere the
-            // memcmp stays: the same fold made progressive decodes 16-22% slower on x86_64 Linux.
-            #[cfg(target_arch = "aarch64")]
-            let any_nonzero = block[1..]
+            // Zero the DC term and OR all 64 coefficients together: a whole-block fold
+            // vectorizes cleanly, unlike `&block[1..] != &[0; 63]` (a 126-byte memcmp call)
+            // or a 63-element fold.
+            let dc_term = block[0];
+            block[0] = 0;
+            let any_nonzero = block
                 .iter()
                 .fold(0, |acc, &coefficient| acc | coefficient)
                 != 0;
-            #[cfg(not(target_arch = "aarch64"))]
-            let any_nonzero = &block[1..] != &[0; 63];
+            block[0] = dc_term;
             if any_nonzero {
                 self.refill(reader)?;
 
