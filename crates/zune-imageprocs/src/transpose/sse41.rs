@@ -316,7 +316,7 @@ pub unsafe fn transpose_sse41_u8(
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
     main_dest
-        .par_chunks_mut(BLOCK * dest_w)
+        .chunks_mut(BLOCK * dest_w)
         .enumerate()
         .for_each(|(band_idx, dest_band)| {
             let dest_y_start = band_idx * BLOCK;
@@ -379,7 +379,7 @@ pub unsafe fn transpose_sse_float(
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
     main_dest
-        .par_chunks_mut(BLOCK * dest_w)
+        .chunks_mut(BLOCK * dest_w)
         .enumerate()
         .for_each(|(band_idx, dest_band)| {
             let dest_y_start = band_idx * BLOCK;
