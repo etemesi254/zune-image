@@ -122,8 +122,18 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
     scalar::idct4x4
 }
 
-pub fn choose_idct_1x1_func(_: &DecoderOptions) -> IDCTPtr {
-    // These are simple stores, no alternative implementation for now
+#[allow(unused_variables)]
+pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(feature = "x86")]
+    {
+        if options.use_avx2() {
+            return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
+                // SAFETY: `options.use_avx2()` only returns true if avx2 is supported.
+                unsafe { avx2::idct_avx2_1x1(a, b, c) }
+            };
+        }
+    }
     idct_int_1x1
 }
 

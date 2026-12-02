@@ -1319,6 +1319,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // most cache lines anyways even if we did a partial write with the exact length of the
         // coefficient data which was written into `tmp`.
         let mut clobber_more_than_4x4 = true;
+        #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+        let use_avx2 = self.options.use_avx2();
 
         // A one-component scan consists of individual data units, regardless
         // of whether full-image buffering (PROGRESSIVE) is required.
@@ -1488,14 +1490,48 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             };
 
                             let idct_pos = component.raw_coeff.get_mut(idct_position..).unwrap();
+                            let stride = component.width_stride;
 
                             if len <= 1 {
-                                (self.idct_1x1_func)(tmp, idct_pos, component.width_stride);
+                                #[cfg(all(
+                                    feature = "x86",
+                                    any(target_arch = "x86", target_arch = "x86_64")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_1x1(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                (self.idct_1x1_func)(tmp, idct_pos, stride);
                             } else if len <= 10 {
-                                (self.idct_4x4_func)(tmp, idct_pos, component.width_stride);
+                                #[cfg(all(
+                                    feature = "x86",
+                                    any(target_arch = "x86", target_arch = "x86_64")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_4x4(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                (self.idct_4x4_func)(tmp, idct_pos, stride);
                             } else {
+                                #[cfg(all(
+                                    feature = "x86",
+                                    any(target_arch = "x86", target_arch = "x86_64")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_nonzero(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
                                 //  call idct.
-                                (self.idct_func)(tmp, idct_pos, component.width_stride);
+                                (self.idct_func)(tmp, idct_pos, stride);
                             }
                         }
                     }
