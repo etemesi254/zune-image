@@ -747,4 +747,53 @@ mod test {
             );
         }
     }
+
+    #[test]
+    fn test_neon_idct_4x4_1x1_and_fallback_match_scalar() {
+        use crate::idct::idct_int_1x1;
+        use crate::idct::scalar::{idct4x4, idct_int};
+
+        // 1x1 DC-only across negative, mid, and saturated extremes.
+        for dc in [-4096i32, -1029, -1028, -5, 0, 3, 512, 1020, 4096, 32767] {
+            let mut in_s = [0i32; 64];
+            let mut in_n = [0i32; 64];
+            in_s[0] = dc;
+            in_n[0] = dc;
+            let mut out_s = [0i16; 64];
+            let mut out_n = [0i16; 64];
+            idct_int_1x1(&mut in_s, &mut out_s, 8);
+            unsafe { idct_neon_1x1(&mut in_n, &mut out_n, 8) };
+            assert_eq!(out_n, out_s, "idct_neon_1x1 mismatch for dc={dc}");
+        }
+
+        // 4x4 top-left block (in-range fast path and out-of-range fallback).
+        for scale in [1i32, 37, 500] {
+            let mut in_s = [0i32; 64];
+            for r in 0..4 {
+                for c in 0..4 {
+                    in_s[r * 8 + c] = (((r * 7 + c * 11) as i32) - 20) * scale;
+                }
+            }
+            let mut in_n = in_s;
+            let mut out_s = [0i16; 64];
+            let mut out_n = [0i16; 64];
+            idct4x4(&mut in_s, &mut out_s, 8);
+            unsafe { idct_neon_4x4(&mut in_n, &mut out_n, 8) };
+            assert_eq!(out_n, out_s, "idct_neon_4x4 mismatch for scale={scale}");
+        }
+
+        // Full 8x8 block: normal fast path (|DC|<=4095, |AC|<=511) and fallback (|AC|>511).
+        for scale in [1i32, 11, 200] {
+            let mut in_s = [0i32; 64];
+            for (idx, v) in in_s.iter_mut().enumerate() {
+                *v = ((idx as i32 * 17) % 41 - 20) * scale;
+            }
+            let mut in_n = in_s;
+            let mut out_s = [0i16; 64];
+            let mut out_n = [0i16; 64];
+            idct_int(&mut in_s, &mut out_s, 8);
+            unsafe { idct_neon(&mut in_n, &mut out_n, 8) };
+            assert_eq!(out_n, out_s, "idct_neon mismatch for scale={scale}");
+        }
+    }
 }
