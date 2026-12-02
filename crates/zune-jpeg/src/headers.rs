@@ -195,6 +195,7 @@ where
         }
         // Commit phase: only after the entire body parsed cleanly.
         for (dc_or_ac, index, table) in new_tables {
+            let table = alloc::sync::Arc::new(table);
             if dc_or_ac == 0 {
                 decoder.entropy_tables.dc_huffman[index] = Some(table);
             } else {

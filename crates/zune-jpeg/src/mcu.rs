@@ -1312,13 +1312,24 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
         let z_order = self.z_order;
         let z_scans = &z_order[..usize::from(self.num_scans)];
+        let blocks_in_mcu: usize = z_scans
+            .iter()
+            .map(|&index| {
+                if SAMPLED {
+                    self.components[index].horizontal_sample
+                        * self.components[index].vertical_sample
+                } else {
+                    1
+                }
+            })
+            .sum();
 
         // How much of the head of `tmp` was written by the last MCU decoding? We only check for
-        // two different cases and not all possible outcomes as this is only used to optimize the
+        // three different cases and not all possible outcomes as this is only used to optimize the
         // bytes written in `fill`. Since the clobber happens in UNZIGZAG order we'd be straddling
         // most cache lines anyways even if we did a partial write with the exact length of the
         // coefficient data which was written into `tmp`.
-        let mut clobber_more_than_4x4 = true;
+        let mut prev_len: u16 = 64;
         #[cfg(all(feature = "neon", target_arch = "aarch64"))]
         let use_neon = self.options.use_neon();
 
@@ -1332,6 +1343,187 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         } else {
             mcu_width
         };
+
+        // Fast flat-loop path for the common baseline Huffman case: no restart
+        // markers in this row, no DNL pending, not multi-SOS progressive, not
+        // scaled, and every scan component is needed. Precomputing the flat
+        // per-block descriptor array eliminates the 3-deep nested component/v/h
+        // loop overhead and per-MCU table/bounds checks.
+        if !PROGRESSIVE
+            && B::marker_ends_data()
+            && self.pending_dnl_height.is_none()
+            && self.restart_interval == 0
+            && self.todo > scan_du_width.saturating_sub(start_col)
+            && context.scaled.is_none()
+            && blocks_in_mcu <= 10
+            && z_scans.iter().all(|&k| self.components[k].needed)
+        {
+            #[derive(Clone, Copy)]
+            struct FastBlockDesc {
+                comp_idx: usize,
+                row_base: usize,
+                col_base: usize,
+                col_step: usize,
+                stride:   usize,
+                dc_idx:   usize,
+                ac_idx:   usize
+            }
+
+            let mut fast_blocks = [FastBlockDesc {
+                comp_idx: 0,
+                row_base: 0,
+                col_base: 0,
+                col_step: 8,
+                stride:   8,
+                dc_idx:   0,
+                ac_idx:   0
+            }; 10];
+            let mut n_blocks = 0usize;
+            for &k in z_scans {
+                let comp = &self.components[k];
+                let stride = comp.width_stride;
+                let dc_idx = comp.dc_huff_table % MAX_COMPONENTS;
+                let ac_idx = comp.ac_huff_table % MAX_COMPONENTS;
+                let _ = B::get_dc_ac_tables(&mut self.entropy_tables, dc_idx, ac_idx)?;
+                let v_cnt = if SAMPLED { comp.vertical_sample } else { 1 };
+                let h_cnt = if SAMPLED { comp.horizontal_sample } else { 1 };
+                let col_step = h_cnt * 8;
+                for v_samp in 0..v_cnt {
+                    let row_base = if SAMPLED { stride * (v_samp * 8) } else { 0 };
+                    for h_samp in 0..h_cnt {
+                        fast_blocks[n_blocks] = FastBlockDesc {
+                            comp_idx: k,
+                            row_base,
+                            col_base: if SAMPLED { h_samp * 8 } else { 0 },
+                            col_step,
+                            stride,
+                            dc_idx,
+                            ac_idx
+                        };
+                        n_blocks += 1;
+                    }
+                }
+            }
+            let fast_blocks = &fast_blocks[..n_blocks];
+
+            for j in start_col..scan_du_width {
+                for blk in fast_blocks {
+                    if prev_len <= 1 {
+                        tmp[0] = 0;
+                    } else if prev_len <= 10 {
+                        tmp[..32].fill(0);
+                    } else {
+                        tmp.fill(0);
+                    }
+
+                    let component = &mut self.components[blk.comp_idx];
+                    let (dc_table, ac_table) =
+                        B::get_dc_ac_tables(&mut self.entropy_tables, blk.dc_idx, blk.ac_idx)?;
+                    let qt_table = &component.quantization_table;
+
+                    let fast_len = stream.decode_mcu_block_fast(
+                        &mut self.stream,
+                        dc_table,
+                        ac_table,
+                        qt_table,
+                        tmp,
+                        &mut component.dc_pred,
+                        &mut component.dc_diff
+                    );
+                    let len = if fast_len >= 0 {
+                        fast_len as u16
+                    } else {
+                        let result = if fast_len <= -2 {
+                            stream.decode_mcu_block_resume_ac(
+                                &mut self.stream,
+                                ac_table,
+                                qt_table,
+                                tmp,
+                                fast_len
+                            )
+                        } else {
+                            stream.decode_mcu_block(
+                                &mut self.stream,
+                                dc_table,
+                                ac_table,
+                                qt_table,
+                                tmp,
+                                &mut component.dc_pred,
+                                &mut component.dc_diff
+                            )
+                        };
+                        match result {
+                            Ok(l) => l,
+                            Err(err) => {
+                                if err.is_recoverable_eof() {
+                                    return Err(err);
+                                }
+                                if self.stream.eof()? {
+                                    return Err(DecodeErrors::ExhaustedData);
+                                }
+                                return if self.options.strict_mode() {
+                                    Err(err)
+                                } else {
+                                    error!("{}", err);
+                                    Ok(McuContinuation::Terminate(
+                                        TerminationReason::CorruptEntropy
+                                    ))
+                                };
+                            }
+                        }
+                    };
+
+                    prev_len = len;
+                    let idct_position = blk.row_base + j * blk.col_step + blk.col_base;
+                    let idct_pos = component.raw_coeff.get_mut(idct_position..).unwrap();
+                    let stride = blk.stride;
+
+                    if len <= 1 {
+                        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                        if use_neon {
+                            // SAFETY: use_neon checks CPU support above.
+                            unsafe {
+                                crate::idct::neon::idct_neon_1x1(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
+                        (self.idct_1x1_func)(tmp, idct_pos, stride);
+                    } else if len <= 10 {
+                        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                        if use_neon {
+                            // SAFETY: use_neon checks CPU support above.
+                            unsafe {
+                                crate::idct::neon::idct_neon_4x4(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
+                        (self.idct_4x4_func)(tmp, idct_pos, stride);
+                    } else {
+                        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                        if use_neon {
+                            // SAFETY: use_neon checks CPU support above.
+                            unsafe {
+                                crate::idct::neon::idct_neon_nonzero(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
+                        (self.idct_func)(tmp, idct_pos, stride);
+                    }
+                }
+
+                self.todo = self.todo.wrapping_sub(1);
+                if stream.marker().is_some() && stream.bits_left() == 0 {
+                    if matches!(stream.marker(), Some(Marker::DNL)) && j + 1 < mcu_width {
+                        return Err(DecodeErrors::FormatStatic(
+                            "DNL marker found before the end of an MCU row"
+                        ));
+                    }
+                    break;
+                }
+            }
+
+            return self.check_stream_marker_after_mcu_width(stream, is_last_row, mcu_row);
+        }
 
         for j in start_col..scan_du_width {
             stream.begin_mcu();
@@ -1389,8 +1581,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             // write of a zeroed vector register, which does not have
                             // any branches, instead of a more difficult pattern where
                             // we attempt to overwrite exactly one coefficient.
-                            let clobber_len = if clobber_more_than_4x4 { 64 } else { 32 };
-
                             if PROGRESSIVE {
                                 // Sequential decoders do not clear coefficients
                                 // between repeated component scans. EOB leaves
@@ -1400,8 +1590,12 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                         "Invalid baseline block geometry"
                                     ))?;
                                 tmp.copy_from_slice(previous);
+                            } else if prev_len <= 1 {
+                                tmp[0] = 0;
+                            } else if prev_len <= 10 {
+                                tmp[..32].fill(0);
                             } else {
-                                tmp[..clobber_len].fill(0);
+                                tmp.fill(0);
                             }
 
                             stream.decode_mcu_block(
@@ -1465,7 +1659,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
                         if component_samples_needed {
                             // tmp was only written partially, note that len is in ZigZag order.
-                            clobber_more_than_4x4 = len > 10;
+                            prev_len = len;
 
                             if PROGRESSIVE {
                                 progressive[k][block_offset..][..64].copy_from_slice(tmp);
