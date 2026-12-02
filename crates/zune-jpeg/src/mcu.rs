@@ -1319,6 +1319,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // most cache lines anyways even if we did a partial write with the exact length of the
         // coefficient data which was written into `tmp`.
         let mut clobber_more_than_4x4 = true;
+        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        let use_neon = self.options.use_neon();
 
         // A one-component scan consists of individual data units, regardless
         // of whether full-image buffering (PROGRESSIVE) is required.
@@ -1489,13 +1491,39 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
                             let idct_pos = component.raw_coeff.get_mut(idct_position..).unwrap();
 
+                            let stride = component.width_stride;
+
                             if len <= 1 {
-                                (self.idct_1x1_func)(tmp, idct_pos, component.width_stride);
+                                #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                                if use_neon {
+                                    // SAFETY: use_neon checks CPU support above.
+                                    unsafe {
+                                        crate::idct::neon::idct_neon_1x1(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                (self.idct_1x1_func)(tmp, idct_pos, stride);
                             } else if len <= 10 {
-                                (self.idct_4x4_func)(tmp, idct_pos, component.width_stride);
+                                #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                                if use_neon {
+                                    // SAFETY: use_neon checks CPU support above.
+                                    unsafe {
+                                        crate::idct::neon::idct_neon_4x4(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                (self.idct_4x4_func)(tmp, idct_pos, stride);
                             } else {
+                                #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                                if use_neon {
+                                    // SAFETY: use_neon checks CPU support above.
+                                    unsafe {
+                                        crate::idct::neon::idct_neon_nonzero(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
                                 //  call idct.
-                                (self.idct_func)(tmp, idct_pos, component.width_stride);
+                                (self.idct_func)(tmp, idct_pos, stride);
                             }
                         }
                     }
