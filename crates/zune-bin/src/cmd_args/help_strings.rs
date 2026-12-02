@@ -101,8 +101,7 @@ USAGE EXAMPLES:
   --resize 50%               (Shrinks image to half its size)
 
 RESIZE METHOD:
-Append :METHOD to pick the resampling filter for this resize only, otherwise
---resize-method (default bicubic) is used.
+Append :METHOD to pick the resampling filter, the default is bicubic.
 Methods: lanczos, lanczos2, bilinear, bicubic, catmullrom, mitchell, bspline, hermite, sinc
 
   --resize 800x600:lanczos   (Fit inside 800x600 using Lanczos3)
@@ -171,13 +170,6 @@ while negative values decrease it (washing out the image).
 USAGE EXAMPLES:
   --contrast 20.0   (Increase contrast)
   --contrast -15.0  (Decrease contrast)";
-
-pub const RESIZE_METHOD_HELP: &str = "The algorithm to use when resizing the image.
-
-VALID OPTIONS:
-  Lanczos3, Lanczos2, Bicubic, CatmullRom, Mitchell, BSpline, Hermite, Sinc, Bilinear.
-
-Defaults to Bicubic if not specified.";
 
 pub const DEPTH_HELP: &str = "Change the bit depth of the image (e.g., 8 or 16).
 
@@ -387,9 +379,9 @@ AVAILABLE METHODS (case insensitive):
   Screen   - Inverse multiply, lightening the result.
 
 POSITION:
-Append :POSITION to place the source for this composite only, where POSITION is
-x,y or one of center, top-left, top-right, bottom-left, bottom-right.
-Otherwise --geometry is used, and if that is not given, the top-left corner (0,0).
+Append :POSITION to place the source, where POSITION is x,y or one of
+center, top-left, top-right, bottom-left, bottom-right.
+Without a position, the source is placed at the top-left corner (0,0).
 
 EXAMPLES:
 1. Basic overlay (defaults to top-left corner 0,0):
@@ -529,22 +521,11 @@ EXAMPLES:
 pub const SMUSH_HELP: &str = r#"Joins all images in the current stack into a single image.
 A positive offset creates a gap between images, while a negative offset creates an overlap.
 
-Append :h or :v to choose the direction for this smush only, otherwise
---smush-dir (default horizontal) is used.
+Append :h (horizontal, the default) or :v (vertical) to choose the direction.
 
 Examples:
   --smush -20     (Overlaps images by 20 pixels, side by side)
   --smush 10:v    (Stacks images vertically with a 10 pixel gap)"#;
-
-pub const GEOMETRY_HELP: &str =
-    "Default position used by --composite values that do not include one.
-
-Either x,y in pixels from the top left corner of the destination, or one of
-center, top-left, top-right, bottom-left, bottom-right.
-
-USAGE EXAMPLES:
-  --geometry 100,50
-  --geometry center";
 
 pub const PAD_HELP: &str = "Add a border around the image.
 
