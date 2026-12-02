@@ -487,6 +487,165 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn avx2_row_ycbcr_matches_scalar_across_widths_and_formats() {
+        let options = DecoderOptions::default();
+        if !options.use_avx2() {
+            return;
+        }
+        let mut state = 0x51A7_9E33_u32;
+        let mut next_sample = || -> i16 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as i16
+        };
+
+        for format in [
+            ColorSpace::RGB,
+            ColorSpace::BGR,
+            ColorSpace::RGBA,
+            ColorSpace::BGRA
+        ] {
+            let channels = format.num_components();
+            let row_fn = choose_ycbcr_to_rgb_row_func(format, &options).unwrap();
+            let scalar_fn: ColorConvert16Ptr = match format {
+                ColorSpace::RGB => ycbcr_to_rgb_inner_16_scalar::<false>,
+                ColorSpace::BGR => ycbcr_to_rgb_inner_16_scalar::<true>,
+                ColorSpace::RGBA => ycbcr_to_rgba_inner_16_scalar::<false>,
+                ColorSpace::BGRA => ycbcr_to_rgba_inner_16_scalar::<true>,
+                _ => unreachable!()
+            };
+
+            for width in [16, 17, 23, 31, 32, 33, 47, 48, 49, 64, 65] {
+                let y: Vec<i16> = (0..width + 8).map(|_| next_sample()).collect();
+                let cb: Vec<i16> = (0..width + 8).map(|_| next_sample()).collect();
+                let cr: Vec<i16> = (0..width + 8).map(|_| next_sample()).collect();
+
+                let mut expected = vec![0xA5u8; width * channels + 13];
+                let mut actual = expected.clone();
+
+                let mut x = 0;
+                while x + 16 <= width {
+                    let mut pos = x * channels;
+                    scalar_fn(
+                        y[x..x + 16].try_into().unwrap(),
+                        cb[x..x + 16].try_into().unwrap(),
+                        cr[x..x + 16].try_into().unwrap(),
+                        &mut expected,
+                        &mut pos
+                    );
+                    x += 16;
+                }
+                if x < width {
+                    let tail = width - 16;
+                    let mut pos = tail * channels;
+                    scalar_fn(
+                        y[tail..tail + 16].try_into().unwrap(),
+                        cb[tail..tail + 16].try_into().unwrap(),
+                        cr[tail..tail + 16].try_into().unwrap(),
+                        &mut expected,
+                        &mut pos
+                    );
+                }
+
+                row_fn(&y, &cb, &cr, &mut actual[..width * channels], width);
+                assert_eq!(actual, expected, "format={format:?} width={width}");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    fn avx2_fused_h1v2_matches_scalar_across_widths_and_formats() {
+        use crate::color_convert::avx::ycbcr_h1v2_pair_avx2;
+
+        let options = DecoderOptions::default();
+        if !options.use_avx2() {
+            return;
+        }
+        let mut state = 0x1234_ABCD_u32;
+        let mut next_sample = || -> i16 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as i16
+        };
+
+        for width in [16, 17, 24, 31, 32, 33, 47, 48, 49, 64, 73] {
+            let y_top: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let y_bot: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let cb_in: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let cb_near: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let cb_far: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let cr_in: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let cr_near: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+            let cr_far: Vec<i16> = (0..width).map(|_| next_sample()).collect();
+
+            let cb_top: Vec<i16> = (0..width)
+                .map(|x| (3 * cb_in[x] + cb_near[x] + 1) >> 2)
+                .collect();
+            let cb_bot: Vec<i16> = (0..width)
+                .map(|x| (3 * cb_in[x] + cb_far[x] + 2) >> 2)
+                .collect();
+            let cr_top: Vec<i16> = (0..width)
+                .map(|x| (3 * cr_in[x] + cr_near[x] + 1) >> 2)
+                .collect();
+            let cr_bot: Vec<i16> = (0..width)
+                .map(|x| (3 * cr_in[x] + cr_far[x] + 2) >> 2)
+                .collect();
+
+            for format in [
+                ColorSpace::RGB,
+                ColorSpace::BGR,
+                ColorSpace::RGBA,
+                ColorSpace::BGRA
+            ] {
+                let channels = format.num_components();
+                let row_fn = choose_ycbcr_to_rgb_row_func(format, &options).unwrap();
+                let mut exp_top = vec![0xA5u8; width * channels + 9];
+                let mut exp_bot = vec![0xA5u8; width * channels + 9];
+                row_fn(&y_top, &cb_top, &cr_top, &mut exp_top[..width * channels], width);
+                row_fn(&y_bot, &cb_bot, &cr_bot, &mut exp_bot[..width * channels], width);
+
+                for include_bot in [true, false] {
+                    let mut act_top = vec![0xA5u8; width * channels + 9];
+                    let mut act_bot = vec![0xA5u8; width * channels + 9];
+                    let bot_arg = if include_bot {
+                        Some(&mut act_bot[..width * channels])
+                    } else {
+                        None
+                    };
+                    // SAFETY: options.use_avx2() verified AVX2 support above.
+                    unsafe {
+                        match format {
+                            ColorSpace::BGRA => ycbcr_h1v2_pair_avx2::<4, true>(
+                                &y_top, &y_bot, &cb_in, &cb_near, &cb_far, &cr_in, &cr_near,
+                                &cr_far, &mut act_top[..width * channels], bot_arg, width
+                            ),
+                            ColorSpace::RGBA => ycbcr_h1v2_pair_avx2::<4, false>(
+                                &y_top, &y_bot, &cb_in, &cb_near, &cb_far, &cr_in, &cr_near,
+                                &cr_far, &mut act_top[..width * channels], bot_arg, width
+                            ),
+                            ColorSpace::BGR => ycbcr_h1v2_pair_avx2::<3, true>(
+                                &y_top, &y_bot, &cb_in, &cb_near, &cb_far, &cr_in, &cr_near,
+                                &cr_far, &mut act_top[..width * channels], bot_arg, width
+                            ),
+                            ColorSpace::RGB => ycbcr_h1v2_pair_avx2::<3, false>(
+                                &y_top, &y_bot, &cb_in, &cb_near, &cb_far, &cr_in, &cr_near,
+                                &cr_far, &mut act_top[..width * channels], bot_arg, width
+                            ),
+                            _ => unreachable!()
+                        }
+                    }
+                    assert_eq!(act_top, exp_top, "top format={format:?} width={width}");
+                    if include_bot {
+                        assert_eq!(act_bot, exp_bot, "bot format={format:?} width={width}");
+                    } else {
+                        assert!(act_bot.iter().all(|&b| b == 0xA5));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     #[cfg(not(any(
         all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")),
         all(feature = "neon", target_arch = "aarch64")
