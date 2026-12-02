@@ -121,6 +121,16 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
 
 #[allow(unused_variables)]
 pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(feature = "x86")]
+    {
+        if options.use_avx2() {
+            return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
+                // SAFETY: `options.use_avx2()` only returns true if avx2 is supported.
+                unsafe { avx2::idct_avx2_1x1(a, b, c) }
+            };
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     #[cfg(feature = "neon")]
     {

@@ -1332,6 +1332,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         let mut prev_len: u16 = 64;
         #[cfg(all(feature = "neon", target_arch = "aarch64"))]
         let use_neon = self.options.use_neon();
+        #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+        let use_avx2 = self.options.use_avx2();
 
         // A one-component scan consists of individual data units, regardless
         // of whether full-image buffering (PROGRESSIVE) is required.
@@ -1487,6 +1489,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             }
                             continue;
                         }
+                        #[cfg(all(
+                            feature = "x86",
+                            any(target_arch = "x86", target_arch = "x86_64")
+                        ))]
+                        if use_avx2 {
+                            // SAFETY: use_avx2 checks CPU support above.
+                            unsafe {
+                                crate::idct::avx2::idct_avx2_1x1(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
                         (self.idct_1x1_func)(tmp, idct_pos, stride);
                     } else if len <= 10 {
                         #[cfg(all(feature = "neon", target_arch = "aarch64"))]
@@ -1497,6 +1510,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             }
                             continue;
                         }
+                        #[cfg(all(
+                            feature = "x86",
+                            any(target_arch = "x86", target_arch = "x86_64")
+                        ))]
+                        if use_avx2 {
+                            // SAFETY: use_avx2 checks CPU support above.
+                            unsafe {
+                                crate::idct::avx2::idct_avx2_4x4(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
                         (self.idct_4x4_func)(tmp, idct_pos, stride);
                     } else {
                         #[cfg(all(feature = "neon", target_arch = "aarch64"))]
@@ -1504,6 +1528,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             // SAFETY: use_neon checks CPU support above.
                             unsafe {
                                 crate::idct::neon::idct_neon_nonzero(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
+                        #[cfg(all(
+                            feature = "x86",
+                            any(target_arch = "x86", target_arch = "x86_64")
+                        ))]
+                        if use_avx2 {
+                            // SAFETY: use_avx2 checks CPU support above.
+                            unsafe {
+                                crate::idct::avx2::idct_avx2_nonzero(tmp, idct_pos, stride);
                             }
                             continue;
                         }
@@ -1684,7 +1719,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             };
 
                             let idct_pos = component.raw_coeff.get_mut(idct_position..).unwrap();
-
                             let stride = component.width_stride;
 
                             if len <= 1 {
@@ -1693,6 +1727,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     // SAFETY: use_neon checks CPU support above.
                                     unsafe {
                                         crate::idct::neon::idct_neon_1x1(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                #[cfg(all(
+                                    feature = "x86",
+                                    any(target_arch = "x86", target_arch = "x86_64")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_1x1(tmp, idct_pos, stride);
                                     }
                                     continue;
                                 }
@@ -1706,6 +1751,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     }
                                     continue;
                                 }
+                                #[cfg(all(
+                                    feature = "x86",
+                                    any(target_arch = "x86", target_arch = "x86_64")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_4x4(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
                                 (self.idct_4x4_func)(tmp, idct_pos, stride);
                             } else {
                                 #[cfg(all(feature = "neon", target_arch = "aarch64"))]
@@ -1713,6 +1769,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     // SAFETY: use_neon checks CPU support above.
                                     unsafe {
                                         crate::idct::neon::idct_neon_nonzero(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                #[cfg(all(
+                                    feature = "x86",
+                                    any(target_arch = "x86", target_arch = "x86_64")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_nonzero(tmp, idct_pos, stride);
                                     }
                                     continue;
                                 }
