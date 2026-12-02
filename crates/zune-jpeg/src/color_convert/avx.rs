@@ -367,6 +367,7 @@ pub unsafe fn ycbcr_to_rgb_row_avx2<const BGR: bool>(
 /// # Safety
 /// Caller guarantees AVX2 availability and all input samples in `0..=255`.
 #[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_lines)]
 pub unsafe fn ycbcr_h1v2_pair_avx2<const CHANNELS: usize, const SWAP_RB: bool>(
     y_top: &[i16], y_bot: &[i16], cb_in: &[i16], cb_near: &[i16], cb_far: &[i16], cr_in: &[i16],
     cr_near: &[i16], cr_far: &[i16], out_top: &mut [u8], out_bot: Option<&mut [u8]>, width: usize
@@ -396,7 +397,7 @@ pub unsafe fn ycbcr_h1v2_pair_avx2<const CHANNELS: usize, const SWAP_RB: bool>(
     let cr_near_ptr = cr_near.as_ptr();
     let cr_far_ptr = cr_far.as_ptr();
     let out_top_ptr = out_top.as_mut_ptr();
-    let out_bot_ptr = out_bot.map(|b| b.as_mut_ptr());
+    let out_bot_ptr = out_bot.map(<[u8]>::as_mut_ptr);
 
     let uv_bias = _mm256_set1_epi16(128);
     let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
