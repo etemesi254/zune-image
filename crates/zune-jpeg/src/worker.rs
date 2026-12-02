@@ -12,7 +12,7 @@ use core::cmp::min;
 
 use zune_core::colorspace::ColorSpace;
 
-use crate::color_convert::ycbcr_to_grayscale;
+use crate::color_convert::{ycbcr_to_grayscale, ColorConvertRowPtr};
 use crate::components::{Components, SampleRatios};
 use crate::decoder::{ColorConvert16Ptr, MAX_COMPONENTS};
 use crate::errors::DecodeErrors;
@@ -30,8 +30,8 @@ fn blinn_8x8(in_val: u8, y: u8) -> u8 {
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 pub(crate) fn color_convert(
     unprocessed: &[&[i16]; MAX_COMPONENTS], color_convert_16: ColorConvert16Ptr,
-    input_colorspace: ColorSpace, output_colorspace: ColorSpace, output: &mut [u8], width: usize,
-    padded_width: usize
+    color_convert_row: Option<ColorConvertRowPtr>, input_colorspace: ColorSpace,
+    output_colorspace: ColorSpace, output: &mut [u8], width: usize, padded_width: usize
 ) -> Result<(), DecodeErrors> {
     if input_colorspace.num_components() == 3 && input_colorspace == output_colorspace {
         // sort things like RGB to RGB conversion
@@ -57,6 +57,7 @@ pub(crate) fn color_convert(
                 padded_width,
                 output_colorspace,
                 color_convert_16,
+                color_convert_row,
                 output
             );
         }
@@ -67,6 +68,7 @@ pub(crate) fn color_convert(
                 padded_width,
                 output_colorspace,
                 color_convert_16,
+                color_convert_row,
                 output
             );
         }
@@ -78,6 +80,7 @@ pub(crate) fn color_convert(
                 padded_width,
                 output_colorspace,
                 color_convert_16,
+                color_convert_row,
                 output
             );
         }
@@ -242,7 +245,8 @@ fn copy_removing_padding_generic(
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn color_convert_ycck_to_rgb<const NUM_COMPONENTS: usize>(
     mcu_block: &[&[i16]; MAX_COMPONENTS], width: usize, padded_width: usize,
-    output_colorspace: ColorSpace, color_convert_16: ColorConvert16Ptr, output: &mut [u8]
+    output_colorspace: ColorSpace, color_convert_16: ColorConvert16Ptr,
+    color_convert_row: Option<ColorConvertRowPtr>, output: &mut [u8]
 ) {
     color_convert_ycbcr(
         mcu_block,
@@ -250,6 +254,7 @@ fn color_convert_ycck_to_rgb<const NUM_COMPONENTS: usize>(
         padded_width,
         output_colorspace,
         color_convert_16,
+        color_convert_row,
         output
     );
     for (pix_w, m_w) in output
@@ -288,6 +293,7 @@ fn color_convert_ycck_to_cmyk(
         padded_width,
         ColorSpace::RGB,
         color_convert_16,
+        None,
         &mut rgb
     );
     for ((pix_w, rgb_w), k_w) in output
@@ -346,7 +352,8 @@ fn color_convert_cymk_to_rgb<const NUM_COMPONENTS: usize>(
 )]
 fn color_convert_ycbcr(
     mcu_block: &[&[i16]; MAX_COMPONENTS], width: usize, padded_width: usize,
-    output_colorspace: ColorSpace, color_convert_16: ColorConvert16Ptr, output: &mut [u8]
+    output_colorspace: ColorSpace, color_convert_16: ColorConvert16Ptr,
+    color_convert_row: Option<ColorConvertRowPtr>, output: &mut [u8]
 ) {
     let num_components = output_colorspace.num_components();
 
@@ -380,6 +387,14 @@ fn color_convert_ycbcr(
             // copy to stride
             out[0..width * num_components].copy_from_slice(&temp[0..width * num_components]);
             // next
+            continue;
+        }
+
+        if let Some(convert_row) = color_convert_row {
+            // SAFETY: Selected under the same CPU/options policy as color_convert_16.
+            unsafe {
+                convert_row(y_width, cb_width, cr_width, out, width);
+            }
             continue;
         }
 
