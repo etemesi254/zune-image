@@ -391,10 +391,7 @@ fn color_convert_ycbcr(
         }
 
         if let Some(convert_row) = color_convert_row {
-            // SAFETY: Selected under the same CPU/options policy as color_convert_16.
-            unsafe {
-                convert_row(y_width, cb_width, cr_width, out, width);
-            }
+            convert_row(y_width, cb_width, cr_width, out, width);
             continue;
         }
 
