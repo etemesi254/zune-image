@@ -12,6 +12,7 @@ use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
 use zune_image::core_filters::colorspace::ColorspaceConv;
 use zune_image::core_filters::depth::Depth;
+use zune_image::metadata::AlphaState;
 use zune_imageprocs::append::{Append, AppendDirection};
 use zune_imageprocs::auto_orient::AutoOrient;
 use zune_imageprocs::average::AverageSequence;
@@ -27,6 +28,7 @@ use zune_imageprocs::gamma::Gamma;
 use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
 use zune_imageprocs::mirror::{Mirror, MirrorMode};
+use zune_imageprocs::premul_alpha::PremultiplyAlpha;
 use zune_imageprocs::resize::{Resize, ResizeDimensions, ResizeMethod};
 use zune_imageprocs::rotate::Rotate;
 use zune_imageprocs::spatial::SpatialOps;
@@ -35,9 +37,13 @@ use zune_imageprocs::ssim::SsimDetection;
 use zune_imageprocs::stretch_contrast::StretchContrast;
 use zune_imageprocs::swap::Swap;
 use zune_imageprocs::threshold::{Threshold, ThresholdMethod};
+use zune_imageprocs::transfer_curve::{ConversionType, TransferCurve};
 use zune_imageprocs::transpose::Transpose;
 
 use crate::cmd_args::arg_parsers::IResizeMethod;
+use crate::cmd_parsers::spec::{
+    parse_color_matrix, parse_pad, parse_position, parse_transfer_function, Position,
+};
 
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::smush::{Smush, SmushDirection};
@@ -75,9 +81,6 @@ pub fn parse_options(
                 parsed_ops.push((idx, Box::new(Flip::new(FlipDirection::Horizontal))));
             }
         }
-    } else if argument == "median" {
-        // Just logging for median as in your original snippet
-        debug!("Parsed Median operation");
     } else if argument == "statistic" {
         let values: Vec<&String> = args.get_many::<String>(argument).unwrap().collect();
         let indices: Vec<usize> = args.indices_of(argument).unwrap().collect();
@@ -173,13 +176,22 @@ pub fn parse_options(
             .unwrap_or(ResizeMethod::Bicubic);
 
         for (value, idx) in values.zip(indices) {
-            match parse_geometry(value) {
-                Ok(resize_dims) => {
-                    debug!("Parsed resize op with params: {value}, method: {resizing_method:?} at {idx}");
-                    parsed_ops.push((idx, Box::new(Resize::new(resize_dims, resizing_method))));
+            let (geometry, method) = match value.split_once(':') {
+                Some((geometry, method)) => {
+                    let method = method
+                        .trim()
+                        .parse::<IResizeMethod>()
+                        .map_err(|_| {
+                            format!("Unknown resize method {method:?} in --resize {value}")
+                        })?
+                        .to_resize_method();
+                    (geometry, method)
                 }
-                Err(e) => return Err(e),
-            }
+                None => (value.as_str(), resizing_method),
+            };
+            let resize_dims = parse_geometry(geometry)?;
+            debug!("Parsed resize op with params: {geometry}, method: {method:?} at {idx}");
+            parsed_ops.push((idx, Box::new(Resize::new(resize_dims, method))));
         }
     } else if argument == "depth" {
         let values = args.get_many::<u8>(argument).unwrap();
@@ -210,11 +222,28 @@ pub fn parse_options(
             }
         }
     } else if argument == "exposure" {
-        let values = args.get_many::<f32>(argument).unwrap();
+        let values = args.get_many::<String>(argument).unwrap();
         let indices = args.indices_of(argument).unwrap();
-        for (exposure, idx) in values.zip(indices) {
-            debug!("Parsed exposure argument with value {exposure} at {idx}");
-            parsed_ops.push((idx, Box::new(Exposure::new(*exposure, 0.))));
+        for (value, idx) in values.zip(indices) {
+            let (exposure, black) = match value.split_once(',') {
+                Some((e, b)) => (e, b),
+                None => (value.as_str(), "0"),
+            };
+            let exposure = exposure
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| format!("Could not parse exposure {exposure:?} as a number"))?;
+            let black = black
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| format!("Could not parse black level {black:?} as a number"))?;
+            if !(0.0..=1.0).contains(&black) {
+                return Err(format!(
+                    "Exposure black level should be between 0 and 1, got {black}"
+                ));
+            }
+            debug!("Parsed exposure argument with value {exposure}, black {black} at {idx}");
+            parsed_ops.push((idx, Box::new(Exposure::new(exposure, black))));
         }
     } else if argument == "v-flip" {
         if let Some(indices) = args.indices_of(argument) {
@@ -252,40 +281,42 @@ pub fn parse_options(
             parsed_ops.push((idx, Box::new(Rotate::new(*value))));
         }
     } else if argument == "composite" {
-        if let Some(values) = args.get_many::<String>("composite") {
-            let indices = args.indices_of("composite").unwrap();
-            for (method_str, idx) in values.zip(indices) {
-                let method = match method_str.as_str() {
-                    "Over" => CompositeMethod::Over,
-                    "Src" => CompositeMethod::Src,
-                    "Dst" => CompositeMethod::Dst,
-                    "DstIn" => CompositeMethod::DstIn,
-                    "DstOut" => CompositeMethod::DstOut,
-                    "Screen" => CompositeMethod::Screen,
-                    "Xor" => CompositeMethod::Xor,
-                    "Multiply" => CompositeMethod::Multiply,
-                    "SrcIn" => CompositeMethod::SrcIn,
-                    "SrcOut" => CompositeMethod::SrcOut,
-                    _ => return Err("Unknown composite method".to_string()),
-                };
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
 
-                // NOTE: Grabs single global geometry for simplicity
-                let position = if let Some(geo_str) = args.get_one::<String>("geometry") {
-                    let parts: Vec<&str> = geo_str.split(',').collect();
-                    if parts.len() == 2 {
-                        let x = parts[0].parse().unwrap_or(0);
-                        let y = parts[1].parse().unwrap_or(0);
-                        (x, y)
-                    } else {
-                        return Err("Geometry must be in format x,y".to_string());
-                    }
-                } else {
-                    (0, 0)
-                };
+        let default_position = match args.get_one::<String>("geometry") {
+            Some(geometry) => parse_position(geometry)?,
+            None => Position::At(0, 0),
+        };
 
-                debug!("Parsed composite {method_str} at {idx}");
-                parsed_ops.push((idx, Box::new(Composite::new(method, position))));
-            }
+        for (value, idx) in values.zip(indices) {
+            let (method_str, position) = match value.split_once(':') {
+                Some((method, position)) => (method, parse_position(position)?),
+                None => (value.as_str(), default_position),
+            };
+            let method = match method_str.trim().to_lowercase().as_str() {
+                "over" => CompositeMethod::Over,
+                "src" => CompositeMethod::Src,
+                "dst" => CompositeMethod::Dst,
+                "dstin" => CompositeMethod::DstIn,
+                "dstout" => CompositeMethod::DstOut,
+                "srcin" => CompositeMethod::SrcIn,
+                "srcout" => CompositeMethod::SrcOut,
+                "xor" => CompositeMethod::Xor,
+                "multiply" => CompositeMethod::Multiply,
+                "screen" => CompositeMethod::Screen,
+                _ => {
+                    return Err(format!(
+                        "Unknown composite method {method_str:?}, expected one of Over, Src, Dst, DstIn, DstOut, SrcIn, SrcOut, Xor, Multiply, Screen"
+                    ))
+                }
+            };
+            let composite = match position {
+                Position::At(x, y) => Composite::new(method, (x, y)),
+                Position::Gravity(g) => Composite::new_gravity(method, g),
+            };
+            debug!("Parsed composite {method_str} at {position:?} at {idx}");
+            parsed_ops.push((idx, Box::new(composite)));
         }
     } else if argument == "blend" {
         if let Some(values) = args.get_many::<f32>("blend") {
@@ -341,16 +372,82 @@ pub fn parse_options(
             parsed_ops.push((idx, Box::new(Fx::new(expression))));
         }
     } else if argument == "smush" {
-        let values = args.get_many::<i32>("smush").unwrap();
+        let values = args.get_many::<String>("smush").unwrap();
         let indices = args.indices_of("smush").unwrap();
-        let dir_str = args
+        let default_dir = args
             .get_one::<String>("smush-dir")
-            .map(|s| s.as_str())
-            .unwrap_or("h");
-        for (expression, idx) in values.zip(indices) {
+            .map_or("h", |s| s.as_str());
+        for (value, idx) in values.zip(indices) {
+            let (offset, dir) = match value.split_once(':') {
+                Some((offset, dir)) => (offset, dir.trim()),
+                None => (value.as_str(), default_dir),
+            };
+            let offset = offset.trim().parse::<i32>().map_err(|_| {
+                format!("Could not parse smush offset {offset:?} as a whole number")
+            })?;
+            if !matches!(dir, "h" | "v" | "horizontal" | "vertical") {
+                return Err(format!("Unknown smush direction {dir:?}, use h or v"));
+            }
             info!("Parsed smush operation at {idx}");
-            let direction = SmushDirection::from(dir_str);
-            parsed_ops.push((idx, Box::new(Smush::new(direction, *expression))));
+            parsed_ops.push((idx, Box::new(Smush::new(SmushDirection::from(dir), offset))));
+        }
+    } else if argument == "pad" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let pad = parse_pad(value)?;
+            debug!("Parsed pad {pad:?} at {idx}");
+            parsed_ops.push((idx, Box::new(pad)));
+        }
+    } else if argument == "color-matrix" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let matrix = parse_color_matrix(value)?;
+            debug!("Parsed color matrix {:?} at {idx}", matrix.matrix());
+            parsed_ops.push((idx, Box::new(matrix)));
+        }
+    } else if argument == "premultiply" || argument == "unpremultiply" {
+        let to = if argument == "premultiply" {
+            AlphaState::PreMultiplied
+        } else {
+            AlphaState::NonPreMultiplied
+        };
+        if let Some(indices) = args.indices_of(argument) {
+            for idx in indices {
+                debug!("Parsed {argument} at {idx}");
+                parsed_ops.push((idx, Box::new(PremultiplyAlpha::new(to))));
+            }
+        }
+    } else if argument == "linearize" || argument == "delinearize" {
+        let conversion = if argument == "linearize" {
+            ConversionType::GammaToLinear
+        } else {
+            ConversionType::LinearToGamma
+        };
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let function = parse_transfer_function(value)?;
+            debug!("Parsed {argument} with {function:?} at {idx}");
+            parsed_ops.push((idx, Box::new(TransferCurve::new(function, conversion))));
+        }
+    } else if argument == "hsv-adjust" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let parts = value
+                .split(',')
+                .map(|x| x.trim().parse::<f32>())
+                .collect::<Result<Vec<f32>, _>>()
+                .map_err(|_| format!("Could not parse --hsv-adjust {value:?}, expected HUE,SATURATION,LIGHTNESS e.g. 30,1.2,1.0"))?;
+            let [hue, saturation, lightness] = parts[..] else {
+                return Err(format!(
+                    "--hsv-adjust expects 3 values HUE,SATURATION,LIGHTNESS, got {value:?}"
+                ));
+            };
+            debug!("Parsed hsv adjust {hue},{saturation},{lightness} at {idx}");
+            parsed_ops.push((idx, Box::new(HsvAdjust::new(hue, saturation, lightness))));
         }
     }
 

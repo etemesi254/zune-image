@@ -12,7 +12,6 @@ use zune_imageprocs::affine::AffineTransform;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
 use zune_imageprocs::box_blur::BoxBlur;
 use zune_imageprocs::color_transform::{ColorProfiles, ColorTransform};
-use zune_imageprocs::convolve::Convolve;
 use zune_imageprocs::blur::Blur;
 use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::median::MedianBlur;
@@ -21,6 +20,8 @@ use zune_imageprocs::sharpen::Sharpen;
 use zune_imageprocs::sobel::Sobel;
 use zune_imageprocs::spatial::SpatialOps;
 use zune_imageprocs::spatial_ops::SpatialOperations;
+
+use crate::cmd_parsers::spec::{convolve_from_weights, parse_convolve};
 
 #[allow(clippy::type_complexity)]
 pub fn parse_options(
@@ -76,11 +77,31 @@ pub fn parse_options(
             }
         }
     } else if argument == "convolve" {
-        let values: Vec<f32> = args.get_many::<f32>(argument).unwrap().copied().collect();
-        // Since convolve dynamically eats values, we just grab its first occurrence index
-        if let Some(idx) = args.indices_of(argument).unwrap().next() {
+        let occurrences = args.get_occurrences::<String>(argument).unwrap();
+        let mut indices = args.indices_of(argument).unwrap();
+
+        for occurrence in occurrences {
+            let values: Vec<&String> = occurrence.collect();
+            // indices are per value, the first one marks where this occurrence starts
+            let idx = indices.next().unwrap();
+            for _ in 1..values.len() {
+                indices.next();
+            }
+            let convolve = if let [single] = values[..] {
+                parse_convolve(single)?
+            } else {
+                // older form, one number per argument
+                let weights = values
+                    .iter()
+                    .map(|x| {
+                        x.parse::<f32>()
+                            .map_err(|_| format!("Could not parse convolve value {x:?} as a number"))
+                    })
+                    .collect::<Result<Vec<f32>, String>>()?;
+                convolve_from_weights(weights, 1.0)?
+            };
             debug!("Parsed convolution filter at {idx}");
-            parsed_ops.push((idx, Box::new(Convolve::new(values, 1.0))));
+            parsed_ops.push((idx, Box::new(convolve)));
         }
     } else if argument == "median-blur" {
         let values = args.get_many::<usize>(argument).unwrap();
@@ -97,7 +118,8 @@ pub fn parse_options(
                 "rgb" => ColorProfiles::sRGB,
                 "adobe-rgb" => ColorProfiles::AdobeRgb,
                 "display-p3" => ColorProfiles::DisplayP3,
-                "bt-2020" => ColorProfiles::DisplayP3,
+                "bt-2020" => ColorProfiles::Bt2020,
+                "dci-p3" => ColorProfiles::DciP3,
                 _ => return Err(format!("Unknown color profile: {value}")),
             };
             debug!("Parsed color transform operation at {idx}");
