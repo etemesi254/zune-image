@@ -44,8 +44,6 @@ use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use crate::color_convert::scalar::{CB_FRAC, CR_FRAC, C_G_CB_FRAC, C_G_CR_FRAC, YUV_RND};
-
 pub union YmmRegister {
     // both are 32 when using std::mem::size_of
     mm256: __m256i,
@@ -53,16 +51,314 @@ pub union YmmRegister {
     array: [i16; 16]
 }
 
-const R_AVX_COEF: i32 =
-    i32::from_ne_bytes([CR_FRAC.to_ne_bytes()[0], CR_FRAC.to_ne_bytes()[1], 0, 0]);
-const B_AVX_COEF: i32 =
-    i32::from_ne_bytes([0, 0, CB_FRAC.to_ne_bytes()[0], CB_FRAC.to_ne_bytes()[1]]);
-const G_COEF_AVX_COEF: i32 = i32::from_ne_bytes([
-    C_G_CR_FRAC.to_ne_bytes()[0],
-    C_G_CR_FRAC.to_ne_bytes()[1],
-    C_G_CB_FRAC.to_ne_bytes()[0],
-    C_G_CB_FRAC.to_ne_bytes()[1]
+// Match native 16-bit fixed-point YCbCr -> RGB conversion bit-for-bit:
+//   R = Y + (( 91881 * (Cr - 128) + 32768) >> 16)
+//   G = Y + ((-46802 * (Cr - 128) - 22554 * (Cb - 128) + 32768) >> 16)
+//   B = Y + ((116130 * (Cb - 128) + 32768) >> 16)
+// For all Cb, Cr in 0..=255 (Cb - 128, Cr - 128 in -128..=127):
+//   -46802 = 2 * -23401, -22554 = 2 * -11277, 32768 = 2 * 16384 -> exact (.. + 16384) >> 15
+//   _mm256_mulhrs_epi16(2 * (Cr - 128), 22971) = (91884 * (Cr - 128) + 32768) >> 16 == exact R - Y
+//   _mm256_mulhrs_epi16(2 * (Cb - 128), 29033) = (116132 * (Cb - 128) + 32768) >> 16 == exact B - Y
+const C_G_CB: i16 = -11_277;
+const C_G_CR: i16 = -23_401;
+const C_R_CR: i16 = 22_971;
+const C_B_CB: i16 = 29_033;
+const G_COEF_PACKED: i32 = i32::from_ne_bytes([
+    C_G_CB.to_ne_bytes()[0],
+    C_G_CB.to_ne_bytes()[1],
+    C_G_CR.to_ne_bytes()[0],
+    C_G_CR.to_ne_bytes()[1]
 ]);
+
+#[inline(always)]
+unsafe fn ycbcr_to_rgb_16_vecs_avx2(
+    y_c: __m256i, cb_c: __m256i, cr_c: __m256i, uv_bias: __m256i, r_cr_coeff: __m256i,
+    b_cb_coeff: __m256i, g_coeff: __m256i, g_rnd: __m256i
+) -> (__m256i, __m256i, __m256i) {
+    let cb = _mm256_sub_epi16(cb_c, uv_bias);
+    let cr = _mm256_sub_epi16(cr_c, uv_bias);
+
+    let r_sub_y = _mm256_mulhrs_epi16(_mm256_slli_epi16::<1>(cr), r_cr_coeff);
+    let b_sub_y = _mm256_mulhrs_epi16(_mm256_slli_epi16::<1>(cb), b_cb_coeff);
+
+    let cb_cr_lo = _mm256_unpacklo_epi16(cb, cr);
+    let cb_cr_hi = _mm256_unpackhi_epi16(cb, cr);
+    let g_lo = _mm256_srai_epi32::<15>(_mm256_add_epi32(
+        _mm256_madd_epi16(cb_cr_lo, g_coeff),
+        g_rnd
+    ));
+    let g_hi = _mm256_srai_epi32::<15>(_mm256_add_epi32(
+        _mm256_madd_epi16(cb_cr_hi, g_coeff),
+        g_rnd
+    ));
+    let g_sub_y = _mm256_packs_epi32(g_lo, g_hi);
+
+    let r = _mm256_add_epi16(y_c, r_sub_y);
+    let g = _mm256_add_epi16(y_c, g_sub_y);
+    let b = _mm256_add_epi16(y_c, b_sub_y);
+    (r, g, b)
+}
+
+#[inline(always)]
+unsafe fn store_rgba_16_avx2<const BGRA: bool>(
+    mut r: __m256i, g: __m256i, mut b: __m256i, alpha16: __m256i, dst: *mut u8
+) {
+    if BGRA {
+        core::mem::swap(&mut r, &mut b);
+    }
+    let c = _mm256_packus_epi16(r, g);
+    let d = _mm256_packus_epi16(b, alpha16);
+    let e = _mm256_unpacklo_epi8(c, d);
+    let f = _mm256_unpackhi_epi8(c, d);
+    let g_p = _mm256_unpacklo_epi8(e, f);
+    let h_p = _mm256_unpackhi_epi8(e, f);
+    let out0 = _mm256_permute2x128_si256::<0x20>(g_p, h_p);
+    let out1 = _mm256_permute2x128_si256::<0x31>(g_p, h_p);
+    _mm256_storeu_si256(dst.cast(), out0);
+    _mm256_storeu_si256(dst.add(32).cast(), out1);
+}
+
+#[inline(always)]
+unsafe fn store_rgb_16_avx2<const BGR: bool>(
+    mut r: __m256i, mut g: __m256i, mut b: __m256i, sh_r: __m256i, sh_g: __m256i, sh_b: __m256i,
+    m0: __m256i, m1: __m256i, dst: *mut u8
+) {
+    let zero = _mm256_setzero_si256();
+    r = _mm256_packus_epi16(r, zero);
+    g = _mm256_packus_epi16(g, zero);
+    b = _mm256_packus_epi16(b, zero);
+
+    if BGR {
+        core::mem::swap(&mut r, &mut b);
+    }
+
+    r = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(r);
+    g = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(g);
+    b = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(b);
+
+    let r0 = _mm256_shuffle_epi8(r, sh_r);
+    let g0 = _mm256_shuffle_epi8(g, sh_g);
+    let b0 = _mm256_shuffle_epi8(b, sh_b);
+
+    let p0 = _mm256_blendv_epi8(_mm256_blendv_epi8(r0, g0, m0), b0, m1);
+    let p1 = _mm256_blendv_epi8(_mm256_blendv_epi8(g0, b0, m0), r0, m1);
+    let p2 = _mm256_blendv_epi8(_mm256_blendv_epi8(b0, r0, m0), g0, m1);
+
+    let rgb0 = _mm256_permute2x128_si256::<32>(p0, p1);
+    let rgb1 = _mm256_permute2x128_si256::<48>(p2, p0);
+
+    _mm256_storeu_si256(dst.cast(), rgb0);
+    _mm_storeu_si128(dst.add(32).cast(), _mm256_castsi256_si128(rgb1));
+}
+
+#[inline(always)]
+unsafe fn store_rgb_32_avx2<const BGR: bool>(
+    mut r0: __m256i, g0: __m256i, mut b0: __m256i, mut r1: __m256i, g1: __m256i, mut b1: __m256i,
+    sh_r: __m256i, sh_g: __m256i, sh_b: __m256i, m0: __m256i, m1: __m256i, dst: *mut u8
+) {
+    if BGR {
+        core::mem::swap(&mut r0, &mut b0);
+        core::mem::swap(&mut r1, &mut b1);
+    }
+
+    let r = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(_mm256_packus_epi16(r0, r1));
+    let g = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(_mm256_packus_epi16(g0, g1));
+    let b = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(_mm256_packus_epi16(b0, b1));
+
+    let rs = _mm256_shuffle_epi8(r, sh_r);
+    let gs = _mm256_shuffle_epi8(g, sh_g);
+    let bs = _mm256_shuffle_epi8(b, sh_b);
+
+    let p0 = _mm256_blendv_epi8(_mm256_blendv_epi8(rs, gs, m0), bs, m1);
+    let p1 = _mm256_blendv_epi8(_mm256_blendv_epi8(gs, bs, m0), rs, m1);
+    let p2 = _mm256_blendv_epi8(_mm256_blendv_epi8(bs, rs, m0), gs, m1);
+
+    let rgb0 = _mm256_permute2x128_si256::<0x20>(p0, p1);
+    let rgb1 = _mm256_permute2x128_si256::<0x30>(p2, p0);
+    let rgb2 = _mm256_permute2x128_si256::<0x31>(p1, p2);
+
+    _mm256_storeu_si256(dst.cast(), rgb0);
+    _mm256_storeu_si256(dst.add(32).cast(), rgb1);
+    _mm256_storeu_si256(dst.add(64).cast(), rgb2);
+}
+
+#[inline(always)]
+unsafe fn rgb_pack_consts() -> (__m256i, __m256i, __m256i, __m256i, __m256i) {
+    let sh_r = _mm256_setr_epi8(
+        0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14,
+        9, 4, 15, 10, 5
+    );
+    let sh_g = _mm256_setr_epi8(
+        5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3,
+        14, 9, 4, 15, 10
+    );
+    let sh_b = _mm256_setr_epi8(
+        10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8,
+        3, 14, 9, 4, 15
+    );
+    let m0 = _mm256_setr_epi8(
+        0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
+        0, 0, -1, 0, 0
+    );
+    let m1 = _mm256_setr_epi8(
+        0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
+        -1, 0, 0, -1, 0
+    );
+    (sh_r, sh_g, sh_b, m0, m1)
+}
+
+/// Convert a full row (`width >= 16`) of YCbCr samples to RGBA or BGRA using AVX2.
+///
+/// # Safety
+/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
+#[target_feature(enable = "avx2")]
+pub unsafe fn ycbcr_to_rgba_row_avx2<const BGRA: bool>(
+    y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize
+) {
+    assert!(
+        width >= 16
+            && y.len() >= width
+            && cb.len() >= width
+            && cr.len() >= width
+            && out.len() / 4 >= width
+    );
+    let y_ptr = y.as_ptr();
+    let cb_ptr = cb.as_ptr();
+    let cr_ptr = cr.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+
+    let uv_bias = _mm256_set1_epi16(128);
+    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
+    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
+    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
+    let g_rnd = _mm256_set1_epi32(1 << 14);
+    let alpha16 = _mm256_set1_epi16(255);
+
+    let mut x = 0usize;
+    while x + 16 <= width {
+        let (r, g, b) = ycbcr_to_rgb_16_vecs_avx2(
+            _mm256_loadu_si256(y_ptr.add(x).cast()),
+            _mm256_loadu_si256(cb_ptr.add(x).cast()),
+            _mm256_loadu_si256(cr_ptr.add(x).cast()),
+            uv_bias,
+            r_cr_coeff,
+            b_cb_coeff,
+            g_coeff,
+            g_rnd
+        );
+        store_rgba_16_avx2::<BGRA>(r, g, b, alpha16, out_ptr.add(x * 4));
+        x += 16;
+    }
+    if x < width {
+        let tail = width - 16;
+        let (r, g, b) = ycbcr_to_rgb_16_vecs_avx2(
+            _mm256_loadu_si256(y_ptr.add(tail).cast()),
+            _mm256_loadu_si256(cb_ptr.add(tail).cast()),
+            _mm256_loadu_si256(cr_ptr.add(tail).cast()),
+            uv_bias,
+            r_cr_coeff,
+            b_cb_coeff,
+            g_coeff,
+            g_rnd
+        );
+        store_rgba_16_avx2::<BGRA>(r, g, b, alpha16, out_ptr.add(tail * 4));
+    }
+}
+
+/// Convert a full row (`width >= 16`) of YCbCr samples to RGB or BGR using AVX2.
+///
+/// # Safety
+/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
+#[target_feature(enable = "avx2")]
+pub unsafe fn ycbcr_to_rgb_row_avx2<const BGR: bool>(
+    y: &[i16], cb: &[i16], cr: &[i16], out: &mut [u8], width: usize
+) {
+    assert!(
+        width >= 16
+            && y.len() >= width
+            && cb.len() >= width
+            && cr.len() >= width
+            && out.len() / 3 >= width
+    );
+    let y_ptr = y.as_ptr();
+    let cb_ptr = cb.as_ptr();
+    let cr_ptr = cr.as_ptr();
+    let out_ptr = out.as_mut_ptr();
+
+    let uv_bias = _mm256_set1_epi16(128);
+    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
+    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
+    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
+    let g_rnd = _mm256_set1_epi32(1 << 14);
+    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
+
+    let mut x = 0usize;
+    while x + 32 <= width {
+        let (r0, g0, b0) = ycbcr_to_rgb_16_vecs_avx2(
+            _mm256_loadu_si256(y_ptr.add(x).cast()),
+            _mm256_loadu_si256(cb_ptr.add(x).cast()),
+            _mm256_loadu_si256(cr_ptr.add(x).cast()),
+            uv_bias,
+            r_cr_coeff,
+            b_cb_coeff,
+            g_coeff,
+            g_rnd
+        );
+        let (r1, g1, b1) = ycbcr_to_rgb_16_vecs_avx2(
+            _mm256_loadu_si256(y_ptr.add(x + 16).cast()),
+            _mm256_loadu_si256(cb_ptr.add(x + 16).cast()),
+            _mm256_loadu_si256(cr_ptr.add(x + 16).cast()),
+            uv_bias,
+            r_cr_coeff,
+            b_cb_coeff,
+            g_coeff,
+            g_rnd
+        );
+        store_rgb_32_avx2::<BGR>(
+            r0,
+            g0,
+            b0,
+            r1,
+            g1,
+            b1,
+            sh_r,
+            sh_g,
+            sh_b,
+            m0,
+            m1,
+            out_ptr.add(x * 3)
+        );
+        x += 32;
+    }
+    if x + 16 <= width {
+        let (r, g, b) = ycbcr_to_rgb_16_vecs_avx2(
+            _mm256_loadu_si256(y_ptr.add(x).cast()),
+            _mm256_loadu_si256(cb_ptr.add(x).cast()),
+            _mm256_loadu_si256(cr_ptr.add(x).cast()),
+            uv_bias,
+            r_cr_coeff,
+            b_cb_coeff,
+            g_coeff,
+            g_rnd
+        );
+        store_rgb_16_avx2::<BGR>(r, g, b, sh_r, sh_g, sh_b, m0, m1, out_ptr.add(x * 3));
+        x += 16;
+    }
+    if x < width {
+        let tail = width - 16;
+        let (r, g, b) = ycbcr_to_rgb_16_vecs_avx2(
+            _mm256_loadu_si256(y_ptr.add(tail).cast()),
+            _mm256_loadu_si256(cb_ptr.add(tail).cast()),
+            _mm256_loadu_si256(cr_ptr.add(tail).cast()),
+            uv_bias,
+            r_cr_coeff,
+            b_cb_coeff,
+            g_coeff,
+            g_rnd
+        );
+        store_rgb_16_avx2::<BGR>(r, g, b, sh_r, sh_g, sh_b, m0, m1, out_ptr.add(tail * 3));
+    }
+}
 
 //--------------------------------------------------------------------------------------------------
 // AVX conversion routines
@@ -114,57 +410,15 @@ unsafe fn ycbcr_to_rgb_avx2_1<const BGR: bool>(
     y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
 ) {
     // check if we have enough space to write.
-    let out: &mut [u8; 48] = out.get_mut(*offset..*offset + 48).expect("Slice to small cannot write").try_into().unwrap();
+    let out: &mut [u8; 48] = out
+        .get_mut(*offset..*offset + 48)
+        .expect("Slice to small cannot write")
+        .try_into()
+        .unwrap();
 
-    let (mut r, mut g, mut b) = ycbcr_to_rgb_baseline_no_clamp(y, cb, cr);
-
-    r = _mm256_packus_epi16(r, _mm256_setzero_si256());
-    g = _mm256_packus_epi16(g, _mm256_setzero_si256());
-    b = _mm256_packus_epi16(b, _mm256_setzero_si256());
-
-    if BGR {
-        core::mem::swap(&mut r, &mut b);
-    }
-
-    r = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(r);
-    g = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(g);
-    b = _mm256_permute4x64_epi64::<{ shuffle(3, 1, 2, 0) }>(b);
-
-    let sh_r = _mm256_setr_epi8(
-        0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14,
-        9, 4, 15, 10, 5
-    );
-    let sh_g = _mm256_setr_epi8(
-        5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3,
-        14, 9, 4, 15, 10
-    );
-    let sh_b = _mm256_setr_epi8(
-        10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8, 3, 14, 9, 4, 15, 10, 5, 0, 11, 6, 1, 12, 7, 2, 13, 8,
-        3, 14, 9, 4, 15
-    );
-
-    let r0 = _mm256_shuffle_epi8(r, sh_r);
-    let g0 = _mm256_shuffle_epi8(g, sh_g);
-    let b0 = _mm256_shuffle_epi8(b, sh_b);
-
-    let m0 = _mm256_setr_epi8(
-        0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
-        0, 0, -1, 0, 0
-    );
-    let m1 = _mm256_setr_epi8(
-        0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
-        -1, 0, 0, -1, 0
-    );
-
-    let p0 = _mm256_blendv_epi8(_mm256_blendv_epi8(r0, g0, m0), b0, m1);
-    let p1 = _mm256_blendv_epi8(_mm256_blendv_epi8(g0, b0, m0), r0, m1);
-    let p2 = _mm256_blendv_epi8(_mm256_blendv_epi8(b0, r0, m0), g0, m1);
-
-    let rgb0 = _mm256_permute2x128_si256::<32>(p0, p1);
-    let rgb1 = _mm256_permute2x128_si256::<48>(p2, p0);
-
-    _mm256_storeu_si256(out.as_mut_ptr().cast(), rgb0);
-    _mm_storeu_si128(out[32..].as_mut_ptr().cast(), _mm256_castsi256_si128(rgb1));
+    let (r, g, b) = ycbcr_to_rgb_baseline_no_clamp(y, cb, cr);
+    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
+    store_rgb_16_avx2::<BGR>(r, g, b, sh_r, sh_g, sh_b, m0, m1, out.as_mut_ptr());
 
     *offset += 48;
 }
@@ -180,47 +434,16 @@ unsafe fn ycbcr_to_rgb_avx2_1<const BGR: bool>(
 unsafe fn ycbcr_to_rgb_baseline_no_clamp(
     y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16]
 ) -> (__m256i, __m256i, __m256i) {
-    // Load values into a register
-    //
-    let y_c = _mm256_loadu_si256(y.as_ptr().cast());
-    let cb_c = _mm256_loadu_si256(cb.as_ptr().cast());
-    let cr_c = _mm256_loadu_si256(cr.as_ptr().cast());
-
-    // Here we want to use _mm256_madd_epi16 to perform 2 multiplications
-    // and one addition per instruction.
-
-    // At first, we have to pack i16 U and V that stores u8 into one u8 [U,V]
-    // then zero extend, and keep in mind that lanes is already been permuted.
-
-    let cr_coeff = _mm256_set1_epi32(R_AVX_COEF);
-    let cb_coeff = _mm256_set1_epi32(B_AVX_COEF);
-    let cg_coeff = _mm256_set1_epi32(G_COEF_AVX_COEF);
-    let v_rnd = _mm256_set1_epi32(YUV_RND);
-    let uv_bias = _mm256_set1_epi16(128);
-
-    // UV in memory because x86/x86_64 is always little endian
-    let v_0 = _mm256_slli_epi16::<8>(cb_c);
-    let u_v_8 = _mm256_or_si256(v_0, cr_c);
-
-    let u_v_lo = _mm256_sub_epi16(_mm256_unpacklo_epi8(u_v_8, _mm256_setzero_si256()), uv_bias);
-    let u_v_hi = _mm256_sub_epi16(_mm256_unpackhi_epi8(u_v_8, _mm256_setzero_si256()), uv_bias);
-    // Split whole chroma contributions from the 16-bit fractions so every
-    // coefficient still fits the signed 16-bit multiply-add lanes.
-    let fraction = |coefficients| {
-        let low = _mm256_add_epi32(_mm256_madd_epi16(u_v_lo, coefficients), v_rnd);
-        let high = _mm256_add_epi32(_mm256_madd_epi16(u_v_hi, coefficients), v_rnd);
-        _mm256_packs_epi32(_mm256_srai_epi32::<16>(low), _mm256_srai_epi32::<16>(high))
-    };
-    let cb = _mm256_sub_epi16(cb_c, uv_bias);
-    let cr = _mm256_sub_epi16(cr_c, uv_bias);
-    let r = _mm256_add_epi16(_mm256_add_epi16(y_c, cr), fraction(cr_coeff));
-    let g = _mm256_add_epi16(_mm256_sub_epi16(y_c, cr), fraction(cg_coeff));
-    let b = _mm256_add_epi16(
-        _mm256_add_epi16(y_c, _mm256_slli_epi16::<1>(cb)),
-        fraction(cb_coeff)
-    );
-
-    return (r, g, b);
+    ycbcr_to_rgb_16_vecs_avx2(
+        _mm256_loadu_si256(y.as_ptr().cast()),
+        _mm256_loadu_si256(cb.as_ptr().cast()),
+        _mm256_loadu_si256(cr.as_ptr().cast()),
+        _mm256_set1_epi16(128),
+        _mm256_set1_epi16(C_R_CR),
+        _mm256_set1_epi16(C_B_CB),
+        _mm256_set1_epi32(G_COEF_PACKED),
+        _mm256_set1_epi32(1 << 14)
+    )
 }
 
 #[inline(always)]
@@ -247,54 +470,18 @@ pub fn ycbcr_to_bgra_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-#[rustfmt::skip]
 unsafe fn ycbcr_to_rgba_unsafe<const BGRA: bool>(
-    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16],
-    out: &mut [u8],
-    offset: &mut usize,
-)
-{
+    y: &[i16; 16], cb: &[i16; 16], cr: &[i16; 16], out: &mut [u8], offset: &mut usize
+) {
     // check if we have enough space to write.
-    let tmp:& mut [u8; 64] = out.get_mut(*offset..*offset + 64).expect("Slice to small cannot write").try_into().unwrap();
+    let tmp: &mut [u8; 64] = out
+        .get_mut(*offset..*offset + 64)
+        .expect("Slice to small cannot write")
+        .try_into()
+        .unwrap();
 
-    let (mut r, g, mut b) = ycbcr_to_rgb_baseline_no_clamp(y, cb, cr);
-
-    if BGRA {
-        core::mem::swap(&mut r, &mut b);
-    }
-
-    // set alpha channel to 255 for opaque
-
-    // And no these comments were not from me pressing the keyboard
-
-    // Pack the integers into u8's using unsigned saturation.
-    let c = _mm256_packus_epi16(r, g); //aaaaa_bbbbb_aaaaa_bbbbbb
-    let d = _mm256_packus_epi16(b, _mm256_set1_epi16(255)); // cccccc_dddddd_ccccccc_ddddd
-    // transpose_u16 and interleave channels
-    let e = _mm256_unpacklo_epi8(c, d); //ab_ab_ab_ab_ab_ab_ab_ab
-    let f = _mm256_unpackhi_epi8(c, d); //cd_cd_cd_cd_cd_cd_cd_cd
-    // final transpose_u16
-    let g = _mm256_unpacklo_epi8(e, f); //abcd_abcd_abcd_abcd_abcd
-    let h = _mm256_unpackhi_epi8(e, f);
-    
-    // undo packus shuffling...
-    let i = _mm256_permute2x128_si256::<{ shuffle(3, 2, 1, 0) }>(g, h);
-    
-    let j = _mm256_permute2x128_si256::<{ shuffle(1, 2, 3, 0) }>(g, h);
-    
-    let k = _mm256_permute2x128_si256::<{ shuffle(3, 2, 0, 1) }>(g, h);
-    
-    let l = _mm256_permute2x128_si256::<{ shuffle(0, 3, 2, 1) }>(g, h);
-    
-    let m = _mm256_blend_epi32::<0b1111_0000>(i, j);
-    
-    let n = _mm256_blend_epi32::<0b1111_0000>(k, l);
-    
-    // Store
-    // Use streaming instructions to prevent polluting the cache?
-    _mm256_storeu_si256(tmp.as_mut_ptr().cast(), m);
-    
-    _mm256_storeu_si256(tmp[32..].as_mut_ptr().cast(), n);
+    let (r, g, b) = ycbcr_to_rgb_baseline_no_clamp(y, cb, cr);
+    store_rgba_16_avx2::<BGRA>(r, g, b, _mm256_set1_epi16(255), tmp.as_mut_ptr());
 
     *offset += 64;
 }

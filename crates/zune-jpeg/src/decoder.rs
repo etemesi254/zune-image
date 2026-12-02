@@ -27,7 +27,9 @@ use crate::bitstream::{BitStreamHuffman, BitstreamStateSnapshot};
 #[cfg(feature = "arith")]
 use crate::bitstream_arith::{ArithACTables, ArithDCTables, BitStreamArithmetic};
 use crate::cancel::{CancelCheck, Debounced, CANCEL_POLL_INTERVAL_MCUS};
-use crate::color_convert::choose_ycbcr_to_rgb_convert_func;
+use crate::color_convert::{
+    choose_ycbcr_to_rgb_convert_func, choose_ycbcr_to_rgb_row_func, ColorConvertRowPtr
+};
 use crate::components::{ComponentID, Components, SampleRatios};
 use crate::errors::{DecodeErrors, UnsupportedSchemes};
 #[cfg(feature = "arith")]
@@ -380,7 +382,9 @@ pub struct JpegDecoder<T> {
     pub(crate) idct_4x4_func:    IDCTPtr,
     pub(crate) idct_1x1_func:    IDCTPtr,
     // Color convert function which acts on 16 YCbCr values
-    pub(crate) color_convert_16: ColorConvert16Ptr,
+    pub(crate) color_convert_16:  ColorConvert16Ptr,
+    // Optional row-level YCbCr->RGB/BGR/RGBA/BGRA converter
+    pub(crate) color_convert_row: Option<ColorConvertRowPtr>,
     pub(crate) z_order:          [usize; MAX_COMPONENTS],
     /// restart markers
     pub(crate) restart_interval: usize,
@@ -2168,11 +2172,13 @@ where
             )
             .unwrap();
         }
+        self.color_convert_row = choose_ycbcr_to_rgb_row_func(out_colorspace, &self.options);
     }
 
     #[allow(clippy::redundant_field_names)]
     fn default(options: DecoderOptions, buffer: T) -> Self {
         let color_convert = choose_ycbcr_to_rgb_convert_func(ColorSpace::RGB, &options).unwrap();
+        let color_convert_row = choose_ycbcr_to_rgb_row_func(ColorSpace::RGB, &options);
         JpegDecoder {
             info:                        ImageInfo::default(),
             qt_tables:                   [None, None, None, None],
@@ -2215,6 +2221,7 @@ where
             idct_4x4_func:               choose_idct_4x4_func(&options),
             idct_1x1_func:               choose_idct_1x1_func(&options),
             color_convert_16:            color_convert,
+            color_convert_row:           color_convert_row,
             input_colorspace:            ColorSpace::YCbCr,
             adobe_transform:             None,
             is_jfif:                     false,
