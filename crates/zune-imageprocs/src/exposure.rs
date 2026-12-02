@@ -71,9 +71,9 @@ impl Exposure {
     ///    Common range is from -3.0 to 3.0. Default should be 1.0
     ///
     /// - black: Set black level correction,should be between 0.0 and 1.0,
-    /// it will be scaled appropriately depending on image depth. E.g
-    /// for a depth of 8 it will be multiplied by 255, and for a depth of 16, by
-    /// 65535
+    ///   it will be scaled appropriately depending on image depth. E.g
+    ///   for a depth of 8 it will be multiplied by 255, and for a depth of 16, by
+    ///   65535
     ///
     #[must_use]
     pub fn new(exposure: f32, black: f32) -> Exposure {

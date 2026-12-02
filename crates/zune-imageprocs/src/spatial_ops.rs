@@ -27,6 +27,11 @@ pub enum SpatialOperations {
 }
 
 impl SpatialOperations {
+    /// Parse an operation name: `contrast`, `maximum`/`max`, `gradient`,
+    /// `minimum`/`min` or `mean`/`avg`.
+    ///
+    /// # Errors
+    /// Returns a message listing the accepted names if `input` is not one of them.
     pub fn from_string_result(input: &str) -> Result<Self, String> {
         match input
         {

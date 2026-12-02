@@ -127,7 +127,7 @@ fn horizontal_blur_region_fast_out_u8(region: &mut PlanarRegionOut<'_, u8>, radi
                             &mut out_rows,
                             width,
                             radius,
-                        )
+                        );
                     }
                     continue;
                 }

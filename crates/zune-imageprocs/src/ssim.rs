@@ -1,4 +1,6 @@
-use rayon::prelude::*;
+//! Structural similarity (SSIM) between two images.
+//!
+//! See [`SsimDetection`].
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +17,7 @@ use crate::blur::Blur;
 #[allow(clippy::type_complexity)]
 pub struct SsimDetection {
     sigma: f32,
+    /// Filled after execution with the per-channel SSIM scores and their mean.
     pub output_scores: Arc<Mutex<Option<(Vec<f32>, f32)>>>,
 }
 
@@ -25,6 +28,7 @@ impl Default for SsimDetection {
 }
 
 impl SsimDetection {
+    /// Create an SSIM measurement using a gaussian window with sigma `1.5`.
     #[must_use]
     pub fn new() -> Self {
         SsimDetection {
@@ -33,6 +37,8 @@ impl SsimDetection {
         }
     }
 
+    /// A shared handle to [`output_scores`](Self::output_scores), so the result can be read
+    /// after the operation has been moved into a pipeline.
     #[must_use]
     #[allow(clippy::type_complexity)]
     pub fn get_output_ptr(&self) -> Arc<Mutex<Option<(Vec<f32>, f32)>>> {

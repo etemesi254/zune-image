@@ -58,6 +58,10 @@ pub struct Contrast {
 }
 
 impl Contrast {
+    /// Create a contrast filter.
+    ///
+    /// `contrast` is typically between `-255.0` (flat grey) and `255.0` (maximum
+    /// contrast); `0.0` leaves the image unchanged.
     #[must_use]
     pub fn new(contrast: f32) -> Contrast {
         Contrast { contrast }
@@ -128,7 +132,10 @@ impl OperationsTrait for Contrast {
 // LUT Generation
 // -----------------------------------------------------------------------
 
+/// Build the 8-bit lookup table for a contrast correlation factor
+/// (`F` in the module docs), for use with [`contrast_u8`].
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+#[must_use]
 pub fn build_lut_u8(factor: f32) -> [u8; 256] {
     let mut lut = [0_u8; 256];
     for (i, item) in lut.iter_mut().enumerate() {
@@ -138,7 +145,10 @@ pub fn build_lut_u8(factor: f32) -> [u8; 256] {
     lut
 }
 
+/// Build the 16-bit lookup table (65536 entries) for a contrast correlation
+/// factor, for use with [`contrast_u16`].
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+#[must_use]
 pub fn build_lut_u16(factor: f32) -> Vec<u16> {
     let mut lut = vec![0_u16; 65536];
     for (i, item) in lut.iter_mut().enumerate() {
@@ -153,18 +163,22 @@ pub fn build_lut_u16(factor: f32) -> Vec<u16> {
 // Execution Functions
 // -----------------------------------------------------------------------
 
+/// Apply a contrast lookup table from [`build_lut_u8`] to a channel in place.
 pub fn contrast_u8(channel: &mut [u8], lut: &[u8; 256]) {
     for pix in channel {
         *pix = lut[*pix as usize];
     }
 }
 
+/// Apply a contrast lookup table from [`build_lut_u16`] to a channel in place.
 pub fn contrast_u16(channel: &mut [u16], lut: &[u16]) {
     for pix in channel {
         *pix = lut[*pix as usize];
     }
 }
 
+/// Apply a contrast correlation factor to a normalized (`0.0..=1.0`) channel in place,
+/// pivoting around `0.5` and clamping the result.
 pub fn contrast_f32(channel: &mut [f32], factor: f32) {
     for pix in channel {
         // The midpoint for normalized f32 is 0.5

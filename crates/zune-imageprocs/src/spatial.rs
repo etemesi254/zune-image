@@ -1,3 +1,6 @@
+//! Neighborhood statistics filters (minimum, maximum, mean, gradient, contrast).
+//!
+//! See [`SpatialOps`].
 use crate::spatial_ops::{
     find_contrast, find_gradient, find_max, find_mean, find_min, SpatialOperations,
 };
@@ -9,12 +12,19 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionOut;
 use zune_image::traits::OperationsTrait;
 
+/// Replace each pixel with a statistic (minimum, maximum, mean, …) of its
+/// neighborhood.
+///
+/// The neighborhood is the `(2 * radius + 1)²` window around the pixel; see
+/// [`SpatialOperations`] for the statistics available. Alpha is left untouched.
+/// Supports 8- and 16-bit images.
 pub struct SpatialOps {
     radius: usize,
     operation: SpatialOperations,
 }
 
 impl SpatialOps {
+    /// Create a spatial filter computing `operation` over a window of `radius`.
     #[must_use]
     pub fn new(radius: usize, operation: SpatialOperations) -> SpatialOps {
         SpatialOps { radius, operation }
@@ -63,6 +73,7 @@ impl OperationsTrait for SpatialOps {
         &[BitType::U8, BitType::U16]
     }
 }
+/// Apply a [`SpatialOperations`] statistic over a `radius` window to one region.
 pub fn spatial_region<T>(
     region: &mut PlanarRegionOut<'_, T>, radius: usize, operations: SpatialOperations,
 ) where

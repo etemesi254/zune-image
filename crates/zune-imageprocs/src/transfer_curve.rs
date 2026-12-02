@@ -1,3 +1,7 @@
+//! Transfer functions (sRGB, Rec. 709, PQ, HLG, …) and conversion between
+//! gamma-encoded and linear-light pixels.
+//!
+//! See [`TransferCurve`] and [`TransferFunction`].
 mod trc;
 
 pub use trc::TransferFunction;
@@ -8,9 +12,12 @@ use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
 
+/// Direction of a [`TransferCurve`] conversion.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ConversionType {
+    /// Decode gamma-encoded samples to linear light
     GammaToLinear,
+    /// Encode linear-light samples with the transfer function
     LinearToGamma,
 }
 /// Applies a color space transfer curve (gamma correction/linearization) to an image.
@@ -53,6 +60,8 @@ pub struct TransferCurve {
     conversion_type: ConversionType,
 }
 impl TransferCurve {
+    /// Create a conversion using `transfer_function` in the given direction.
+    #[must_use]
     pub fn new(transfer_function: TransferFunction, conversion_type: ConversionType) -> Self {
         Self {
             transfer_function,
@@ -151,8 +160,9 @@ impl OperationsTrait for TransferCurve {
         &[BitType::U8, BitType::U16, BitType::F32]
     }
 }
+/// An 8-bit lookup table that decodes gamma-encoded values to linear light.
 #[must_use]
-pub fn build_8_bit_gamma_to_linear_lut_table(transfer_function: TransferFunction) -> [u8; 256] {
+fn build_8_bit_gamma_to_linear_lut_table(transfer_function: TransferFunction) -> [u8; 256] {
     let mut lut_table = [0u8; 256];
     for (i, item) in lut_table.iter_mut().enumerate() {
         *item = (transfer_function.linearize(i as f32 * (1. / 255.0)) * 255.).min(255.).round() as u8;
@@ -160,8 +170,9 @@ pub fn build_8_bit_gamma_to_linear_lut_table(transfer_function: TransferFunction
     lut_table
 }
 
+/// An 8-bit lookup table that encodes linear-light values with the transfer function.
 #[must_use]
-pub fn build_8_bit_linear_to_gamma_lut_table(transfer_function: TransferFunction) -> [u8; 256] {
+fn build_8_bit_linear_to_gamma_lut_table(transfer_function: TransferFunction) -> [u8; 256] {
     let mut lut_table = [0u8; 256];
     for (i, item) in lut_table.iter_mut().enumerate() {
         *item = (transfer_function.gamma(i as f32 * (1. / 255.0)) * 255.).min(255.).round() as u8;

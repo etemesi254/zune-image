@@ -1,3 +1,6 @@
+//! Per-pixel math expressions.
+//!
+//! Requires the `fx` feature. See [`Fx`].
 #![cfg(feature = "exmex")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 use exmex::prelude::*;

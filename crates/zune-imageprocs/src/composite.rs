@@ -1,3 +1,6 @@
+//! Composite one image onto another with Porter-Duff operators and blend modes.
+//!
+//! See [`Composite`] and [`CompositeMethod`].
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -5,7 +8,8 @@ use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
 use crate::traits::NumOps;
-use crate::utils::{calculate_gravity, Gravity};
+use crate::utils::calculate_gravity;
+pub use crate::utils::Gravity;
 
 /// Composite method to use when composing two images together.
 ///
@@ -56,6 +60,33 @@ pub enum CompositeMethod {
     Screen,
 }
 
+/// Composite one image onto another.
+///
+/// The source is drawn onto the destination at a fixed position ([`Composite::new`])
+/// or one given by a [`Gravity`] ([`Composite::new_gravity`]). Both images must share
+/// the same depth and colorspace; the source may be any size and is clipped to the
+/// destination.
+///
+/// There are two ways to run it:
+/// - [`Composite::composite`] with the source borrowed, so it can be reused
+///   (e.g. a watermark drawn onto many images).
+/// - [`execute_multiple`](OperationsTrait::execute_multiple) on an image stack: the
+///   top image is the source and is drawn onto the image below it.
+///
+/// # Example
+/// ```
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_image::image::Image;
+/// use zune_imageprocs::composite::{Composite, CompositeMethod, Gravity};
+///
+/// let logo = Image::fill(0_u8, ColorSpace::RGBA, 16, 16);
+/// let op = Composite::new_gravity(CompositeMethod::Over, Gravity::BottomRight);
+///
+/// for _ in 0..3 {
+///     let mut photo = Image::fill(255_u8, ColorSpace::RGBA, 64, 64);
+///     op.composite(&logo, &mut photo).unwrap();
+/// }
+/// ```
 #[allow(clippy::struct_field_names)]
 pub struct Composite {
     geometry: Option<(usize, usize)>,
@@ -88,6 +119,36 @@ impl Composite {
             gravity: Some(gravity),
             composite_method,
         }
+    }
+
+    /// Draw `source` onto `destination` in place.
+    ///
+    /// `source` is only borrowed, so the same image can be composited onto many
+    /// destinations without cloning it. `destination` keeps its size.
+    ///
+    /// # Errors
+    /// Returns an error if the two images differ in depth or colorspace.
+    pub fn composite(&self, source: &Image, destination: &mut Image) -> Result<(), ImageErrors> {
+        if destination.depth() != source.depth() {
+            return Err(ImageErrors::GenericStr(
+                "Image depths do not match for composite",
+            ));
+        }
+
+        if destination.colorspace() != source.colorspace() {
+            return Err(ImageErrors::GenericString(format!(
+                "Image colorspace does not match for composite src image = {:?}, dst_image = {:?}",
+                source.colorspace(),
+                destination.colorspace()
+            )));
+        }
+
+        let (x, y) = match (self.gravity, self.geometry) {
+            (Some(gravity), _) => calculate_gravity(source, destination, gravity),
+            (None, Some(position)) => position,
+            (None, None) => unreachable!("Composite is always built with a position or gravity"),
+        };
+        composite_two_images(source, destination, x, y, self.composite_method)
     }
 }
 
@@ -141,30 +202,7 @@ impl OperationsTrait for Composite {
 
         let src_image = images.pop().unwrap();
         let dst_image = images.last_mut().unwrap();
-
-        // Confirm compatibility
-        if dst_image.depth() != src_image.depth() {
-            return Err(ImageErrors::GenericStr(
-                "Image depths do not match for composite",
-            ));
-        }
-
-        if dst_image.colorspace() != src_image.colorspace() {
-            return Err(ImageErrors::GenericString(format!(
-                "Image colorspace does not match for composite src image = {:?}, dst_image = {:?}",
-                src_image.colorspace(),
-                dst_image.colorspace()
-            )));
-        }
-
-        let dims = if let Some(gravity) = self.gravity {
-            calculate_gravity(&src_image, dst_image, gravity)
-        } else if let Some(geometry) = self.geometry {
-            geometry
-        } else {
-            unreachable!()
-        };
-        composite_two_images(&src_image, dst_image, dims.0, dims.1, self.composite_method)
+        self.composite(&src_image, dst_image)
     }
 }
 
@@ -181,7 +219,7 @@ fn composite_two_images(
             // Safely extract all immutable source channels upfront
             let src_channels: Vec<&[u8]> = src_image.frames_ref()[0] // Assuming single frame for brevity
                 .channels_ref(colorspace, false)
-                .into_iter()
+                .iter()
                 .map(|ch| ch.reinterpret_as().unwrap())
                 .collect();
 
@@ -202,7 +240,7 @@ fn composite_two_images(
             // Safely extract all immutable source channels upfront
             let src_channels: Vec<&[u16]> = src_image.frames_ref()[0] // Assuming single frame for brevity
                 .channels_ref(colorspace, false)
-                .into_iter()
+                .iter()
                 .map(|ch| ch.reinterpret_as().unwrap())
                 .collect();
 
@@ -223,7 +261,7 @@ fn composite_two_images(
             // Safely extract all immutable source channels upfront
             let src_channels: Vec<&[f32]> = src_image.frames_ref()[0] // Assuming single frame for brevity
                 .channels_ref(colorspace, false)
-                .into_iter()
+                .iter()
                 .map(|ch| ch.reinterpret_as().unwrap())
                 .collect();
 

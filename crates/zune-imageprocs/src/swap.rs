@@ -1,3 +1,6 @@
+//! Swap two images on the stack.
+//!
+//! See [`Swap`].
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -5,13 +8,14 @@ use zune_image::traits::OperationsTrait;
 
 /// Swap images in the stack
 ///
-/// This uses [core::slice::swap] so panics if the indices are out of bounds
+/// This uses [`slice::swap`] so panics if the indices are out of bounds
 ///
 pub struct Swap {
     a: usize,
     b: usize,
 }
 impl Swap {
+    /// Create an operation swapping the images at stack indices `a` and `b`.
     #[must_use] 
     pub fn new(a: usize, b: usize) -> Self {
         Self { a, b }

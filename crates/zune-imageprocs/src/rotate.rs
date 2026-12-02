@@ -21,6 +21,8 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::OperationsTrait;
 
+/// The `(width, height)` of the bounding box that holds a `width × height`
+/// image after rotating it by `angle` degrees. Multiples of 90° are exact.
 #[must_use]
 pub fn get_rotated_dimensions(width: usize, height: usize, angle: f32) -> (usize, usize) {
     let angle = angle % 360.0;

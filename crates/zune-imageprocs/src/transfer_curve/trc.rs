@@ -341,6 +341,8 @@ pub enum TransferFunction {
     HLG,
 }
 
+/// Maps an index to a transfer function in declaration order
+/// (`0` = [`Srgb`](Self::Srgb) … `12` = [`HLG`](Self::HLG)); out-of-range values give `Srgb`.
 impl From<u8> for TransferFunction {
     #[inline]
     fn from(value: u8) -> Self {
@@ -353,10 +355,10 @@ impl From<u8> for TransferFunction {
             6 => TransferFunction::Log100Sqrt10,
             7 => TransferFunction::Bt1361,
             8 => TransferFunction::Smpte240,
-            9 => TransferFunction::Linear,
-            10 => TransferFunction::Iec61966,
-            11 => TransferFunction::Linear,
-            12 => TransferFunction::PQ,
+            9 => TransferFunction::Iec61966,
+            10 => TransferFunction::Linear,
+            11 => TransferFunction::PQ,
+            12 => TransferFunction::HLG,
             _ => TransferFunction::Srgb
         }
     }
@@ -383,7 +385,9 @@ impl From<ColorCharacteristics> for TransferFunction {
     }
 }
 impl TransferFunction {
+    /// Decode a gamma-encoded value (nominally `0.0..=1.0`) to linear light.
     #[inline]
+    #[must_use]
     pub fn linearize(self, v: f32) -> f32 {
         match self {
             TransferFunction::Srgb => srgb_to_linear(v),
@@ -402,7 +406,9 @@ impl TransferFunction {
         }
     }
 
+    /// Encode a linear-light value (nominally `0.0..=1.0`) with this transfer function.
     #[inline]
+    #[must_use]
     pub fn gamma(self, v: f32) -> f32 {
         match self {
             TransferFunction::Srgb => srgb_from_linear(v),
@@ -425,6 +431,14 @@ impl TransferFunction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_u8_follows_declaration_order() {
+        for (i, tf) in ALL.into_iter().enumerate() {
+            assert_eq!(TransferFunction::from(i as u8), tf, "index {i}");
+        }
+        assert_eq!(TransferFunction::from(200), TransferFunction::Srgb);
+    }
 
     const ALL: [TransferFunction; 13] = [
         TransferFunction::Srgb,

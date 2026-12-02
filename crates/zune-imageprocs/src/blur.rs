@@ -5,31 +5,23 @@
  *
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
-//! An implementation of a gaussian-blur.
+//! A fast approximate gaussian blur.
 //!
-//! This module implements a gaussian blur functions for images
-//!
-//! The implementation does not give the true gaussian coefficients of the
-//! as that is an expensive operation but rather approximates it using a series of
-//! box blurs
+//! Rather than convolving with true gaussian coefficients, which is expensive
+//! for large radii, the blur is approximated with three successive box blurs,
+//! whose cost does not depend on the radius.
 //!
 //! For the math behind it see <https://blog.ivank.net/fastest-gaussian-blur.html>
-
 
 use zune_core::bit_depth::BitType;
 use zune_core::log::trace;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
-use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 use crate::blur::fast_gaussian_blur::impl_fast_gaussian_blur;
 
 mod fast_gaussian_blur;
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BlurType {
-    FastGaussian { sigma: f32 },
-    BoxApprox(f32),
-}
+
 /// Applies a fast Gaussian blur to the image.
 ///
 /// A true Gaussian blur is computationally expensive because it requires convolving the
@@ -90,22 +82,9 @@ impl OperationsTrait for Blur {
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         trace!("Running gaussian blur using parallel regions");
-
-
-        let box_blur_type = BlurType::FastGaussian { sigma: self.sigma };
-
-        match box_blur_type {
-            BlurType::FastGaussian { sigma } => {
-                impl_fast_gaussian_blur(sigma, image)?;
-            }
-            BlurType::BoxApprox(_) => todo!(),
-        }
-
-        Ok(())
+        impl_fast_gaussian_blur(self.sigma, image)
     }
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]
     }
 }
-
-

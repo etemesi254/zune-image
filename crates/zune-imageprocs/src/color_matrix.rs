@@ -155,7 +155,7 @@ impl OperationsTrait for ColorMatrix {
         match depth.bit_type() {
             BitType::U8 => image.par_process_regions::<u8, _>(false, |region| {
                 if let [r_slice, g_slice, b_slice, a_slice, ..] = region.channels {
-                    color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix)
+                    color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix);
                 }
             })?,
             BitType::U16 => image.par_process_regions::<u16, _>(false, |region| {

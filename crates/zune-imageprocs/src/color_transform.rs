@@ -1,3 +1,6 @@
+//! ICC color profile conversion, backed by [moxcms](https://crates.io/crates/moxcms).
+//!
+//! Requires the `cms` feature. See [`ColorTransform`].
 #![cfg(feature = "cms")]
 
 use moxcms::{ColorProfile, Layout, TransformExecutor, TransformOptions};
@@ -9,13 +12,19 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
+/// Target color profiles a [`ColorTransform`] can convert into.
 #[derive(Debug, Clone, Copy)]
 #[allow(non_camel_case_types)]
 pub enum ColorProfiles {
+    /// sRGB (IEC 61966-2-1)
     sRGB,
+    /// Adobe RGB (1998)
     AdobeRgb,
+    /// Display P3
     DisplayP3,
+    /// ITU-R BT.2020
     Bt2020,
+    /// DCI-P3 (digital cinema)
     DciP3,
 }
 /// Transforms an image from its embedded ICC color profile to a target color profile.
@@ -45,6 +54,7 @@ pub struct ColorTransform {
     color: ColorProfiles,
 }
 impl ColorTransform {
+    /// Create a transform into `color_profiles`.
     #[must_use]
     pub fn new(color_profiles: ColorProfiles) -> Self {
         Self {

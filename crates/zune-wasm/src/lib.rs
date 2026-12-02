@@ -13,7 +13,7 @@ use zune_core::options::DecoderOptions;
 
 use crate::custom_operations::composite::WasmOverlayOp;
 use crate::enums::{
-    WasmColorProfiles, WasmColorspace, WasmCompositeMethod, WasmFlipDirection, WasmImageFormats, WasmResizeMethod, WasmSpatialOperations, WasmThresholdMethod,
+    WasmColorProfiles, WasmColorspace, WasmCompositeMethod, WasmFlipDirection, WasmImageFormats, WasmResizeMethod, WasmThresholdMethod,
 };
 use crate::utils::set_panic_hook;
 use zune_image::errors::ImageErrors;

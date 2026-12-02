@@ -358,6 +358,7 @@ impl LinearLightLut {
 ///
 /// If `lut` is `Some`, the input is treated as gamma encoded: it is resampled in linear light
 /// at [`LINEAR_BITS`] of precision and re-encoded on output.
+#[allow(clippy::panic)]
 pub fn resample_region_u8(
     region: &mut PlanarRegionMut<'_, u8>, src_channels: &[&[u8]], in_width: usize,
     kernels: &PrecomputedKernels, lut: Option<&LinearLightLut>,
@@ -366,6 +367,7 @@ pub fn resample_region_u8(
     let (Some(h_kernels), Some(v_kernels)) =
         (kernels.horizontal.as_ref(), kernels.vertical.as_ref())
     else {
+        // Invariant: `Resize` always builds both axes for u8 images.
         panic!("resample_region_u8 requires kernels for both axes, use PrecomputedKernels::new_both_axes");
     };
 

@@ -1,11 +1,20 @@
+//! Join the images on the stack into one, with a gap or overlap between them.
+//!
+//! See [`Smush`].
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
+/// Direction in which [`Smush`] lays images out.
+///
+/// Can be parsed from `"h"`/`"horizontal"` or `"v"`/`"vertical"`; any other
+/// string gives `Horizontal`.
 #[derive(Copy, Clone, Debug)]
 pub enum SmushDirection {
+    /// Left to right
     Horizontal,
+    /// Top to bottom
     Vertical,
 }
 impl From<&str> for SmushDirection {

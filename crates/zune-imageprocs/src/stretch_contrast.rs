@@ -1,3 +1,6 @@
+//! Linear contrast stretching.
+//!
+//! See [`StretchContrast`].
 /*
  * Copyright (c) 2023.
  *

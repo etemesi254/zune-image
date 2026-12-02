@@ -236,12 +236,12 @@ impl OperationsTrait for Crop {
 ///
 /// # Notes
 /// - If you are cropping an interleaved image using raw bytes,
-/// `in_width` is (width*components)
+///   `in_width` is (width*components)
 ///
 /// - If `out_image` is smaller than expected, bottom output will be truncated
 ///
 /// - If `out_width` > `in_width` , does not copy, image will be black. This helps avoid an out of bounds
-/// read->panic
+///   read->panic
 pub fn crop<T: Copy>(
     in_image: &[T], in_width: usize, out_image: &mut [T], out_width: usize, out_height: usize,
     x: usize, y: usize

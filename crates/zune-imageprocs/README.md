@@ -1,20 +1,29 @@
 ## zune-imageprocs
-A library for low level image processing routines
 
-They work on raw pixels (`T`) and they are focused on speed and safety.
+Image processing routines for [`zune-image`](https://crates.io/crates/zune-image).
 
-## Warning
-Some filters are in alpha stage, and some are broken, 
-don't use a filter with a `Broken` tag
-
+Every filter implements zune-image's `OperationsTrait`, so it runs on any `Image`
+regardless of colorspace, and most support 8-bit, 16-bit and 32-bit float images.
+Filters are multithreaded with [rayon](https://crates.io/crates/rayon), and hot paths
+have SSE/AVX2 and NEON implementations picked at runtime.
 
 ## Usage
-Add the crate to your dependencies e.g `cargo add zune-imageprocs`
 
-After that one can use the processing routines since they implement `zune-image` `OperationsTrait`, anywhere that supports them
-can call on them
+Add the crates to your `Cargo.toml`
 
-E.g. to increase the exposure of an image
+```shell
+cargo add zune-imageprocs zune-image zune-core
+```
+
+```toml
+zune-imageprocs = "0.5"
+zune-image = "0.5"
+zune-core = "0.5"
+```
+
+### Running a filter
+
+Create the filter, then call `execute` on an image.
 
 ```rust
 use zune_core::colorspace::ColorSpace;
@@ -23,37 +32,130 @@ use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::exposure::Exposure;
 
-fn main()->Result<(),ImageErrors> {
-    // create a 100x100 grayscale image
-    let mut img = Image::from_fn::<u16, _>(100, 100, ColorSpace::Luma, |x, y, pix| {
-        pix[0] = ((x + y) % 65536) as u16;
+fn main() -> Result<(), ImageErrors> {
+    // a 100x100 16-bit grayscale gradient
+    let mut image = Image::from_fn::<u16, _>(100, 100, ColorSpace::Luma, |x, y, pix| {
+        pix[0] = ((x + y) * 300) as u16;
     });
-    // increase each pixels strength by 2
-    Exposure::new(2.0, 0.0).execute(&mut img)?;
-    // write to a file
-    img.save("hello.png")?;
+    // brighten by one stop
+    Exposure::new(1.0, 0.0).execute(&mut image)?;
+    Ok(())
 }
 ```
 
-### Features
+### Chaining filters
 
-- `portable-simd`: This adds support for [portable simd](https://github.com/rust-lang/portable-simd), requires a nightly compiler.
-Some routines are written in portable simd and hence this can speed up some computations.
-  - Disabled by default
+The `FilterExt` trait adds a method for most filters to `Image`. Each one takes
+the image by value and returns it, so calls can be chained.
 
-- `threads`: Adds support for multithreading on image filters, some filters can run independently per channel, 
-especially computational heavy filters, this enables that. On platforms without multithtreading (e.g `wasm`), this should
-be disabled
-  - Enabled by default
+```rust
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_imageprocs::resize::{ResizeDimensions, ResizeMethod};
+use zune_imageprocs::FilterExt;
 
-### Benchmarking 
+fn main() -> Result<(), ImageErrors> {
+    // opening and saving needs the matching format features on zune-image
+    Image::open("input.jpg")?
+        .resize(ResizeDimensions::FitWithin(800, 800), ResizeMethod::Lanczos3)?
+        .contrast(15.0)?
+        .sharpen(1.0, 0, 50)?
+        .save("output.png")?;
+    Ok(())
+}
+```
 
-Most routines in the library can be benchmarked, 
-but they require a nightly compiler
+### Compositing and blending
 
+`FilterExt` can also draw a second image onto the first: `composite` (at a position),
+`composite_gravity` (centered or in a corner) and `blend` (uniform opacity).
+All three borrow the second image, so it can be reused.
 
-To test speed of most routines run
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_imageprocs::composite::{CompositeMethod, Gravity};
+use zune_imageprocs::FilterExt;
+
+fn main() -> Result<(), ImageErrors> {
+    let background = Image::fill(255_u8, ColorSpace::RGBA, 200, 200);
+    let logo = Image::fill(0_u8, ColorSpace::RGBA, 50, 50);
+
+    let image = background
+        .composite_gravity(&logo, CompositeMethod::Over, Gravity::BottomRight)?
+        .composite(&logo, CompositeMethod::Multiply, (10, 10))?;
+
+    assert_eq!(image.dimensions(), (200, 200));
+    Ok(())
+}
+```
+
+### Operations on image stacks
+
+Operations that take a whole stack of images (`Append`, `Smush`, `AverageSequence`,
+`HaldClut`, …) run with `execute_multiple` on a `Vec<Image>`.
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_image::traits::OperationsTrait;
+use zune_imageprocs::append::{Append, AppendDirection};
+
+fn main() -> Result<(), ImageErrors> {
+    let left = Image::fill(0_u8, ColorSpace::RGB, 100, 80);
+    let right = Image::fill(255_u8, ColorSpace::RGB, 100, 80);
+
+    let mut stack = vec![left, right];
+    Append::new(AppendDirection::Horizontal).execute_multiple(&mut stack)?;
+
+    assert_eq!(stack.len(), 1);
+    assert_eq!(stack[0].dimensions(), (200, 80));
+    Ok(())
+}
+```
+
+## Filters
+
+| Category           | Filters                                                                                                                                                        |
+|--------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Geometry           | `Resize` (Lanczos, bicubic, Catmull-Rom, Mitchell, bilinear, …), `Crop`, `Rotate` (any angle), `AffineTransform`, `Flip`, `Mirror`, `Transpose`, `AutoOrient`¹ |
+| Blur & sharpen     | `Blur` (fast gaussian), `BoxBlur`, `MedianBlur`, `BilateralFilter`, `Sharpen` (unsharp mask), `Convolve` (3×3, 5×5, 7×7 kernels)                               |
+| Tone & color       | `Brighten`, `Contrast`, `StretchContrast`, `Exposure`, `Gamma`, `HsvAdjust`, `Invert`, `Threshold`, `ColorMatrix`, `TransferCurve`, `ColorTransform`², `Fx`³   |
+| Edges & statistics | `Sobel`, `Scharr`, `SpatialOps` (min, max, mean, gradient, contrast)                                                                                           |
+| Alpha              | `PremultiplyAlpha`                                                                                                                                             |
+| Multiple images    | `Composite` (Porter-Duff operators and blend modes), `Blend`, `Append`, `Smush`, `AverageSequence`, `HaldClut`, `SsimDetection`, `Swap`                        |
+
+¹ needs the `exif` feature, ² needs `cms`, ³ needs `fx`
+
+Each filter lives in a module named after it (e.g. `zune_imageprocs::median::MedianBlur`).
+See the [API docs](https://docs.rs/zune-imageprocs) for parameters and examples.
+
+`Resize` and `AffineTransform` resample in linear light, premultiplying alpha
+where needed, and convert back afterwards.
+
+## Features
+
+| Feature                         | Default | Description                                                                                      |
+|---------------------------------|---------|--------------------------------------------------------------------------------------------------|
+| `threads`                       | yes     | Multithreaded filters. Turn off for targets without threads (e.g. `wasm32-unknown-unknown`)      |
+| `sse2`, `sse3`, `sse41`, `avx2` | yes     | x86 SIMD code paths, picked at runtime from what the CPU supports                                |
+| `cms`                           | yes     | `ColorTransform`: ICC profile conversion via [moxcms](https://crates.io/crates/moxcms)           |
+| `fx`                            | yes     | `Fx`: per-pixel math expressions via [exmex](https://crates.io/crates/exmex)                     |
+| `exif`                          | no      | `AutoOrient`: rotate the image based on its EXIF orientation                                     |
+| `log`                           | no      | Trace logging through the `log` crate                                                            |
+| `portable-simd`                 | no      | Routines written with [portable simd](https://github.com/rust-lang/portable-simd). Needs nightly |
+| `benchmarks`                    | no      | Built-in benchmarks. Needs nightly                                                               |
+
+## Benchmarks
+
+Most routines have benchmarks, which need a nightly compiler:
 
 ```shell
-cargo bench --features=benchmarks
+cargo +nightly bench --features=benchmarks
 ```
+
+## License
+
+Licensed under any of MIT, Apache-2.0 or Zlib, at your option.

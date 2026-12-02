@@ -1,3 +1,7 @@
+//! Affine transformations (rotate, scale, shear, translate) with bilinear interpolation.
+//!
+//! See [`AffineTransform`]. The transform runs in linear light and premultiplies alpha
+//! when needed, and the canvas grows to fit the transformed image.
 use std::cmp::Ordering;
 use std::time::Instant;
 
@@ -67,24 +71,36 @@ fn update_exact_bounds(v: i64, base: i64, max_val: i64, t_min: &mut i64, t_max: 
 /// | 0  0  1  |
 #[derive(Debug, Clone, Copy)]
 pub struct AffineTransform {
+    /// Row 0, column 0: x scale / rotation component
     pub a: f32,
+    /// Row 0, column 1: contribution of input `y` to output `x` (shear / rotation)
     pub b: f32,
+    /// Row 1, column 0: contribution of input `x` to output `y` (shear / rotation)
     pub c: f32,
+    /// Row 1, column 1: y scale / rotation component
     pub d: f32,
+    /// Translation along x, in pixels
     pub tx: f32,
+    /// Translation along y, in pixels
     pub ty: f32,
 }
 
 impl AffineTransform {
+    /// Create a transform from its six matrix coefficients
+    /// (see the struct docs for their layout).
     #[must_use]
     pub fn new(a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32) -> Self {
         Self { a, b, c, d, tx, ty }
     }
+    /// The identity transform, which leaves every point where it is.
     #[must_use]
     pub fn identity() -> Self {
         Self::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     }
 
+    /// A rotation about the origin by `angle` **degrees**.
+    ///
+    /// With image coordinates (y pointing down), a positive angle turns the image clockwise.
     #[must_use]
     pub fn rotation(angle: f32) -> Self {
         let rad = angle.to_radians();
@@ -93,21 +109,38 @@ impl AffineTransform {
         Self::new(cos, -sin, sin, cos, 0.0, 0.0)
     }
 
+    /// A translation by `tx` pixels along x and `ty` pixels along y.
     #[must_use]
     pub fn translation(tx: f32, ty: f32) -> Self {
         Self::new(1.0, 0.0, 0.0, 1.0, tx, ty)
     }
 
+    /// A scale by `sx` along x and `sy` along y (`1.0` keeps the size).
     #[must_use]
     pub fn scale(sx: f32, sy: f32) -> Self {
         Self::new(sx, 0.0, 0.0, sy, 0.0, 0.0)
     }
 
+    /// A shear: output `x` gains `shx * y`, and output `y` gains `shy * x`.
     #[must_use]
     pub fn shear(shx: f32, shy: f32) -> Self {
         Self::new(1.0, shx, shy, 1.0, 0.0, 0.0)
     }
 
+    /// Compose two transforms, returning the matrix product `self × other`.
+    ///
+    /// **Note the order:** the result applies `other` first and `self` second,
+    /// i.e. `a.then(&b).transform_point(p) == a.transform_point(b.transform_point(p))`.
+    ///
+    /// ```
+    /// use zune_imageprocs::affine::AffineTransform;
+    ///
+    /// let translate = AffineTransform::translation(10.0, 0.0);
+    /// let scale = AffineTransform::scale(2.0, 1.0);
+    /// // scale first, then translate: 0 * 2 + 10
+    /// let (x, _) = translate.then(&scale).transform_point(0.0, 0.0);
+    /// assert!((x - 10.0).abs() < 1e-5);
+    /// ```
     #[must_use]
     pub fn then(&self, other: &AffineTransform) -> Self {
         Self {
@@ -120,6 +153,7 @@ impl AffineTransform {
         }
     }
 
+    /// Map the point `(x, y)` through this transform.
     #[must_use]
     pub fn transform_point(&self, x: f32, y: f32) -> (f32, f32) {
         (
@@ -128,6 +162,8 @@ impl AffineTransform {
         )
     }
 
+    /// The inverse transform, or `None` if the matrix is singular
+    /// (its determinant is within `f32::EPSILON` of zero).
     #[must_use]
     pub fn inverse(&self) -> Option<Self> {
         let det = self.a * self.d - self.b * self.c;
@@ -145,6 +181,8 @@ impl AffineTransform {
         })
     }
 
+    /// Whether the transform has no rotation or shear component,
+    /// i.e. it is only a scale and/or translation.
     #[must_use]
     pub fn is_axis_aligned(&self) -> bool {
         self.b.abs() < f32::EPSILON && self.c.abs() < f32::EPSILON
@@ -290,7 +328,14 @@ impl OperationsTrait for AffineTransform {
     }
 }
 
+/// Sample types that [`affine_transform_channel`] can resample with bilinear interpolation.
+///
+/// Implemented for `u8`, `u16` and `f32`.
 pub trait BilinearProcess: Copy + Default + Send + Sync {
+    /// Fill `out_band`, a horizontal band of output rows starting at row `band_start_y`,
+    /// by mapping each output pixel back through `inv` (the inverse transform) into
+    /// `in_channel` and bilinearly interpolating. `min_x`/`min_y` are the offset of the
+    /// output canvas in transformed coordinates.
     #[allow(clippy::too_many_arguments)]
     fn process_rows(
         in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
@@ -541,6 +586,8 @@ impl BilinearProcess for f32 {
     }
 }
 
+/// The `(width, height)` of the smallest canvas that holds a `width × height`
+/// image after it has been mapped through `transform`.
 #[must_use]
 pub fn get_affine_output_dimensions(
     width: usize, height: usize, transform: &AffineTransform,
@@ -571,6 +618,11 @@ pub fn get_affine_output_dimensions(
     )
 }
 
+/// Apply `transform` to a single channel using bilinear interpolation.
+///
+/// `out_channel` should be `out_width × out_height`, normally the size given by
+/// [`get_affine_output_dimensions`]. Pixels that map outside the input are set to
+/// `T::default()` (zero). Does nothing if `transform` is not invertible.
 #[allow(clippy::many_single_char_names,unreachable_code)]
 #[allow(clippy::too_many_arguments)]
 pub fn affine_transform_channel<T>(

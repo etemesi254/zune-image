@@ -17,12 +17,12 @@ use zune_image::image::Image;
 ///
 /// # Platform specific behaviour
 /// - On x86, we use `_MM_HINT_T0` which prefetches to all levels of cache
-/// hence it may cause cache pollution
+///   hence it may cause cache pollution
 ///
 /// # Arguments
 ///  - data: A long slice with some data not in the cache
 ///  - position: The position of data we expect to fetch that we think
-/// is not in the cache.
+///    is not in the cache.
 #[inline(always)]
 #[allow(dead_code, unused_variables)]
 pub fn z_prefetch<T>(data: &[T], position: usize) {
