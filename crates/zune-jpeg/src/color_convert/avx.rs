@@ -360,6 +360,173 @@ pub unsafe fn ycbcr_to_rgb_row_avx2<const BGR: bool>(
     }
 }
 
+/// Fused h1v2 (4:4:0) vertical chroma upsampling + YCbCr -> RGBA/BGRA/RGB/BGR
+/// conversion for a pair of rows (`top` and `bot`), keeping upsampled Cb/Cr in
+/// AVX2 registers without writing/rereading intermediate upsample buffers.
+///
+/// # Safety
+/// Caller guarantees AVX2 availability and all input samples in `0..=255`.
+#[target_feature(enable = "avx2")]
+pub unsafe fn ycbcr_h1v2_pair_avx2<const CHANNELS: usize, const SWAP_RB: bool>(
+    y_top: &[i16], y_bot: &[i16], cb_in: &[i16], cb_near: &[i16], cb_far: &[i16], cr_in: &[i16],
+    cr_near: &[i16], cr_far: &[i16], out_top: &mut [u8], out_bot: Option<&mut [u8]>, width: usize
+) {
+    assert!(
+        width >= 16
+            && y_top.len() >= width
+            && y_bot.len() >= width
+            && cb_in.len() >= width
+            && cb_near.len() >= width
+            && cb_far.len() >= width
+            && cr_in.len() >= width
+            && cr_near.len() >= width
+            && cr_far.len() >= width
+            && out_top.len() / CHANNELS >= width
+    );
+    if let Some(ref bot) = out_bot {
+        assert!(bot.len() / CHANNELS >= width);
+    }
+
+    let y_top_ptr = y_top.as_ptr();
+    let y_bot_ptr = y_bot.as_ptr();
+    let cb_in_ptr = cb_in.as_ptr();
+    let cb_near_ptr = cb_near.as_ptr();
+    let cb_far_ptr = cb_far.as_ptr();
+    let cr_in_ptr = cr_in.as_ptr();
+    let cr_near_ptr = cr_near.as_ptr();
+    let cr_far_ptr = cr_far.as_ptr();
+    let out_top_ptr = out_top.as_mut_ptr();
+    let out_bot_ptr = out_bot.map(|b| b.as_mut_ptr());
+
+    let uv_bias = _mm256_set1_epi16(128);
+    let r_cr_coeff = _mm256_set1_epi16(C_R_CR);
+    let b_cb_coeff = _mm256_set1_epi16(C_B_CB);
+    let g_coeff = _mm256_set1_epi32(G_COEF_PACKED);
+    let g_rnd = _mm256_set1_epi32(1 << 14);
+    let alpha16 = _mm256_set1_epi16(255);
+    let v_one = _mm256_set1_epi16(1);
+    let v_two = _mm256_set1_epi16(2);
+    let (sh_r, sh_g, sh_b, m0, m1) = rgb_pack_consts();
+
+    macro_rules! upsample_v_16 {
+        ($x:expr) => {{
+            let x = $x;
+            let cb_i = _mm256_loadu_si256(cb_in_ptr.add(x).cast());
+            let cb_n = _mm256_loadu_si256(cb_near_ptr.add(x).cast());
+            let cb_f = _mm256_loadu_si256(cb_far_ptr.add(x).cast());
+            let cb3 = _mm256_add_epi16(cb_i, _mm256_slli_epi16::<1>(cb_i));
+            let cb_t =
+                _mm256_srai_epi16::<2>(_mm256_add_epi16(_mm256_add_epi16(cb3, cb_n), v_one));
+            let cb_b =
+                _mm256_srai_epi16::<2>(_mm256_add_epi16(_mm256_add_epi16(cb3, cb_f), v_two));
+
+            let cr_i = _mm256_loadu_si256(cr_in_ptr.add(x).cast());
+            let cr_n = _mm256_loadu_si256(cr_near_ptr.add(x).cast());
+            let cr_f = _mm256_loadu_si256(cr_far_ptr.add(x).cast());
+            let cr3 = _mm256_add_epi16(cr_i, _mm256_slli_epi16::<1>(cr_i));
+            let cr_t =
+                _mm256_srai_epi16::<2>(_mm256_add_epi16(_mm256_add_epi16(cr3, cr_n), v_one));
+            let cr_b =
+                _mm256_srai_epi16::<2>(_mm256_add_epi16(_mm256_add_epi16(cr3, cr_f), v_two));
+            (cb_t, cb_b, cr_t, cr_b)
+        }};
+    }
+
+    macro_rules! process_16 {
+        ($x:expr, $bot_opt:expr) => {{
+            let x = $x;
+            let (cb_t, cb_b, cr_t, cr_b) = upsample_v_16!(x);
+            let yt = _mm256_loadu_si256(y_top_ptr.add(x).cast());
+            let (rt, gt, bt) = ycbcr_to_rgb_16_vecs_avx2(
+                yt, cb_t, cr_t, uv_bias, r_cr_coeff, b_cb_coeff, g_coeff, g_rnd
+            );
+            if CHANNELS == 4 {
+                store_rgba_16_avx2::<SWAP_RB>(rt, gt, bt, alpha16, out_top_ptr.add(x * 4));
+            } else {
+                store_rgb_16_avx2::<SWAP_RB>(
+                    rt, gt, bt, sh_r, sh_g, sh_b, m0, m1, out_top_ptr.add(x * 3)
+                );
+            }
+            if let Some(bot_ptr) = $bot_opt {
+                let yb = _mm256_loadu_si256(y_bot_ptr.add(x).cast());
+                let (rb, gb, bb) = ycbcr_to_rgb_16_vecs_avx2(
+                    yb, cb_b, cr_b, uv_bias, r_cr_coeff, b_cb_coeff, g_coeff, g_rnd
+                );
+                if CHANNELS == 4 {
+                    store_rgba_16_avx2::<SWAP_RB>(rb, gb, bb, alpha16, bot_ptr.add(x * 4));
+                } else {
+                    store_rgb_16_avx2::<SWAP_RB>(
+                        rb, gb, bb, sh_r, sh_g, sh_b, m0, m1, bot_ptr.add(x * 3)
+                    );
+                }
+            }
+        }};
+    }
+
+    macro_rules! process_32_rgb {
+        ($x:expr, $bot_opt:expr) => {{
+            let x = $x;
+            let (cb_t0, cb_b0, cr_t0, cr_b0) = upsample_v_16!(x);
+            let (cb_t1, cb_b1, cr_t1, cr_b1) = upsample_v_16!(x + 16);
+            let yt0 = _mm256_loadu_si256(y_top_ptr.add(x).cast());
+            let yt1 = _mm256_loadu_si256(y_top_ptr.add(x + 16).cast());
+            let (rt0, gt0, bt0) = ycbcr_to_rgb_16_vecs_avx2(
+                yt0, cb_t0, cr_t0, uv_bias, r_cr_coeff, b_cb_coeff, g_coeff, g_rnd
+            );
+            let (rt1, gt1, bt1) = ycbcr_to_rgb_16_vecs_avx2(
+                yt1, cb_t1, cr_t1, uv_bias, r_cr_coeff, b_cb_coeff, g_coeff, g_rnd
+            );
+            store_rgb_32_avx2::<SWAP_RB>(
+                rt0, gt0, bt0, rt1, gt1, bt1, sh_r, sh_g, sh_b, m0, m1, out_top_ptr.add(x * 3)
+            );
+            if let Some(bot_ptr) = $bot_opt {
+                let yb0 = _mm256_loadu_si256(y_bot_ptr.add(x).cast());
+                let yb1 = _mm256_loadu_si256(y_bot_ptr.add(x + 16).cast());
+                let (rb0, gb0, bb0) = ycbcr_to_rgb_16_vecs_avx2(
+                    yb0, cb_b0, cr_b0, uv_bias, r_cr_coeff, b_cb_coeff, g_coeff, g_rnd
+                );
+                let (rb1, gb1, bb1) = ycbcr_to_rgb_16_vecs_avx2(
+                    yb1, cb_b1, cr_b1, uv_bias, r_cr_coeff, b_cb_coeff, g_coeff, g_rnd
+                );
+                store_rgb_32_avx2::<SWAP_RB>(
+                    rb0, gb0, bb0, rb1, gb1, bb1, sh_r, sh_g, sh_b, m0, m1, bot_ptr.add(x * 3)
+                );
+            }
+        }};
+    }
+
+    let mut x = 0usize;
+    if let Some(bot_ptr) = out_bot_ptr {
+        if CHANNELS == 3 {
+            while x + 32 <= width {
+                process_32_rgb!(x, Some(bot_ptr));
+                x += 32;
+            }
+        }
+        while x + 16 <= width {
+            process_16!(x, Some(bot_ptr));
+            x += 16;
+        }
+        if x < width {
+            process_16!(width - 16, Some(bot_ptr));
+        }
+    } else {
+        if CHANNELS == 3 {
+            while x + 32 <= width {
+                process_32_rgb!(x, Option::<*mut u8>::None);
+                x += 32;
+            }
+        }
+        while x + 16 <= width {
+            process_16!(x, Option::<*mut u8>::None);
+            x += 16;
+        }
+        if x < width {
+            process_16!(width - 16, Option::<*mut u8>::None);
+        }
+    }
+}
+
 //--------------------------------------------------------------------------------------------------
 // AVX conversion routines
 //--------------------------------------------------------------------------------------------------

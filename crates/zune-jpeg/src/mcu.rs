@@ -2067,6 +2067,137 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
         let comps = &mut self.components[..];
 
+        #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+        let out_cs = self.options.jpeg_get_out_colorspace();
+        #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+        if self.is_interleaved
+            && self.options.use_avx2()
+            && self.input_colorspace == ColorSpace::YCbCr
+            && matches!(
+                out_cs,
+                ColorSpace::RGBA | ColorSpace::BGRA | ColorSpace::RGB | ColorSpace::BGR
+            )
+            && comps.len() == 3
+            && width >= 16
+            && self.coeff == 1
+            && self.v_max == 2
+            && self.h_max == 1
+            && comps[0].sample_ratio == SampleRatios::None
+            && comps[1].sample_ratio == SampleRatios::V
+            && comps[2].sample_ratio == SampleRatios::V
+            && comps[0].width_stride == padded_width
+            && comps[1].width_stride == padded_width
+            && comps[2].width_stride == padded_width
+            && comps[0].raw_coeff.len() == 16 * padded_width
+            && comps[1].raw_coeff.len() == 8 * padded_width
+            && comps[2].raw_coeff.len() == 8 * padded_width
+        {
+            use crate::color_convert::avx::ycbcr_h1v2_pair_avx2;
+
+            macro_rules! emit_pair {
+                ($yt:expr, $yb:expr, $cbi:expr, $cbn:expr, $cbf:expr, $cri:expr, $crn:expr, $crf:expr) => {{
+                    let rem_bytes = pixels.len().saturating_sub(px);
+                    if rem_bytes >= output_stride {
+                        let has_second = rem_bytes >= output_stride * 2;
+                        let (row0, rest) = pixels[px..].split_at_mut(output_stride);
+                        let row1 = if has_second {
+                            Some(&mut rest[..row_bytes])
+                        } else {
+                            None
+                        };
+                        // SAFETY: AVX2 is enabled and slice bounds are checked inside.
+                        unsafe {
+                            match out_cs {
+                                ColorSpace::BGRA => ycbcr_h1v2_pair_avx2::<4, true>(
+                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
+                                    &mut row0[..row_bytes], row1, width
+                                ),
+                                ColorSpace::RGBA => ycbcr_h1v2_pair_avx2::<4, false>(
+                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
+                                    &mut row0[..row_bytes], row1, width
+                                ),
+                                ColorSpace::BGR => ycbcr_h1v2_pair_avx2::<3, true>(
+                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
+                                    &mut row0[..row_bytes], row1, width
+                                ),
+                                ColorSpace::RGB => ycbcr_h1v2_pair_avx2::<3, false>(
+                                    $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
+                                    &mut row0[..row_bytes], row1, width
+                                ),
+                                _ => unreachable!()
+                            }
+                        }
+                        px += if has_second { output_stride * 2 } else { output_stride };
+                    }
+                }};
+            }
+
+            if i > 0 {
+                let y_carry = &comps[0].first_row_upsample_dest;
+                emit_pair!(
+                    &y_carry[..padded_width],
+                    &y_carry[padded_width..2 * padded_width],
+                    &comps[1].row,
+                    &comps[1].row_up,
+                    &comps[1].raw_coeff[..padded_width],
+                    &comps[2].row,
+                    &comps[2].row_up,
+                    &comps[2].raw_coeff[..padded_width]
+                );
+            }
+
+            let is_last_mcu = i == mcu_height.saturating_sub(1);
+            let pair_count = if is_last_mcu { 8 } else { 7 };
+            for pos in 0..pair_count {
+                let yt = &comps[0].raw_coeff[(2 * pos) * padded_width..(2 * pos + 1) * padded_width];
+                let yb = &comps[0].raw_coeff[(2 * pos + 1) * padded_width..(2 * pos + 2) * padded_width];
+                let cbi = &comps[1].raw_coeff[pos * padded_width..(pos + 1) * padded_width];
+                let cbn = if pos == 0 {
+                    if i == 0 { cbi } else { &comps[1].row[..] }
+                } else {
+                    &comps[1].raw_coeff[(pos - 1) * padded_width..pos * padded_width]
+                };
+                let cbf = if pos == 7 {
+                    cbi
+                } else {
+                    &comps[1].raw_coeff[(pos + 1) * padded_width..(pos + 2) * padded_width]
+                };
+                let cri = &comps[2].raw_coeff[pos * padded_width..(pos + 1) * padded_width];
+                let crn = if pos == 0 {
+                    if i == 0 { cri } else { &comps[2].row[..] }
+                } else {
+                    &comps[2].raw_coeff[(pos - 1) * padded_width..pos * padded_width]
+                };
+                let crf = if pos == 7 {
+                    cri
+                } else {
+                    &comps[2].raw_coeff[(pos + 1) * padded_width..(pos + 2) * padded_width]
+                };
+                emit_pair!(yt, yb, cbi, cbn, cbf, cri, crn, crf);
+            }
+
+            if !is_last_mcu {
+                comps[0]
+                    .first_row_upsample_dest[..2 * padded_width]
+                    .copy_from_slice(&comps[0].raw_coeff[14 * padded_width..16 * padded_width]);
+                comps[1]
+                    .row_up
+                    .copy_from_slice(&comps[1].raw_coeff[6 * padded_width..7 * padded_width]);
+                comps[1]
+                    .row
+                    .copy_from_slice(&comps[1].raw_coeff[7 * padded_width..8 * padded_width]);
+                comps[2]
+                    .row_up
+                    .copy_from_slice(&comps[2].raw_coeff[6 * padded_width..7 * padded_width]);
+                comps[2]
+                    .row
+                    .copy_from_slice(&comps[2].raw_coeff[7 * padded_width..8 * padded_width]);
+            }
+
+            *pixels_written = px;
+            return Ok(());
+        }
+
         if self.is_interleaved && self.options.jpeg_get_out_colorspace() != ColorSpace::Luma {
             for comp in comps.iter_mut() {
                 upsample(
