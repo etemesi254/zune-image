@@ -474,7 +474,7 @@ impl BitStreamHuffman {
         }
         self.decode_dc(reader, dc_table, dc_prediction)?;
         block[0] = dc_prediction.wrapping_mul(qt_table[0]);
-        self.decode_mcu_block_slow_ac(reader, ac_table, qt_table, block, 1)
+        self.decode_mcu_block_slow_ac(reader, ac_table, qt_table, block, 1, false)
     }
 
     #[cold]
@@ -486,13 +486,18 @@ impl BitStreamHuffman {
     )]
     fn decode_mcu_block_slow_ac<T: ZByteReaderTrait>(
         &mut self, reader: &mut ZReader<T>, ac_table: &HuffmanTable,
-        qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64], mut pos: usize
+        qt_table: &[i32; DCT_BLOCK], block: &mut [i32; 64], mut pos: usize,
+        mut skip_first_refill: bool
     ) -> Result<u16, DecodeErrors> {
         let ac_lookup = ac_table.ac_lookup.as_ref().unwrap();
         let (mut symbol, mut r, mut fast_ac);
         let mut last_nz = pos;
         while pos < 64 {
-            self.refill(reader)?;
+            if skip_first_refill {
+                skip_first_refill = false;
+            } else {
+                self.refill(reader)?;
+            }
             symbol = self.peek_bits::<HUFF_LOOKAHEAD>();
             fast_ac = ac_lookup[symbol as usize];
             symbol = ac_table.lookup[symbol as usize];
@@ -1106,8 +1111,48 @@ impl BitStream for BitStreamHuffman {
             };
         }
 
+        macro_rules! refill_32_dc {
+            () => {
+                if let Ok(bytes) = reader.read_fixed_bytes_or_error::<4>() {
+                    let msb_buf = u32::from_be_bytes(bytes);
+                    if !has_byte(msb_buf, 255) {
+                        aligned_buffer |= u64::from(msb_buf) << (32 - bits_left);
+                        bits_left += 32;
+                    } else {
+                        let _ = reader.rewind(4);
+                        sync_to_self!();
+                        return -1;
+                    }
+                } else {
+                    sync_to_self!();
+                    return -1;
+                }
+            };
+        }
+
+        macro_rules! refill_48_dc {
+            () => {
+                if let Ok(bytes) = reader.read_fixed_bytes_or_error::<6>() {
+                    let v = u64::from_be_bytes([
+                        0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
+                    ]);
+                    let x = v ^ 0x0000_FFFF_FFFF_FFFF;
+                    if ((x.wrapping_sub(0x0000_0101_0101_0101)) & !x & 0x0000_8080_8080_8080) == 0 {
+                        aligned_buffer |= v << (16 - bits_left);
+                        bits_left += 48;
+                    } else {
+                        let _ = reader.rewind(6);
+                        sync_to_self!();
+                        return -1;
+                    }
+                } else {
+                    refill_32_dc!();
+                }
+            };
+        }
+
         macro_rules! refill_32 {
-            ($on_fail:expr) => {
+            ($pos:expr) => {
                 if let Ok(bytes) = reader.read_fixed_bytes_or_error::<4>() {
                     let msb_buf = u32::from_be_bytes(bytes);
                     if !has_byte(msb_buf, 255) {
@@ -1120,20 +1165,20 @@ impl BitStream for BitStreamHuffman {
                                 aligned_buffer = self.aligned_buffer;
                                 bits_left = self.bits_left;
                             }
-                            Ok(false) => return $on_fail,
+                            Ok(false) => return -(($pos as i32) + 2),
                             Err(_) => return -101,
                         }
                     }
                 } else {
                     sync_to_self!();
-                    return $on_fail;
+                    return -(($pos as i32) + 200);
                 }
             };
         }
 
         // Refill 6 bytes (48 bits) whenever bits_left < 16 (cuts refills by 33%).
         macro_rules! refill_48 {
-            ($on_fail:expr) => {
+            ($pos:expr) => {
                 if let Ok(bytes) = reader.read_fixed_bytes_or_error::<6>() {
                     let v = u64::from_be_bytes([
                         0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]
@@ -1149,21 +1194,21 @@ impl BitStream for BitStreamHuffman {
                                 aligned_buffer = self.aligned_buffer;
                                 bits_left = self.bits_left;
                             }
-                            Ok(false) => return $on_fail,
+                            Ok(false) => return -(($pos as i32) + 2),
                             Err(_) => return -101,
                         }
                     }
                 } else {
-                    refill_32!($on_fail);
+                    refill_32!($pos);
                 }
             };
         }
 
         // Decode DC (needs up to 16 + 15 = 31 bits).
         if bits_left < 16 {
-            refill_48!(-1);
+            refill_48_dc!();
         } else if bits_left < 32 {
-            refill_32!(-1);
+            refill_32_dc!();
         }
 
         let dc_idx = (aligned_buffer >> (64 - HUFF_LOOKAHEAD)) as usize;
@@ -1212,7 +1257,7 @@ impl BitStream for BitStreamHuffman {
         let mut last_nz: usize = 1;
         while pos < 64 {
             if bits_left < 16 {
-                refill_48!(-((pos as i32) + 2));
+                refill_48!(pos);
             }
 
             let idx = (aligned_buffer >> (64 - HUFF_LOOKAHEAD)) as usize;
@@ -1233,7 +1278,7 @@ impl BitStream for BitStreamHuffman {
                 last_nz = pos;
             } else {
                 if bits_left < 32 {
-                    refill_32!(-((pos as i32) + 2));
+                    refill_32!(pos);
                 }
                 let idx = (aligned_buffer >> (64 - HUFF_LOOKAHEAD)) as usize;
                 let entry = ac_table.lookup[idx];
@@ -1249,7 +1294,7 @@ impl BitStream for BitStreamHuffman {
                     }
                     if code_length == 17 {
                         sync_to_self!();
-                        return -((pos as i32) + 2);
+                        return -((pos as i32) + 200);
                     }
                     symbol = i32::from(
                         ac_table.values[(((peek16 >> (16 - code_length))
@@ -1311,8 +1356,12 @@ impl BitStream for BitStreamHuffman {
                 "Unknown marker in bit stream".to_string()
             ));
         }
+        if code <= -200 {
+            let resume_pos = ((-code) - 200) as usize;
+            return self.decode_mcu_block_slow_ac(reader, ac_table, qt_table, block, resume_pos, false);
+        }
         let resume_pos = ((-code) - 2) as usize;
-        self.decode_mcu_block_slow_ac(reader, ac_table, qt_table, block, resume_pos)
+        self.decode_mcu_block_slow_ac(reader, ac_table, qt_table, block, resume_pos, true)
     }
 
     /// Decode a Minimum Code Unit(MCU) as quickly as possible
