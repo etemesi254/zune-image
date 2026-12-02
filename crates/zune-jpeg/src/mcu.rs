@@ -2291,11 +2291,31 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
         let comps = &mut self.components[..];
 
-        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        #[cfg(any(
+            all(feature = "neon", target_arch = "aarch64"),
+            all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"))
+        ))]
         let out_cs = self.options.jpeg_get_out_colorspace();
-        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        #[cfg(any(
+            all(feature = "neon", target_arch = "aarch64"),
+            all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"))
+        ))]
+        let use_fused_h1v2 = {
+            #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+            {
+                self.options.use_neon()
+            }
+            #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+            {
+                self.options.use_avx2()
+            }
+        };
+        #[cfg(any(
+            all(feature = "neon", target_arch = "aarch64"),
+            all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"))
+        ))]
         if self.is_interleaved
-            && self.options.use_neon()
+            && use_fused_h1v2
             && self.input_colorspace == ColorSpace::YCbCr
             && matches!(
                 out_cs,
@@ -2316,7 +2336,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             && comps[1].raw_coeff.len() == 8 * padded_width
             && comps[2].raw_coeff.len() == 8 * padded_width
         {
-            use crate::color_convert::neon64::ycbcr_h1v2_pair_neon;
+            #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+            use crate::color_convert::neon64::ycbcr_h1v2_pair_neon as ycbcr_h1v2_pair;
+            #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+            use crate::color_convert::avx::ycbcr_h1v2_pair_avx2 as ycbcr_h1v2_pair;
 
             macro_rules! emit_pair {
                 ($yt:expr, $yb:expr, $cbi:expr, $cbn:expr, $cbf:expr, $cri:expr, $crn:expr, $crf:expr) => {{
@@ -2329,22 +2352,22 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         } else {
                             None
                         };
-                        // SAFETY: AArch64 NEON is enabled and slice bounds are checked inside.
+                        // SAFETY: Target SIMD support is verified above and slice bounds are checked inside.
                         unsafe {
                             match out_cs {
-                                ColorSpace::BGRA => ycbcr_h1v2_pair_neon::<4, true>(
+                                ColorSpace::BGRA => ycbcr_h1v2_pair::<4, true>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
-                                ColorSpace::RGBA => ycbcr_h1v2_pair_neon::<4, false>(
+                                ColorSpace::RGBA => ycbcr_h1v2_pair::<4, false>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
-                                ColorSpace::BGR => ycbcr_h1v2_pair_neon::<3, true>(
+                                ColorSpace::BGR => ycbcr_h1v2_pair::<3, true>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
-                                ColorSpace::RGB => ycbcr_h1v2_pair_neon::<3, false>(
+                                ColorSpace::RGB => ycbcr_h1v2_pair::<3, false>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
