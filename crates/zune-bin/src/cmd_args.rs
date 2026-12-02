@@ -12,16 +12,15 @@ use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{value_parser, Arg, ArgAction, ArgGroup, Command, ValueEnum};
 use zune_image::codecs::ImageFormat;
 
-use crate::cmd_args::arg_parsers::IResizeMethod;
 use crate::cmd_args::help_strings::{
     AFFINE_TRANSFORM_HELP, AFTER_HELP, APPEND_HELP, AUTO_ORIENT_HELP, AVERAGE_HELP,
     BILATERAL_FILTER_HELP, BLEND_HELP, BOX_BLUR_HELP, BRIGHTEN_HELP, COLORSPACE_HELP,
     COLOR_MATRIX_HELP, COLOR_TRANSFORM_HELP, COMPOSITE_HELP, CONTRAST_HELP, CONVOLVE_HELP,
     CROP_HELP, DELINEARIZE_HELP, DEPTH_HELP, EFFORT_HELP, ENCODE_THREADS_HELP, EXPOSURE_HELP,
-    FLIP_HELP, FLOP_HELP, FX_HELP, GAMMA_HELP, GAUSSIAN_BLUR_HELP, GEOMETRY_HELP, GRAYSCALE_HELP,
+    FLIP_HELP, FLOP_HELP, FX_HELP, GAMMA_HELP, GAUSSIAN_BLUR_HELP, GRAYSCALE_HELP,
     HALD_CLUT, HSV_ADJUST_HELP, HUEROTATE_HELP, INVERT_HELP, LIGHTNESS_HELP, LINEARIZE_HELP,
     MEAN_BLUR_HELP, MEDIAN_BLUR_HELP, MIRROR_HELP, PAD_HELP, PREMULTIPLY_HELP, PROGRESSIVE_HELP,
-    QUALITY_HELP, RESIZE_HELP, RESIZE_METHOD_HELP, ROTATE_HELP, SATURATE_HELP, SCHARR_HELP,
+    QUALITY_HELP, RESIZE_HELP, ROTATE_HELP, SATURATE_HELP, SCHARR_HELP,
     SMUSH_HELP, SOBEL_HELP, SSIM_HELP, STATISTIC_HELP, STRETCH_CONTRAST_HELP, STRIP_HELP,
     THRESHOLD_HELP, TRANSPOSE_HELP, UNPREMULTIPLY_HELP, UNSHARPEN_HELP, V_FLIP_HELP,
 };
@@ -321,11 +320,6 @@ fn add_operations() -> (Vec<Arg>, ArgGroup) {
             .value_name("GEOMETRY[:METHOD]")
             .long_help(RESIZE_HELP)
             .help("Resize an image (e.g., 800x600, 50%, or 800x600:lanczos)"),
-        Arg::new("resize-method")
-            .long("resize-method")
-            .value_parser(value_parser!(IResizeMethod))
-            .help("Default resizing method for --resize values without one")
-            .long_help(RESIZE_METHOD_HELP),
         Arg::new("depth")
             .long("depth")
             .help("Change image depth")
@@ -369,11 +363,6 @@ fn add_operations() -> (Vec<Arg>, ArgGroup) {
             .help("Composite the last two loaded images (e.g. Over, Over:100,50 or Over:center)")
             .value_name("METHOD[:POSITION]")
             .long_help(COMPOSITE_HELP),
-        Arg::new("geometry")
-            .long("geometry")
-            .help("Default position for --composite values without one (e.g. 100,50 or center)")
-            .long_help(GEOMETRY_HELP)
-            .requires("composite"),
         Arg::new("blend")
             .long("blend")
             .help("Blend the last two loaded images together using an alpha value (0.0 to 1.0).")
@@ -412,13 +401,6 @@ fn add_operations() -> (Vec<Arg>, ArgGroup) {
             .long_help(SMUSH_HELP)
             .value_name("OFFSET[:DIR]")
             .allow_hyphen_values(true),
-        Arg::new("smush-dir")
-            .long("smush-dir")
-            .help("Default direction for --smush values without one")
-            .value_name("DIR")
-            .value_parser(["h", "v", "horizontal", "vertical"])
-            .default_value("h")
-            .requires("smush"),
         Arg::new("pad")
             .long("pad")
             .help("Add a border, e.g. 10, 10x20, 5,10,5,10, 10:replicate or 10:1.0")

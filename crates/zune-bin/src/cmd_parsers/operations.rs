@@ -170,10 +170,6 @@ pub fn parse_options(
         let values = args.get_many::<String>("resize").unwrap();
         let indices = args.indices_of("resize").unwrap();
 
-        let resizing_method = args
-            .get_one::<IResizeMethod>("resize-method")
-            .map(|c| c.to_resize_method())
-            .unwrap_or(ResizeMethod::Bicubic);
 
         for (value, idx) in values.zip(indices) {
             let (geometry, method) = match value.split_once(':') {
@@ -187,7 +183,7 @@ pub fn parse_options(
                         .to_resize_method();
                     (geometry, method)
                 }
-                None => (value.as_str(), resizing_method),
+                None => (value.as_str(), ResizeMethod::Bicubic),
             };
             let resize_dims = parse_geometry(geometry)?;
             debug!("Parsed resize op with params: {geometry}, method: {method:?} at {idx}");
@@ -284,15 +280,10 @@ pub fn parse_options(
         let values = args.get_many::<String>(argument).unwrap();
         let indices = args.indices_of(argument).unwrap();
 
-        let default_position = match args.get_one::<String>("geometry") {
-            Some(geometry) => parse_position(geometry)?,
-            None => Position::At(0, 0),
-        };
-
         for (value, idx) in values.zip(indices) {
             let (method_str, position) = match value.split_once(':') {
                 Some((method, position)) => (method, parse_position(position)?),
-                None => (value.as_str(), default_position),
+                None => (value.as_str(), Position::At(0, 0)),
             };
             let method = match method_str.trim().to_lowercase().as_str() {
                 "over" => CompositeMethod::Over,
@@ -374,13 +365,10 @@ pub fn parse_options(
     } else if argument == "smush" {
         let values = args.get_many::<String>("smush").unwrap();
         let indices = args.indices_of("smush").unwrap();
-        let default_dir = args
-            .get_one::<String>("smush-dir")
-            .map_or("h", |s| s.as_str());
         for (value, idx) in values.zip(indices) {
             let (offset, dir) = match value.split_once(':') {
                 Some((offset, dir)) => (offset, dir.trim()),
-                None => (value.as_str(), default_dir),
+                None => (value.as_str(), "h"),
             };
             let offset = offset.trim().parse::<i32>().map_err(|_| {
                 format!("Could not parse smush offset {offset:?} as a whole number")
