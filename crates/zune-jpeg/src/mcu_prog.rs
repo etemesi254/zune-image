@@ -300,6 +300,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
         if self.progressive_scan_checkpoint().is_none() {
             self.progressive_completed_scans = 0;
+            self.progressive_dc_complete.fill(false);
             self.progressive_last_good_row = 0;
             self.progressive_smoothing_first_scan = true;
             for component in &mut self.components {
@@ -644,6 +645,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             .all(|component| component.progressive_bits.iter().all(|&bits| bits == -1));
         self.progressive_smoothing_first_scan = first_scan;
         for &index in &self.z_order[..usize::from(self.num_scans)] {
+            if self.spec_start == 0 && self.succ_high == 0 {
+                self.progressive_dc_complete[index] |= self.progressive_input_rows == self.mcu_y;
+            }
             let component = &mut self.components[index];
             if first_scan {
                 component.progressive_previous_bits.fill(0);
@@ -691,6 +695,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         self.progressive_displayed_scans = 0;
         self.progressive_render_incomplete = false;
         self.progressive_input_rows = 0;
+        self.progressive_dc_complete.fill(false);
         self.pixels_decoded = 0;
     }
 
@@ -2343,6 +2348,176 @@ mod tests {
     }
 
     #[test]
+    fn progressive_publication_preserves_completed_dc_after_truncated_ac() {
+        for entropy in [&[][..], &[0][..], &[0; 2][..]] {
+            let mut data = publication_scan_jpeg(3, 1, false, entropy, false);
+            let sos = data
+                .windows(2)
+                .rposition(|marker| marker == [0xff, 0xda])
+                .unwrap();
+            let mut dht = vec![0xff, 0xc4, 0, 20, 0x10, 1];
+            dht.extend_from_slice(&[0; 16]);
+            data.splice(sos..sos, dht);
+            let options = DecoderOptions::default().set_strict_mode(false);
+            for incremental in [false, true] {
+                let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
+                decoder.set_incremental_mode(incremental);
+                decoder.decode_headers().unwrap();
+                let size = decoder.output_buffer_size().unwrap();
+                let mut output = vec![0xa5; size + 7];
+                let result = decoder.decode_into(&mut output);
+                if incremental {
+                    assert!(matches!(
+                        result,
+                        Err(crate::errors::DecodeErrors::ExhaustedData)
+                    ));
+                    assert_eq!(decoder.decoded_preview_scanlines(), Some(256));
+                    assert_eq!(decoder.decoded_scanlines(), Some(0));
+                } else {
+                    result.unwrap();
+                    assert_eq!(decoder.decoded_scanlines(), Some(256));
+                }
+                assert!(output[..size].iter().all(|&pixel| pixel == 128));
+                assert_eq!(&output[size..], &[0xa5; 7]);
+                assert_eq!(decoder.buffered_output_rows(), Some(256));
+                if incremental {
+                    // Finish the same suspended scan leniently through scratch storage.
+                    decoder.set_incremental_mode(false);
+                    decoder.decode_into(&mut output).unwrap();
+                    assert_eq!(decoder.buffered_output_rows(), Some(256));
+                    assert!(output[..size].iter().all(|&pixel| pixel == 128));
+                    assert_eq!(&output[size..], &[0xa5; 7]);
+                }
+            }
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
+            assert!(decoder.decode().unwrap().iter().all(|&pixel| pixel == 128));
+            assert_eq!(decoder.buffered_output_rows(), Some(256));
+        }
+    }
+
+    #[test]
+    fn progressive_publication_does_not_promote_padded_or_corrupt_dc() {
+        for entropy in [&[0][..], &[0xff, 0][..]] {
+            let mut data = publication_scan_jpeg(3, 1, false, &[], false);
+            let first_sos = data
+                .windows(2)
+                .position(|marker| marker == [0xff, 0xda])
+                .unwrap();
+            let second_sos = data
+                .windows(2)
+                .rposition(|marker| marker == [0xff, 0xda])
+                .unwrap();
+            let length = usize::from(u16::from_be_bytes([
+                data[first_sos + 2],
+                data[first_sos + 3]
+            ]));
+            data.splice(first_sos + 2 + length..second_sos, entropy.iter().copied());
+            let options = DecoderOptions::default().set_strict_mode(false);
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
+            decoder.decode().unwrap();
+            assert_eq!(decoder.buffered_output_rows(), Some(0));
+        }
+    }
+
+    #[test]
+    fn progressive_publication_bounds_truncated_first_dc_scans() {
+        for components in [1, 3] {
+            for entropy in [
+                &[][..],
+                &[0][..],
+                &[0; 3][..],
+                &[0; core::mem::size_of::<usize>()][..]
+            ] {
+                let mut data = publication_scan_jpeg(components, 0, false, entropy, false);
+                let sof = data
+                    .windows(2)
+                    .position(|marker| marker == [0xff, 0xc2])
+                    .unwrap();
+                data[sof + 5..sof + 7].copy_from_slice(&1024_u16.to_be_bytes());
+                let scans: Vec<_> = data
+                    .windows(2)
+                    .enumerate()
+                    .filter_map(|(offset, marker)| (marker == [0xff, 0xda]).then_some(offset))
+                    .collect();
+                data.drain(scans[0]..scans[1]);
+                let options = DecoderOptions::default().set_strict_mode(false);
+                let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
+                decoder.decode().unwrap();
+                // First-DC suspension requires a complete word-sized refill,
+                // then retains seven lookup bits when the next refill fails.
+                let coded_rows = if entropy.len() == core::mem::size_of::<usize>() {
+                    (usize::BITS as usize - 7) / usize::from(components)
+                } else {
+                    0
+                };
+                assert_eq!(
+                    decoder.progressive_input_rows, coded_rows,
+                    "components={components} entropy={entropy:?}"
+                );
+                assert_eq!(
+                    decoder.buffered_output_rows(),
+                    Some(coded_rows.saturating_sub(2) * 8)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn progressive_publication_bounds_noninterleaved_partial_dc() {
+        for completed_components in 0..3 {
+            for entropy in [&[][..], &[0][..], &[0; core::mem::size_of::<usize>()][..]] {
+                let mut data = publication_scan_jpeg(3, 1, false, &[], false);
+                let sof = data
+                    .windows(2)
+                    .position(|marker| marker == [0xff, 0xc2])
+                    .unwrap();
+                data[sof + 5..sof + 7].copy_from_slice(&1024_u16.to_be_bytes());
+                let sos = data
+                    .windows(2)
+                    .position(|marker| marker == [0xff, 0xda])
+                    .unwrap();
+                data.truncate(sos);
+                for component in 1..=completed_components + 1 {
+                    data.extend_from_slice(&[0xff, 0xda, 0, 8, 1, component, 0, 0, 0, 0]);
+                    data.extend_from_slice(if component <= completed_components {
+                        &[0; 16]
+                    } else {
+                        entropy
+                    });
+                }
+                for incremental in [false, true] {
+                    let options = DecoderOptions::default().set_strict_mode(false);
+                    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
+                    decoder.set_incremental_mode(incremental);
+                    decoder.decode_headers().unwrap();
+                    let mut output = vec![0xa5; decoder.output_buffer_size().unwrap()];
+                    let result = decoder.decode_into(&mut output);
+                    if incremental {
+                        assert!(result.unwrap_err().is_recoverable_eof());
+                    } else {
+                        result.unwrap();
+                    }
+                    let rows = if !incremental
+                        && completed_components == 2
+                        && entropy.len() == core::mem::size_of::<usize>()
+                    {
+                        (usize::BITS as usize - 9) * 8
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        decoder.buffered_output_rows(), Some(rows),
+                        "completed={completed_components} entropy={entropy:?} incremental={incremental} \
+                         input_rows={} dc_bits={:?}",
+                        decoder.progressive_input_rows,
+                        decoder.components.iter().map(|component| component.progressive_bits[0]).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn progressive_publication_excludes_synthetic_eof_bits() {
         for components in [1, 3] {
             for (spectral_start, refine) in [(0, true), (1, false), (1, true)] {
@@ -2360,11 +2535,7 @@ mod tests {
                             &entropy,
                             eoi
                         );
-                        let expected_rows = if eoi {
-                            256
-                        } else {
-                            input_rows.saturating_sub(if spectral_start == 0 { 2 } else { 0 }) * 8
-                        };
+                        let expected_rows = 256;
                         for use_simd in [false, true] {
                             let options = DecoderOptions::default()
                                 .set_strict_mode(false)
@@ -2461,7 +2632,7 @@ mod tests {
             );
             assert_eq!(
                 decoder.buffered_output_rows(),
-                Some(if padded_first_interval { 48 } else { 232 })
+                Some(248)
             );
             for (row, block) in decoder.progressive_mcus_buffer[0]
                 .chunks_exact(64)
@@ -2514,7 +2685,7 @@ mod tests {
         let mut output = vec![0xa5; size + 7];
         let error = decoder.decode_into(&mut output).unwrap_err();
         assert!(error.is_recoverable_eof(), "{error:?}");
-        assert_eq!(decoder.buffered_output_rows(), Some(0));
+        assert_eq!(decoder.buffered_output_rows(), Some(256));
         assert_eq!(decoder.decoded_scanlines(), Some(0));
         assert_eq!(decoder.decoded_preview_scanlines(), Some(256));
         assert!(output[..size].iter().all(|&pixel| pixel == 128));
@@ -2542,7 +2713,7 @@ mod tests {
                 raw.decode_into_planes_strided(&mut [&mut plane], &[13])
                     .unwrap();
             }
-            assert_eq!(decoder.buffered_output_rows(), Some(0));
+            assert_eq!(decoder.buffered_output_rows(), Some(256));
             for row in plane.chunks_exact(13) {
                 assert_eq!(&row[..8], &[128; 8]);
                 assert_eq!(&row[8..], &[0xa5; 5]);

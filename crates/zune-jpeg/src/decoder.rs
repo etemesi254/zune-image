@@ -441,6 +441,8 @@ pub struct JpegDecoder<T> {
     /// Pending row position; discarded scans must not change smoothing precision.
     pub(crate) progressive_scan_last_good_row: usize,
     pub(crate) progressive_input_rows: usize,
+    /// Components whose accepted first DC scan has a fully coded row prefix.
+    pub(crate) progressive_dc_complete: [bool; MAX_COMPONENTS],
     pub(crate) progressive_eoi_seen: bool,
     /// The first progressive scan has no previous precision to fall back to.
     pub(crate) progressive_smoothing_first_scan: bool,
@@ -2253,6 +2255,7 @@ where
             progressive_last_good_row: 0,
             progressive_scan_last_good_row: 0,
             progressive_input_rows: 0,
+            progressive_dc_complete: [false; MAX_COMPONENTS],
             progressive_eoi_seen: false,
             progressive_smoothing_first_scan: true,
             progressive_displayed_scans: 0,
@@ -2439,7 +2442,10 @@ where
     /// Every progressive DC component must be present before publication.
     /// Synthetic EOF or marker padding does not advance the current scan's prefix.
     /// A later restart cannot make a gap in that prefix publishable.
-    /// DC smoothing requires two future iMCU rows until a real EOI is seen.
+    /// Once every component has fully coded, accepted DC data, later scans
+    /// cannot reduce the bound, even if they end before EOI.
+    /// With incomplete DC coverage, smoothing requires two future iMCU rows
+    /// until a real EOI is seen.
     /// Buffered sequential images cannot publish before EOI or after corruption
     /// halted input before EOI.
     /// Full-frame best-effort decoding and raw output are unchanged.
@@ -2472,7 +2478,11 @@ where
         {
             return Some(0);
         }
-        if self.progressive_eoi_seen {
+        if self.progressive_eoi_seen
+            || self.progressive_dc_complete[..self.components.len()]
+                .iter()
+                .all(|&complete| complete)
+        {
             return Some(height);
         }
         let lookahead =
