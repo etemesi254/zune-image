@@ -46,6 +46,7 @@ impl YmmRegister {
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     pub fn all_zero(self) -> bool {
         unsafe {
