@@ -20,6 +20,7 @@ use zune_core::colorspace::{ColorSpace, ALL_COLORSPACES};
 use zune_core::log::{trace, warn};
 use zune_core::options::EncoderOptions;
 
+use crate::channel_mask::ChannelMask;
 use crate::codecs::ImageFormat;
 use crate::core_filters::colorspace::ColorspaceConv;
 use crate::core_filters::depth::Depth;
@@ -143,6 +144,18 @@ pub trait OperationsTrait {
     /// the right things
     fn supported_types(&self) -> &'static [BitType];
 
+    /// How this operation honours the image's [channel mask](Image::channel_mask).
+    ///
+    /// The default, [`ChannelMaskSupport::Emulated`], is correct for every
+    /// operation that keeps the image's shape. Operations that process each channel
+    /// on its own through the region helpers (`par_process_regions`, `channels_mut`)
+    /// can return [`ChannelMaskSupport::Native`] to skip the unselected channels
+    /// entirely; geometry and re-encoding operations return
+    /// [`ChannelMaskSupport::AllChannels`].
+    fn channel_mask_support(&self) -> ChannelMaskSupport {
+        ChannelMaskSupport::Emulated
+    }
+
     /// Execute an operation
     ///
     /// This does come common error checking operations, e.g
@@ -196,7 +209,18 @@ pub trait OperationsTrait {
 
         confirm_invariants(image)?;
 
-        self.execute_impl(image)?;
+        match self.channel_mask_support() {
+            // the region helpers apply the mask
+            ChannelMaskSupport::Native => self.execute_impl(image)?,
+            ChannelMaskSupport::Emulated => image.apply_with_channel_mask(|image| self.execute_impl(image))?,
+            ChannelMaskSupport::AllChannels => {
+                // the operation must not see a mask
+                let mask = image.set_channel_mask(ChannelMask::ALL);
+                let result = self.execute_impl(image);
+                image.set_channel_mask(mask);
+                result?;
+            }
+        }
 
         confirm_invariants(image)?;
 
@@ -244,6 +268,25 @@ pub trait OperationsTrait {
     fn printable_result(&self) -> Option<String> {
         None
     }
+}
+
+/// How an operation honours the image's channel mask.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ChannelMaskSupport {
+    /// The operation runs on every channel; afterwards the channels the mask
+    /// leaves out are restored. Correct for any operation, including ones that
+    /// mix channels (hue, colour matrices), at the cost of processing and copying
+    /// the unselected channels. If the operation changes the image's dimensions,
+    /// colorspace, depth or frame count, the mask does not apply and nothing is
+    /// restored.
+    Emulated,
+    /// The operation only touches the channels the region helpers give it, which
+    /// already honour the mask.
+    Native,
+    /// The operation moves or re-encodes whole pixels (resize, rotate, flip, crop,
+    /// alpha premultiplication, transfer curves, …), so every channel must change
+    /// together; the mask does not apply. Unlike `Emulated`, nothing is copied.
+    AllChannels,
 }
 
 /// Confirm that image invariants have been respected across image

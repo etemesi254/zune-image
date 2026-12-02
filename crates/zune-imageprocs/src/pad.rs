@@ -13,12 +13,14 @@
 //!
 
 use zune_core::bit_depth::BitType;
+use zune_core::colorspace::ColorSpace;
 use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
-use crate::utils::execute_on;
+use crate::utils::rgba_to_channels;
+
 
 /// Padding method to use
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -190,7 +192,16 @@ pub struct Pad {
     right:  usize,
     bottom: usize,
     method: PadMethod,
-    fill:   f32
+    fill:   PadFill
+}
+
+/// The value new pixels get with [`PadMethod::Constant`]
+#[derive(Copy, Clone, Debug)]
+enum PadFill {
+    /// The same normalized value for every channel
+    Uniform(f32),
+    /// A normalized RGBA color, mapped to the image colorspace
+    Rgba([f32; 4])
 }
 
 impl Pad {
@@ -211,7 +222,7 @@ impl Pad {
             right,
             bottom,
             method,
-            fill: 0.0
+            fill: PadFill::Uniform(0.0)
         }
     }
     /// Set the fill value used by [`PadMethod::Constant`].
@@ -220,12 +231,38 @@ impl Pad {
     /// (e.g. `1.0` becomes 255 for 8-bit images). The default is `0.0`.
     #[must_use]
     pub fn with_fill(mut self, fill: f32) -> Pad {
-        self.fill = fill;
+        self.fill = PadFill::Uniform(fill);
         self
+    }
+    /// Set a color used by [`PadMethod::Constant`].
+    ///
+    /// The color is normalized RGBA (each component `0.0` to `1.0`). It is mapped to
+    /// the image colorspace, so grayscale images get the color's luminance, and images
+    /// without an alpha channel ignore the alpha component.
+    ///
+    /// Only RGB and grayscale colorspaces (with or without alpha, in any channel order)
+    /// are supported, other colorspaces return an error when executed.
+    #[must_use]
+    pub fn with_fill_rgba(mut self, rgba: [f32; 4]) -> Pad {
+        self.fill = PadFill::Rgba(rgba);
+        self
+    }
+
+    /// The fill value for every channel of an image in `colorspace`
+    fn channel_fills(&self, colorspace: ColorSpace) -> Result<Vec<f32>, ImageErrors> {
+        match self.fill {
+            PadFill::Uniform(v) => Ok(vec![v.clamp(0.0, 1.0); colorspace.num_components()]),
+            PadFill::Rgba(c) => rgba_to_channels(colorspace, c)
+        }
     }
 }
 
 impl OperationsTrait for Pad {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // changes the image size, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Pad"
     }
@@ -247,9 +284,12 @@ impl OperationsTrait for Pad {
             .ok_or(ImageErrors::GenericStr("Padded dimensions overflow"))?;
 
         let depth = image.depth().bit_type();
-        let fill = self.fill.clamp(0.0, 1.0);
+        let fills = self.channel_fills(image.colorspace())?;
+        let n_components = fills.len();
 
-        let pad_fn = |channel: &mut Channel| -> Result<(), ImageErrors> {
+        for (i, channel) in image.channels_mut(false).into_iter().enumerate() {
+            let fill = fills[i % n_components];
+
             let new_channel = match depth {
                 BitType::U8 => {
                     let mut out = Channel::from_elm(new_len, (fill * 255.0).round() as u8);
@@ -290,9 +330,7 @@ impl OperationsTrait for Pad {
                 d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
             };
             *channel = new_channel;
-            Ok(())
-        };
-        execute_on(pad_fn, image, false)?;
+        }
 
         image.set_dimensions(new_width, new_height);
         Ok(())
@@ -365,6 +403,35 @@ mod tests {
         assert_eq!(ch[0], 255);
         // first image pixel is at (1, 2)
         assert_eq!(ch[2 * 8 + 1], 10);
+    }
+
+    #[test]
+    fn pad_rgba_fill() {
+        let mut image = Image::fill(10_u8, ColorSpace::RGBA, 2, 2);
+        Pad::new(1, 1, PadMethod::Constant)
+            .with_fill_rgba([1.0, 0.0, 0.5, 1.0])
+            .execute(&mut image)
+            .unwrap();
+        let first: Vec<u8> = image
+            .channels_ref(false)
+            .iter()
+            .map(|c| c.reinterpret_as::<u8>().unwrap()[0])
+            .collect();
+        assert_eq!(first, [255, 0, 128, 255]);
+
+        // grayscale gets luminance
+        let mut image = Image::fill(10_u8, ColorSpace::Luma, 2, 2);
+        Pad::new(1, 1, PadMethod::Constant)
+            .with_fill_rgba([1.0, 1.0, 1.0, 1.0])
+            .execute(&mut image)
+            .unwrap();
+        assert_eq!(image.channels_ref(false)[0].reinterpret_as::<u8>().unwrap()[0], 255);
+
+        let mut image = Image::fill(10_u8, ColorSpace::CMYK, 2, 2);
+        assert!(Pad::new(1, 1, PadMethod::Constant)
+            .with_fill_rgba([1.0; 4])
+            .execute(&mut image)
+            .is_err());
     }
 
     #[test]

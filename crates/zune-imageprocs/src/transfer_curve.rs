@@ -103,6 +103,11 @@ impl TransferCurve {
     }
 }
 impl OperationsTrait for TransferCurve {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // re-encodes the whole image (and its metadata) between gamma and linear light
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "ImageTransfer"
     }

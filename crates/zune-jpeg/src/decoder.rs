@@ -538,12 +538,6 @@ impl McuDecodeOutput<'_, '_> {
         }
     }
 
-    pub(crate) const fn requests_raw_output(&self) -> bool {
-        match self {
-            Self::RawPlanes(_) => true,
-            Self::Pixels(_) | Self::Scanlines(_) | Self::Scaled(_) => false
-        }
-    }
 
     pub(crate) fn mark_source_complete(&mut self) {
         if let Self::RawPlanes(sink) = self {

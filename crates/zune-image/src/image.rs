@@ -17,6 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
 
+use crate::channel_mask::ChannelMask;
 use crate::channel::{Channel, ChannelErrors};
 use crate::colors::Color;
 use crate::core_filters::colorspace::ColorspaceConv;
@@ -38,6 +39,8 @@ pub struct Image {
     pub(crate) background_color: Color,
     pub(crate) frames: Vec<Frame>,
     pub(crate) metadata: ImageMetadata,
+    // channels operations may change, like ImageMagick's `-channel`
+    pub(crate) channel_mask: ChannelMask,
 }
 
 impl PartialEq<Self> for Image {
@@ -68,6 +71,7 @@ impl Image {
             frames: vec![Frame::new(channels)],
             background_color: Color::white(),
             metadata: meta,
+            channel_mask: ChannelMask::ALL,
         }
     }
     /// Create an image from multiple frames.
@@ -85,6 +89,7 @@ impl Image {
             frames,
             metadata: meta,
             background_color: Color::white(),
+            channel_mask: ChannelMask::ALL,
         }
     }
 
@@ -166,12 +171,29 @@ impl Image {
     ///
     /// This gives mutable access to the chanel data allowing
     /// single or multithreaded manipulation of images
+    ///
+    /// Only channels selected by the [channel mask](Self::channel_mask) are returned.
     pub fn channels_mut(&mut self, ignore_alpha: bool) -> Vec<&mut Channel> {
         let colorspace = self.colorspace();
-
+        if self.channel_mask.is_all() {
+            return self
+                .frames_mut()
+                .iter_mut()
+                .flat_map(|x| x.channels_mut(colorspace, ignore_alpha))
+                .collect();
+        }
+        let selected = self.masked_channel_indices(ignore_alpha);
         self.frames_mut()
             .iter_mut()
-            .flat_map(|x| x.channels_mut(colorspace, ignore_alpha))
+            .flat_map(|frame| {
+                frame
+                    .channels_vec()
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(i, _)| selected.contains(i))
+                    .map(|(_, c)| c)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
     /// Get the colorspace this image is stored
@@ -449,6 +471,91 @@ impl Image {
 
         Image::new(channels, T::depth(), width, height, colorspace)
     }
+    /// The channels operations may change; see [`set_channel_mask`](Self::set_channel_mask).
+    pub fn channel_mask(&self) -> ChannelMask {
+        self.channel_mask
+    }
+
+    /// Limit later operations to the channels in `mask`, like ImageMagick's
+    /// `-channel`. Returns the previous mask, so it can be restored.
+    ///
+    /// Operations that change the image's shape (resize, rotate, crop, colorspace or
+    /// depth conversion, …) always apply to every channel. Other operations leave
+    /// unselected channels unchanged.
+    pub fn set_channel_mask(&mut self, mask: ChannelMask) -> ChannelMask {
+        core::mem::replace(&mut self.channel_mask, mask)
+    }
+
+    /// Indices of the channels the current mask selects.
+    ///
+    /// With `ignore_alpha`, alpha is left out unless the mask was set explicitly
+    /// and names alpha: operations that normally leave alpha alone (invert,
+    /// brighten, fx, …) then change it too, as with ImageMagick's `-channel A`.
+    pub fn masked_channel_indices(&self, ignore_alpha: bool) -> Vec<usize> {
+        let colorspace = self.colorspace();
+        let mask = self.channel_mask;
+        let alpha_requested = !mask.is_all() && mask.contains(ChannelMask::ALPHA);
+        let alpha = if ignore_alpha && !alpha_requested { colorspace.alpha_position() } else { None };
+        (0..colorspace.num_components())
+            .filter(|&i| Some(i) != alpha)
+            .filter(|&i| mask.is_all() || mask.selects_index(colorspace, i))
+            .collect()
+    }
+
+    /// Run `f` as if no channel mask were set, then put back the channels the mask
+    /// leaves out.
+    ///
+    /// This is how operations that need every channel to compute any one of them
+    /// (hue changes, colour matrices, compositing) honour the mask: they compute
+    /// everything, and only the selected channels keep the result. If `f` changes
+    /// the image's dimensions, colorspace, depth or frame count, nothing is put back.
+    ///
+    /// # Errors
+    /// Returns any error from `f`; the mask is restored either way.
+    pub fn apply_with_channel_mask<E>(
+        &mut self, f: impl FnOnce(&mut Image) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mask = self.channel_mask;
+        let colorspace = self.colorspace();
+        if mask.covers(colorspace) {
+            self.channel_mask = ChannelMask::ALL;
+            let result = f(self);
+            self.channel_mask = mask;
+            return result;
+        }
+        let shape = (self.dimensions(), colorspace, self.depth(), self.frames.len());
+
+        // keep the channels the mask leaves out
+        let kept: Vec<Vec<(usize, Channel)>> = self
+            .frames
+            .iter()
+            .map(|frame| {
+                frame.channels_vec_ref()[..colorspace.num_components()]
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !mask.selects_index(colorspace, *i))
+                    .map(|(i, c)| (i, c.clone()))
+                    .collect()
+            })
+            .collect();
+
+        self.channel_mask = ChannelMask::ALL;
+        let result = f(self);
+        self.channel_mask = mask;
+        result?;
+
+        let new_shape = (self.dimensions(), self.colorspace(), self.depth(), self.frames.len());
+        if new_shape == shape {
+            for (frame, kept) in self.frames.iter_mut().zip(kept) {
+                let channels = frame.channels_vec();
+                for (i, channel) in kept {
+                    channels[i] = channel;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn background_color(&self) -> Color {
         self.background_color
     }

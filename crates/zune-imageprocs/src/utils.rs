@@ -5,6 +5,7 @@
  *
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
+use zune_core::colorspace::ColorSpace;
 use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -124,4 +125,27 @@ pub(crate) fn as_mut_array<T: Copy, const N: usize>(array: &mut [T]) -> Option<&
     } else {
         None
     }
+}
+/// Map a normalized RGBA color to a value per channel of an image in `colorspace`.
+///
+/// Grayscale images get the color's Rec. 709 luminance, and images without an
+/// alpha channel ignore the alpha component. Only RGB and grayscale layouts are
+/// supported.
+pub(crate) fn rgba_to_channels(colorspace: ColorSpace, rgba: [f32; 4]) -> Result<Vec<f32>, ImageErrors> {
+    let [r, g, b, a] = rgba.map(|x| x.clamp(0.0, 1.0));
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    Ok(match colorspace {
+        ColorSpace::RGB => vec![r, g, b],
+        ColorSpace::RGBA => vec![r, g, b, a],
+        ColorSpace::BGR => vec![b, g, r],
+        ColorSpace::BGRA => vec![b, g, r, a],
+        ColorSpace::ARGB => vec![a, r, g, b],
+        ColorSpace::Luma => vec![luma],
+        ColorSpace::LumaA => vec![luma, a],
+        _ => {
+            return Err(ImageErrors::GenericString(format!(
+                "Filling with a color is not supported for {colorspace:?} images, convert to RGB first"
+            )))
+        }
+    })
 }

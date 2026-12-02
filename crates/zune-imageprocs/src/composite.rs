@@ -124,7 +124,8 @@ impl Composite {
     /// Draw `source` onto `destination` in place.
     ///
     /// `source` is only borrowed, so the same image can be composited onto many
-    /// destinations without cloning it. `destination` keeps its size.
+    /// destinations without cloning it. `destination` keeps its size, and only its
+    /// channels selected by its [channel mask](Image::channel_mask) change.
     ///
     /// # Errors
     /// Returns an error if the two images differ in depth or colorspace.
@@ -148,11 +149,20 @@ impl Composite {
             (None, Some(position)) => position,
             (None, None) => unreachable!("Composite is always built with a position or gravity"),
         };
-        composite_two_images(source, destination, x, y, self.composite_method)
+        // blending reads every channel of both images; only the channels the
+        // destination's mask selects keep the result
+        destination.apply_with_channel_mask(|destination| {
+            composite_two_images(source, destination, x, y, self.composite_method)
+        })
     }
 }
 
 impl OperationsTrait for Composite {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // blending needs the colour and alpha of both images
+        zune_image::traits::ChannelMaskSupport::Emulated
+    }
+
     fn name(&self) -> &'static str {
         "Composite"
     }

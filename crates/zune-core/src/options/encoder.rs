@@ -241,12 +241,37 @@ impl EncoderOptions {
         self.flags.jpeg_optimize_huffman
     }
 
-    /// Set whether the jpeg encoder should encode the imagei in progressive mode
+    /// Set whether the jpeg encoder should encode the image in progressive mode
     ///
     /// Default is `false`
     pub fn set_jpeg_encode_progressive(mut self, yes: bool) -> Self {
+        self.flags.jpeg_encode_progressive = yes;
+        self
+    }
+
+    /// Set whether the jpeg encoder should optimize huffman tables to create smaller
+    /// files at the cost of processing time
+    ///
+    /// Default is `false`
+    pub fn set_jpeg_optimized_huffman_tables(mut self, yes: bool) -> Self {
         self.flags.jpeg_optimize_huffman = yes;
         self
+    }
+}
+
+#[cfg(test)]
+mod jpeg_flag_tests {
+    use crate::options::EncoderOptions;
+
+    #[test]
+    fn jpeg_setters_set_their_own_flag() {
+        let o = EncoderOptions::default().set_jpeg_encode_progressive(true);
+        assert!(o.jpeg_encode_progressive());
+        assert!(!o.jpeg_optimized_huffman_tables());
+
+        let o = EncoderOptions::default().set_jpeg_optimized_huffman_tables(true);
+        assert!(o.jpeg_optimized_huffman_tables());
+        assert!(!o.jpeg_encode_progressive());
     }
 }
 

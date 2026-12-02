@@ -341,6 +341,14 @@ impl EncoderTrait for JpegEncoder {
             encoder.set_progressive(options.jpeg_encode_progressive());
             encoder.set_optimized_huffman_tables(options.jpeg_optimized_huffman_tables());
 
+            if !options.strip_metadata() {
+                if let Some(icc) = image.metadata.icc_chunk() {
+                    if let Err(e) = encoder.add_icc_profile(icc) {
+                        warn!("Could not write the ICC profile: {e:?}");
+                    }
+                }
+            }
+
             #[cfg(feature = "metadata")]
             {
                 use exif::experimental::Writer;

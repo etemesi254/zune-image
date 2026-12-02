@@ -53,6 +53,11 @@ impl AverageSequence {
 }
 
 impl OperationsTrait for AverageSequence {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // combines whole images
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Average Sequence"
     }

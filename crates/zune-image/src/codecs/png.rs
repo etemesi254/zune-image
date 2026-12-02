@@ -293,6 +293,12 @@ impl EncoderTrait for PngEncoder {
 
         let mut encoder = zune_png::PngEncoder::new(&pixels, options);
 
+        if !options.strip_metadata() {
+            if let Some(icc) = image.metadata.icc_chunk() {
+                encoder.add_icc_profile(icc);
+            }
+        }
+
         #[allow(unused_mut)]
         let mut buf: Cursor<Vec<u8>> = std::io::Cursor::new(vec![]);
 

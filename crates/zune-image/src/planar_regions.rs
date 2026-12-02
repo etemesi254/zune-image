@@ -1,4 +1,4 @@
-use crate::channel::ChannelErrors;
+use crate::channel::{Channel, ChannelErrors};
 use crate::frame::Frame;
 use crate::image::Image;
 use crate::traits::ZuneInts;
@@ -40,9 +40,24 @@ const REGION_DISTRIBUTION_SPLIT: usize = 4;
 
 impl Image {
     /// Processes a single frame in parallel.
+    ///
+    /// This ignores the image's channel mask; see [`Image::par_process_regions`].
     pub fn par_process_frame_regions<T, F>(
         frame: &mut Frame, width: usize, height: usize, colorspace: ColorSpace, ignore_alpha: bool,
         op: F,
+    ) -> Result<(), ChannelErrors>
+    where
+        T: ZuneInts<T> + Default + Copy + 'static + Pod + Send + Sync,
+        F: Fn(&mut PlanarRegionMut<'_, T>) + Send + Sync,
+    {
+        let mut channels: Vec<&mut Channel> =
+            frame.channels_mut(colorspace, ignore_alpha).iter_mut().collect();
+        Self::par_process_channel_regions(&mut channels, width, height, op)
+    }
+
+    /// Processes the given channels of one frame in parallel.
+    fn par_process_channel_regions<T, F>(
+        channel_slice: &mut [&mut Channel], width: usize, height: usize, op: F,
     ) -> Result<(), ChannelErrors>
     where
         T: ZuneInts<T> + Default + Copy + 'static + Pod + Send + Sync,
@@ -53,8 +68,10 @@ impl Image {
         let lines_per_region = height.div_ceil(target_regions).max(1);
         let num_regions = height.div_ceil(lines_per_region);
 
-        let channel_slice = frame.channels_mut(colorspace, ignore_alpha);
         let num_channels = channel_slice.len();
+        if num_channels == 0 {
+            return Ok(());
+        }
 
         assert!(
             num_channels <= MAX_SUPPORTED_CHANNELS,
@@ -106,6 +123,10 @@ impl Image {
         Ok(())
     }
 
+    /// Processes every frame in parallel, region by region.
+    ///
+    /// Only the channels selected by the image's [channel mask](Image::channel_mask)
+    /// are passed to `op`, minus alpha when `ignore_alpha` is set.
     pub fn par_process_regions<T, F>(
         &mut self, ignore_alpha: bool, op: F,
     ) -> Result<(), ChannelErrors>
@@ -115,10 +136,17 @@ impl Image {
     {
         let width = self.width();
         let height = self.height();
-        let colorspace = self.colorspace();
+        let selected = self.masked_channel_indices(ignore_alpha);
 
         for frame in self.frames.iter_mut() {
-            Self::par_process_frame_regions(frame, width, height, colorspace, ignore_alpha, &op)?;
+            let mut channels: Vec<&mut Channel> = frame
+                .channels_vec()
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, _)| selected.contains(i))
+                .map(|(_, c)| c)
+                .collect();
+            Self::par_process_channel_regions(&mut channels, width, height, &op)?;
         }
         Ok(())
     }
@@ -150,9 +178,13 @@ impl Image {
         T: ZuneInts<T> + Default + Copy + 'static + Pod + Send + Sync,
         F: Fn(&mut PlanarRegionOut<'_, T>) + Send + Sync,
     {
-        let colorspace = self.colorspace();
         let width = self.width();
         let height = self.height();
+        // channels selected by the destination's mask
+        let selected = dest.masked_channel_indices(ignore_alpha);
+        if selected.is_empty() {
+            return Ok(());
+        }
 
         let num_threads = rayon::current_num_threads();
         let target_regions = num_threads * REGION_DISTRIBUTION_SPLIT;
@@ -160,8 +192,17 @@ impl Image {
         let num_regions = height.div_ceil(lines_per_region);
 
         for (src_frame, dest_frame) in self.frames.iter().zip(dest.frames.iter_mut()) {
-            let src_slice = src_frame.channels_ref(colorspace, ignore_alpha);
-            let dest_slice = dest_frame.channels_mut(colorspace, ignore_alpha);
+            let src_slice: Vec<&Channel> = selected
+                .iter()
+                .map(|&i| &src_frame.channels_vec_ref()[i])
+                .collect();
+            let mut dest_slice: Vec<&mut Channel> = dest_frame
+                .channels_vec()
+                .iter_mut()
+                .enumerate()
+                .filter(|(i, _)| selected.contains(i))
+                .map(|(_, c)| c)
+                .collect();
             let num_channels = src_slice.len();
 
             // Extract immutable raw pointers for the source (so threads can read anywhere)

@@ -72,6 +72,11 @@ impl Smush {
     }
 }
 impl OperationsTrait for Smush {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // joins whole images
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Smush"
     }

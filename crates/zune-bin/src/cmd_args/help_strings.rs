@@ -1,4 +1,5 @@
-pub const AFTER_HELP: &str = "";
+pub const AFTER_HELP: &str =
+    "ImageMagick compatible mode: zune magick input [options] output, see `zune magick -help`";
 
 pub const BRIGHTEN_HELP: &str = "Brighten or darken an image.
 

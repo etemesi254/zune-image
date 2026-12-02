@@ -52,6 +52,14 @@ pub enum ResizeMethod {
     /// Bilinear interpolation. Very fast, but produces blurry results when upscaling
     /// and aliasing artifacts when downscaling.
     Bilinear,
+    /// Box filter. When shrinking, each output pixel is the average of the input
+    /// pixels it covers; when enlarging, pixels are repeated. Matches ImageMagick's
+    /// `-scale`.
+    Box,
+    /// Nearest neighbour. Each output pixel is a copy of the input pixel nearest to
+    /// its center, with no averaging or interpolation, so no new colors are created.
+    /// Matches ImageMagick's `-sample`.
+    Nearest,
     //MagicKernelSharp
 }
 
@@ -126,7 +134,74 @@ impl Resize {
     }
 }
 
+/// Index of the input pixel nearest to the center of each output pixel.
+///
+/// When the center falls exactly between two pixels the lower one is taken, as
+/// ImageMagick's `-sample` does.
+fn nearest_indices(in_size: usize, out_size: usize) -> Vec<usize> {
+    let ratio = in_size as f64 / out_size as f64;
+    (0..out_size)
+        .map(|i| {
+            let idx = ((i as f64 + 0.5) * ratio - 1.0).ceil().max(0.0) as usize;
+            idx.min(in_size - 1)
+        })
+        .collect()
+}
+
+fn resize_nearest(image: &mut Image, new_w: usize, new_h: usize) -> Result<(), ImageErrors> {
+    let (old_w, old_h) = image.dimensions();
+    if old_w == 0 || old_h == 0 || new_w == 0 || new_h == 0 {
+        return Err(ImageErrors::GenericStr("Cannot resize an image to or from zero pixels"));
+    }
+    let xs = nearest_indices(old_w, new_w);
+    let ys = nearest_indices(old_h, new_h);
+    let depth = image.depth().bit_type();
+
+    fn sample<T: Copy>(
+        src: &[T], old_w: usize, xs: &[usize], ys: &[usize],
+    ) -> Vec<T> {
+        let mut out = Vec::with_capacity(xs.len() * ys.len());
+        for &y in ys {
+            let row = &src[y * old_w..(y + 1) * old_w];
+            out.extend(xs.iter().map(|&x| row[x]));
+        }
+        out
+    }
+
+    for channel in image.channels_mut(false) {
+        let new_channel = match depth {
+            BitType::U8 => {
+                let px = sample(channel.reinterpret_as::<u8>()?, old_w, &xs, &ys);
+                let mut c = Channel::from_elm(px.len(), 0_u8);
+                c.reinterpret_as_mut::<u8>()?.copy_from_slice(&px);
+                c
+            }
+            BitType::U16 => {
+                let px = sample(channel.reinterpret_as::<u16>()?, old_w, &xs, &ys);
+                let mut c = Channel::from_elm(px.len(), 0_u16);
+                c.reinterpret_as_mut::<u16>()?.copy_from_slice(&px);
+                c
+            }
+            BitType::F32 => {
+                let px = sample(channel.reinterpret_as::<f32>()?, old_w, &xs, &ys);
+                let mut c = Channel::from_elm(px.len(), 0.0_f32);
+                c.reinterpret_as_mut::<f32>()?.copy_from_slice(&px);
+                c
+            }
+            d => return Err(ImageErrors::ImageOperationNotImplemented("Resize", d)),
+        };
+        *channel = new_channel;
+    }
+    image.set_dimensions(new_w, new_h);
+    Ok(())
+}
+
 impl OperationsTrait for Resize {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Resize"
     }
@@ -139,6 +214,11 @@ impl OperationsTrait for Resize {
         if (old_w, old_h) == (new_w, new_h) {
             trace!("Resize dimensions match image dimensions, no-op");
             return Ok(());
+        }
+
+        if self.method == ResizeMethod::Nearest {
+            // a plain copy of pixels, so no linearizing or premultiplying is needed
+            return resize_nearest(image, new_w, new_h);
         }
 
         let is_image_linear = image.metadata().color_trc() == Some(ColorCharacteristics::Linear);
@@ -360,9 +440,10 @@ fn calc_absolute_dimensions(resize_dims: ResizeDimensions, image: &Image) -> (us
         ResizeDimensions::Exact(w, h) => (w, h),
 
         // Percentage math
+        // rounded to the nearest pixel, as ImageMagick does
         ResizeDimensions::Percentage(percent_w, percent_h) => (
-            orig_w.saturating_mul(percent_w) / 100,
-            orig_h.saturating_mul(percent_h) / 100,
+            orig_w.saturating_mul(percent_w).saturating_add(50) / 100,
+            orig_h.saturating_mul(percent_h).saturating_add(50) / 100,
         ),
 
         // Provide width, calculate height to keep aspect ratio

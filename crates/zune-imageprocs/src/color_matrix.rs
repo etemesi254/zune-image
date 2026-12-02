@@ -258,6 +258,11 @@ impl ColorMatrix {
 }
 
 impl OperationsTrait for ColorMatrix {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each output channel mixes every input channel
+        zune_image::traits::ChannelMaskSupport::Emulated
+    }
+
     fn name(&self) -> &'static str {
         "Color Matrix"
     }

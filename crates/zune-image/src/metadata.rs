@@ -213,6 +213,10 @@ impl ImageMetadata {
     pub fn icc_chunk(&self) -> Option<&Vec<u8>> {
         self.icc_chunk.as_ref()
     }
+    /// Remove the icc chunk from the image, returning it if there was one
+    pub fn remove_icc_chunk(&mut self) -> Option<Vec<u8>> {
+        self.icc_chunk.take()
+    }
 
     /// Return whether the image is in linear colorspace or not
     ///

@@ -273,6 +273,7 @@ pub mod threshold;
 pub mod traits;
 pub mod transfer_curve;
 pub mod transpose;
+pub mod trim;
 mod utils;
 
 #[macro_use]

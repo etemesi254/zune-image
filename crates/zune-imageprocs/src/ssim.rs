@@ -47,6 +47,11 @@ impl SsimDetection {
 }
 
 impl OperationsTrait for SsimDetection {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // measures, and does not change, the images
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "SSIM Detection"
     }
@@ -84,6 +89,9 @@ impl OperationsTrait for SsimDetection {
         // 1. Prepare base images (Cloned & Normalized to F32 0.0..1.0 range)
         let mut x = img1.clone();
         let mut y = img2.clone();
+        // SSIM measures every channel, whatever the images' channel masks
+        x.set_channel_mask(zune_image::channel_mask::ChannelMask::ALL);
+        y.set_channel_mask(zune_image::channel_mask::ChannelMask::ALL);
         x.convert_depth(BitDepth::Float32)?;
         y.convert_depth(BitDepth::Float32)?;
 

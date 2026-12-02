@@ -23,6 +23,11 @@ impl Swap {
 }
 
 impl OperationsTrait for Swap {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // reorders whole images
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Swap"
     }

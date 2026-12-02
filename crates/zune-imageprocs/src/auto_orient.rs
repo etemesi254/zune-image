@@ -46,6 +46,11 @@ use crate::transpose::Transpose;
 /// operation safely acts as a **no-op** and returns the image unmodified.
 pub struct AutoOrient;
 impl OperationsTrait for AutoOrient {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Auto orient"
     }

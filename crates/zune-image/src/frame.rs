@@ -556,22 +556,16 @@ impl Frame {
         if color_space.num_components() != self.channels.len() {
             return None;
         }
-        let mut position = color_space.alpha_position().expect("No way!!");
-        if position == 0 {
-            position = 1;
-        }
-        let (src_c1, src_c2) = self.channels.split_at(position);
+        let position = color_space.alpha_position()?;
 
-        let src_alpha_channel;
-        let src_color_channels;
-        if position == 1 {
-            // argb
-            src_alpha_channel = &src_c1[0];
-            src_color_channels = src_c2;
+        // alpha is either first (ARGB) or last (RGBA, BGRA, LumaA)
+        let (src_color_channels, src_alpha_channel) = if position == 0 {
+            let (alpha, color) = self.channels.split_at(1);
+            (color, &alpha[0])
         } else {
-            src_alpha_channel = &src_c2[0];
-            src_color_channels = src_c1;
-        }
+            let (color, alpha) = self.channels.split_at(position);
+            (color, &alpha[0])
+        };
 
         Some((src_color_channels, src_alpha_channel))
     }
@@ -600,22 +594,16 @@ impl Frame {
         if color_space.num_components() != self.channels.len() {
             return None;
         }
-        let mut position = color_space.alpha_position().expect("No way!!");
-        if position == 0 {
-            position = 1;
-        }
-        let (src_c1, src_c2) = self.channels.split_at_mut(position);
+        let position = color_space.alpha_position()?;
 
-        let src_alpha_channel;
-        let src_color_channels;
-        if position == 1 {
-            // argb
-            src_alpha_channel = &mut src_c1[0];
-            src_color_channels = src_c2;
+        // alpha is either first (ARGB) or last (RGBA, BGRA, LumaA)
+        let (src_color_channels, src_alpha_channel) = if position == 0 {
+            let (alpha, color) = self.channels.split_at_mut(1);
+            (color, &mut alpha[0])
         } else {
-            src_alpha_channel = &mut src_c2[0];
-            src_color_channels = src_c1;
-        }
+            let (color, alpha) = self.channels.split_at_mut(position);
+            (color, &mut alpha[0])
+        };
 
         Some((src_color_channels, src_alpha_channel))
     }
@@ -761,5 +749,43 @@ mod benchmarks {
         b.iter(|| {
             let _ = c1.clone();
         });
+    }
+}
+
+#[cfg(test)]
+mod alpha_split_tests {
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::channel::Channel;
+    use crate::frame::Frame;
+
+    fn frame(n: usize) -> Frame {
+        // channel i is filled with the value i
+        let channels = (0..n).map(|i| Channel::from_elm(4, i as u8)).collect();
+        Frame::new(channels)
+    }
+    fn first(c: &Channel) -> u8 {
+        c.reinterpret_as::<u8>().unwrap()[0]
+    }
+
+    #[test]
+    fn alpha_is_separated_for_every_layout() {
+        for (cs, alpha_index) in [
+            (ColorSpace::RGBA, 3),
+            (ColorSpace::BGRA, 3),
+            (ColorSpace::ARGB, 0),
+            (ColorSpace::LumaA, 1),
+        ] {
+            let mut f = frame(cs.num_components());
+            let (color, alpha) = f.separate_color_and_alpha_ref(cs).unwrap();
+            assert_eq!(first(alpha), alpha_index, "{cs:?}");
+            assert!(color.iter().all(|c| first(c) != alpha_index), "{cs:?}");
+            assert_eq!(color.len(), cs.num_components() - 1);
+
+            let (color, alpha) = f.separate_color_and_alpha_mut(cs).unwrap();
+            assert_eq!(first(alpha), alpha_index, "{cs:?}");
+            assert!(color.iter().all(|c| first(c) != alpha_index), "{cs:?}");
+        }
+        assert!(frame(3).separate_color_and_alpha_ref(ColorSpace::RGB).is_none());
     }
 }

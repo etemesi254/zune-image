@@ -33,6 +33,11 @@ impl HaldClut {
 }
 
 impl OperationsTrait for HaldClut {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // the lookup needs all three colour channels
+        zune_image::traits::ChannelMaskSupport::Emulated
+    }
+
     fn name(&self) -> &'static str {
         "Hald-CLUT"
     }
@@ -60,6 +65,9 @@ impl OperationsTrait for HaldClut {
 
         let clut_img = images.pop().unwrap();
         let target_img = images.last_mut().unwrap();
+        // the lookup reads all three colour channels; only the channels the
+        // target's mask selects keep the result
+        target_img.apply_with_channel_mask(|target_img| -> Result<(), ImageErrors> {
 
         // Validate CLUT dimensions
         let (clut_w, clut_h) = clut_img.dimensions();
@@ -180,6 +188,7 @@ impl OperationsTrait for HaldClut {
         }
 
         Ok(())
+        })
     }
 }
 /// Applies a Hald-CLUT mapping to target RGB channels.

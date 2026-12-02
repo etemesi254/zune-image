@@ -77,6 +77,11 @@ impl StretchContrast {
 }
 
 impl OperationsTrait for StretchContrast {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Stretch Contrast"
     }

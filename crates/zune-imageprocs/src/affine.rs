@@ -182,9 +182,19 @@ impl AffineTransform {
     /// Apply the transform, filling the area outside the transformed image with
     /// `background`, a normalized (`0.0..=1.0`) value used for every channel,
     /// alpha included.
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn execute_with_background(
         &self, image: &mut Image, background: f32,
+    ) -> Result<(), ImageErrors> {
+        let n = image.colorspace().num_components();
+        self.execute_with_background_channels(image, &vec![background; n])
+    }
+
+    /// Apply the transform, filling the area outside the transformed image with
+    /// `background`, one normalized (`0.0..=1.0`) value per channel of the image,
+    /// in the order of its colorspace, alpha included.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn execute_with_background_channels(
+        &self, image: &mut Image, background: &[f32],
     ) -> Result<(), ImageErrors> {
         if self.inverse().is_none() {
             warn!(
@@ -233,16 +243,24 @@ impl AffineTransform {
 
         // The background in the working space: linear light, and premultiplied when
         // the image has alpha (so its colour is scaled by its own alpha).
-        let background = background.clamp(0.0, 1.0);
-        let mut color_fill = if is_image_linear {
-            background
-        } else {
-            transfer_function.linearize(background)
-        };
-        if alpha_position.is_some() && (needs_premultiply || is_premultiplied) {
-            color_fill *= background;
-        }
-        let alpha_fill = background;
+        let value = |i: usize| background.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let alpha_fill = alpha_position.map_or(1.0, value);
+        let fills: Vec<f32> = (0..colorspace.num_components())
+            .map(|i| {
+                if Some(i) == alpha_position {
+                    return alpha_fill;
+                }
+                let mut color_fill = if is_image_linear {
+                    value(i)
+                } else {
+                    transfer_function.linearize(value(i))
+                };
+                if alpha_position.is_some() && (needs_premultiply || is_premultiplied) {
+                    color_fill *= alpha_fill;
+                }
+                color_fill
+            })
+            .collect();
 
         let (w, h) = image.dimensions();
         let (new_w, new_h) = get_affine_output_dimensions(w, h, self);
@@ -291,13 +309,7 @@ impl AffineTransform {
 
         for frame in image.frames_mut() {
             let channels = frame.channels_mut(colorspace, false);
-            let fill_for = |index: usize| {
-                if Some(index) == alpha_position {
-                    alpha_fill
-                } else {
-                    color_fill
-                }
-            };
+            let fill_for = |index: usize| fills.get(index).copied().unwrap_or(0.0);
             #[cfg(feature = "threads")]
             {
                 std::thread::scope(|s| {
@@ -349,6 +361,11 @@ impl AffineTransform {
 }
 
 impl OperationsTrait for AffineTransform {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Affine Transform"
     }

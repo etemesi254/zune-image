@@ -10,6 +10,7 @@
 //! The andlge can  be any arbitrary angle including normal 90,180 260.. and
 
 use crate::affine::AffineTransform;
+use crate::utils::rgba_to_channels;
 
 use crate::simd_fn;
 use zune_core::bit_depth::BitType;
@@ -94,7 +95,16 @@ pub fn get_rotated_dimensions(width: usize, height: usize, angle: f32) -> (usize
 /// ```
 pub struct Rotate {
     angle: f32,
-    bg_color: f32,
+    background: Background,
+}
+
+/// What the corners uncovered by a rotation are filled with
+#[derive(Copy, Clone, Debug)]
+enum Background {
+    /// The same normalized value for every channel
+    Uniform(f32),
+    /// A normalized RGBA color, mapped to the image colorspace
+    Rgba([f32; 4]),
 }
 
 impl Rotate {
@@ -107,7 +117,7 @@ impl Rotate {
     pub fn new(angle: f32) -> Rotate {
         Rotate {
             angle: normalize_angle(angle),
-            bg_color: 0.0,
+            background: Background::Uniform(0.0),
         }
     }
     /// Creates a new rotation operation.
@@ -119,12 +129,30 @@ impl Rotate {
     pub fn new_with_bg_color(angle: f32, bg_color: f32) -> Rotate {
         Rotate {
             angle: normalize_angle(angle),
-            bg_color,
+            background: Background::Uniform(bg_color),
         }
+    }
+
+    /// Fill the corners uncovered by a rotation with a color.
+    ///
+    /// The color is normalized RGBA (each component `0.0` to `1.0`), mapped to the
+    /// image colorspace: grayscale images get its luminance, and images without alpha
+    /// ignore the alpha component. Only RGB and grayscale images are supported.
+    ///
+    /// This only matters for angles that are not a multiple of 90 degrees.
+    #[must_use]
+    pub fn with_background_rgba(mut self, rgba: [f32; 4]) -> Rotate {
+        self.background = Background::Rgba(rgba);
+        self
     }
 }
 
 impl OperationsTrait for Rotate {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Rotate"
     }
@@ -140,7 +168,12 @@ impl OperationsTrait for Rotate {
 
         if !is_180 && !is_90 && !is_270 {
             trace!("Arbitrary rotate operation, using affine transform");
-            AffineTransform::rotation(self.angle).execute_with_background(image, self.bg_color)?;
+            let background = match self.background {
+                Background::Uniform(v) => vec![v; image.colorspace().num_components()],
+                Background::Rgba(c) => rgba_to_channels(image.colorspace(), c)?,
+            };
+            AffineTransform::rotation(self.angle)
+                .execute_with_background_channels(image, &background)?;
             return Ok(());
         }
 
@@ -385,6 +418,24 @@ mod tests {
             assert_eq!(a.dimensions(), b.dimensions(), "{neg} vs {pos}");
             assert_eq!(a.flatten_to_u8(), b.flatten_to_u8(), "{neg} vs {pos}");
         }
+    }
+
+    #[test]
+    fn rgba_background_fills_corners_per_channel() {
+        let mut img = Image::fill(0_u8, ColorSpace::RGB, 6, 6);
+        Rotate::new(45.0)
+            .with_background_rgba([1.0, 0.0, 0.0, 1.0])
+            .execute(&mut img)
+            .unwrap();
+        assert_eq!(&img.flatten_to_u8()[0][0..3], &[255, 0, 0]);
+
+        // alpha comes from the color, and colors are mapped to luminance for gray
+        let mut img = Image::fill(200_u8, ColorSpace::LumaA, 6, 6);
+        Rotate::new(30.0)
+            .with_background_rgba([1.0, 1.0, 1.0, 0.0])
+            .execute(&mut img)
+            .unwrap();
+        assert_eq!(img.flatten_to_u8()[0][1], 0);
     }
 
     #[test]

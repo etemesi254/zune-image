@@ -87,6 +87,11 @@ impl HsvAdjust {
     }
 }
 impl OperationsTrait for HsvAdjust {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // needs all three colour channels to compute any one of them
+        zune_image::traits::ChannelMaskSupport::Emulated
+    }
+
     fn name(&self) -> &'static str {
         "modulate"
     }
