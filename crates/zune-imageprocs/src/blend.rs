@@ -59,11 +59,11 @@ use crate::traits::NumOps;
 /// use zune_imageprocs::blend::Blend;
 ///
 /// // create a gradient from luma using addition
-/// let im1 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |x, y, pix| {
+/// let im1 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |y, x, pix| {
 ///     pix[0] = ((x + y) % 256) as u8;
 /// });
 /// // create a reverse gradient
-/// let im2 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |x, y, pix| {
+/// let im2 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |y, x, pix| {
 ///     pix[0] = (x.wrapping_sub(y) % 256) as u8;
 /// });
 ///

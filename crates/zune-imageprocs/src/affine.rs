@@ -3,11 +3,9 @@
 //! See [`AffineTransform`]. The transform runs in linear light and premultiplies alpha
 //! when needed, and the canvas grows to fit the transformed image.
 use std::cmp::Ordering;
-use std::time::Instant;
 
 use crate::premul_alpha::PremultiplyAlpha;
 use crate::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
-use crate::utils::execute_on;
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::colorspace::ColorCharacteristics;
 use zune_core::log::{trace, warn};
@@ -181,6 +179,167 @@ impl AffineTransform {
         })
     }
 
+    /// Apply the transform, filling the area outside the transformed image with
+    /// `background`, a normalized (`0.0..=1.0`) value used for every channel,
+    /// alpha included.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn execute_with_background(
+        &self, image: &mut Image, background: f32,
+    ) -> Result<(), ImageErrors> {
+        if self.inverse().is_none() {
+            warn!(
+                "a={},b={},c={},d={},tx={},ty={}",
+                self.a, self.b, self.c, self.d, self.tx, self.ty
+            );
+            return Err(ImageErrors::GenericString(
+                "AffineTransform doesn't have inverse".to_string(),
+            ));
+        }
+
+        let is_image_linear = image.metadata().color_trc() == Some(ColorCharacteristics::Linear);
+        let transfer_function = TransferFunction::from(
+            image
+                .metadata()
+                .color_trc()
+                .unwrap_or(ColorCharacteristics::sRGB),
+        );
+
+        let original_depth = image.depth();
+        let is_premultiplied = image.metadata().is_premultiplied_alpha();
+        let colorspace = image.colorspace();
+        let alpha_position = colorspace.alpha_position();
+        let needs_premultiply = !is_premultiplied && alpha_position.is_some();
+
+        if needs_premultiply || (!is_image_linear && original_depth == BitDepth::Sixteen) {
+            // Convert before linearizing so the transfer curve runs at full precision;
+            // linear light stored back in 16 bits loses several levels in dark tones
+            image.convert_depth(BitDepth::Float32)?;
+        } else if !is_image_linear && original_depth == BitDepth::Eight {
+            // 8 bits can't hold linear light without crushing dark tones; 16 bits is
+            // enough to round-trip 8-bit images exactly
+            image.convert_depth(BitDepth::Sixteen)?;
+        }
+
+        if !is_image_linear {
+            trace!("Converting image to linear along affine transform");
+            TransferCurve::new(transfer_function, ConversionType::GammaToLinear)
+                .execute_impl(image)?;
+        }
+
+        if needs_premultiply {
+            trace!("Premultiplying alpha along affine transform");
+            PremultiplyAlpha::new(AlphaState::PreMultiplied).execute_impl(image)?;
+        }
+
+        // The background in the working space: linear light, and premultiplied when
+        // the image has alpha (so its colour is scaled by its own alpha).
+        let background = background.clamp(0.0, 1.0);
+        let mut color_fill = if is_image_linear {
+            background
+        } else {
+            transfer_function.linearize(background)
+        };
+        if alpha_position.is_some() && (needs_premultiply || is_premultiplied) {
+            color_fill *= background;
+        }
+        let alpha_fill = background;
+
+        let (w, h) = image.dimensions();
+        let (new_w, new_h) = get_affine_output_dimensions(w, h, self);
+        let depth = image.depth().bit_type();
+        // Channel lengths are in bytes
+        let pix_size = image.depth().size_of();
+
+        let affine_fn = |channel: &mut Channel, fill: f32| -> Result<(), ImageErrors> {
+            let mut new_channel = Channel::new_with_bit_type(new_w * new_h * pix_size, depth);
+            match depth {
+                BitType::U8 => affine_transform_channel_filled::<u8>(
+                    channel.reinterpret_as()?,
+                    new_channel.reinterpret_as_mut()?,
+                    w,
+                    h,
+                    new_w,
+                    new_h,
+                    self,
+                    (fill * 255.0).round() as u8,
+                ),
+                BitType::U16 => affine_transform_channel_filled::<u16>(
+                    channel.reinterpret_as()?,
+                    new_channel.reinterpret_as_mut()?,
+                    w,
+                    h,
+                    new_w,
+                    new_h,
+                    self,
+                    (fill * 65535.0).round() as u16,
+                ),
+                BitType::F32 => affine_transform_channel_filled::<f32>(
+                    channel.reinterpret_as()?,
+                    new_channel.reinterpret_as_mut()?,
+                    w,
+                    h,
+                    new_w,
+                    new_h,
+                    self,
+                    fill,
+                ),
+                d => return Err(ImageErrors::ImageOperationNotImplemented("affine", d)),
+            }
+            *channel = new_channel;
+            Ok(())
+        };
+
+        for frame in image.frames_mut() {
+            let channels = frame.channels_mut(colorspace, false);
+            let fill_for = |index: usize| {
+                if Some(index) == alpha_position {
+                    alpha_fill
+                } else {
+                    color_fill
+                }
+            };
+            #[cfg(feature = "threads")]
+            {
+                std::thread::scope(|s| {
+                    let handles: Vec<_> = channels
+                        .iter_mut()
+                        .enumerate()
+                        .map(|(i, channel)| {
+                            let fill = fill_for(i);
+                            let affine_fn = &affine_fn;
+                            s.spawn(move || affine_fn(channel, fill))
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap())
+                        .collect::<Result<Vec<()>, ImageErrors>>()
+                })?;
+            }
+            #[cfg(not(feature = "threads"))]
+            for (i, channel) in channels.iter_mut().enumerate() {
+                affine_fn(channel, fill_for(i))?;
+            }
+        }
+
+        image.set_dimensions(new_w, new_h);
+
+        if needs_premultiply {
+            trace!("Un-premultiplying alpha along affine transform");
+            PremultiplyAlpha::new(AlphaState::NonPreMultiplied).execute_impl(image)?;
+        }
+
+        if !is_image_linear {
+            trace!("Converting image back to gamma along affine transform");
+            TransferCurve::new(transfer_function, ConversionType::LinearToGamma)
+                .execute_impl(image)?;
+        }
+
+        image.convert_depth(original_depth)?;
+
+        Ok(())
+    }
+
     /// Whether the transform has no rotation or shear component,
     /// i.e. it is only a scale and/or translation.
     #[must_use]
@@ -198,129 +357,8 @@ impl OperationsTrait for AffineTransform {
         OperationColorValues::Linear
     }
 
-    #[allow(clippy::too_many_lines, unused_variables)]
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
-        if self.inverse().is_none() {
-            warn!(
-                "a={},b={},c={},d={},tx={},ty={}",
-                self.a, self.b, self.c, self.d, self.tx, self.ty
-            );
-            return Err(ImageErrors::GenericString(
-                "AffineTransform doesn't have inverse".to_string(),
-            ));
-        }
-
-        let is_image_linear = image.metadata().color_trc() == Some(ColorCharacteristics::Linear);
-        let transfer_function = image
-            .metadata()
-            .color_trc()
-            .unwrap_or(ColorCharacteristics::sRGB);
-
-        let original_depth = image.depth();
-        let is_premultiplied = image.metadata().is_premultiplied_alpha();
-        let has_alpha = image.colorspace().has_alpha();
-        let needs_premultiply = !is_premultiplied && has_alpha;
-
-        if needs_premultiply {
-            // Convert before linearizing so the transfer curve runs at full precision
-            image.convert_depth(BitDepth::Float32)?;
-        } else if !is_image_linear && original_depth == BitDepth::Eight {
-            // 8 bits can't hold linear light without crushing dark tones
-            image.convert_depth(BitDepth::Sixteen)?;
-        }
-
-        if !is_image_linear {
-            let start = Instant::now();
-            trace!("Converting image to linear along affine transform");
-            TransferCurve::new(
-                TransferFunction::from(transfer_function),
-                ConversionType::GammaToLinear,
-            )
-            .execute_impl(image)?;
-            trace!(
-                "Image conversion to linear completed in {:.2?}",
-                start.elapsed()
-            );
-        }
-
-        if needs_premultiply {
-            trace!("Premultiplying alpha along affine transform");
-            let start = Instant::now();
-            PremultiplyAlpha::new(AlphaState::PreMultiplied).execute_impl(image)?;
-            trace!("Premultiply completed in {:.2?}", start.elapsed());
-        }
-
-        let (w, h) = image.dimensions();
-
-
-        let (new_w, new_h) = get_affine_output_dimensions(w, h, self);
-        let depth = image.depth().bit_type();
-        // Channel lengths are in bytes
-        let pix_size = image.depth().size_of();
-
-        let affine_fn = |channel: &mut Channel| -> Result<(), ImageErrors> {
-            let mut new_channel = Channel::new_with_bit_type(new_w * new_h * pix_size, depth);
-            match depth {
-                BitType::U8 => affine_transform_channel::<u8>(
-                    channel.reinterpret_as()?,
-                    new_channel.reinterpret_as_mut()?,
-                    w,
-                    h,
-                    new_w,
-                    new_h,
-                    self,
-                ),
-                BitType::U16 => affine_transform_channel::<u16>(
-                    channel.reinterpret_as()?,
-                    new_channel.reinterpret_as_mut()?,
-                    w,
-                    h,
-                    new_w,
-                    new_h,
-                    self,
-                ),
-                BitType::F32 => affine_transform_channel::<f32>(
-                    channel.reinterpret_as()?,
-                    new_channel.reinterpret_as_mut()?,
-                    w,
-                    h,
-                    new_w,
-                    new_h,
-                    self,
-                ),
-                d => return Err(ImageErrors::ImageOperationNotImplemented("affine", d)),
-            }
-            *channel = new_channel;
-            Ok(())
-        };
-        execute_on(affine_fn, image, false)?;
-
-        image.set_dimensions(new_w, new_h);
-
-        if needs_premultiply {
-            trace!("Un-premultiplying alpha along affine transform");
-            let start = Instant::now();
-            PremultiplyAlpha::new(AlphaState::NonPreMultiplied).execute_impl(image)?;
-            trace!("Un-premultiply completed in {:.2?}", start.elapsed());
-        }
-
-        if !is_image_linear {
-            let start = Instant::now();
-            trace!("Converting image back to gamma along affine transform");
-            TransferCurve::new(
-                TransferFunction::from(transfer_function),
-                ConversionType::LinearToGamma,
-            )
-            .execute_impl(image)?;
-            trace!(
-                "Image conversion to gamma completed in {:.2?}",
-                start.elapsed()
-            );
-        }
-
-        image.convert_depth(original_depth)?;
-
-        Ok(())
+        self.execute_with_background(image, 0.0)
     }
 
     fn supported_types(&self) -> &'static [BitType] {
@@ -333,179 +371,190 @@ impl OperationsTrait for AffineTransform {
 /// Implemented for `u8`, `u16` and `f32`.
 pub trait BilinearProcess: Copy + Default + Send + Sync {
     /// Fill `out_band`, a horizontal band of output rows starting at row `band_start_y`,
-    /// by mapping each output pixel back through `inv` (the inverse transform) into
-    /// `in_channel` and bilinearly interpolating. `min_x`/`min_y` are the offset of the
-    /// output canvas in transformed coordinates.
+    /// by mapping the centre of each output pixel back through `inv` (the inverse
+    /// transform) into `in_channel` and bilinearly interpolating. `min_x`/`min_y` are
+    /// the offset of the output canvas in transformed coordinates. Output pixels whose
+    /// centre maps outside the input are set to `T::default()`.
     #[allow(clippy::too_many_arguments)]
     fn process_rows(
         in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
         in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
+    ) {
+        Self::process_rows_filled(
+            in_channel,
+            out_band,
+            band_start_y,
+            in_width,
+            in_height,
+            out_width,
+            inv,
+            min_x,
+            min_y,
+            Self::default(),
+        );
+    }
+
+    /// Like [`process_rows`](Self::process_rows), but pixels that map outside the
+    /// input are set to `fill`.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    fn process_rows_filled(
+        in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
+        in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
+        fill: Self,
     );
 }
 
-// -----------------------------------------------------------------------------
-// u8 Specialization
-// -----------------------------------------------------------------------------
-impl BilinearProcess for u8 {
-    #[allow(clippy::many_single_char_names)]
-    fn process_rows(
-        in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
-        in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
-    ) {
-        if in_width < 2 || in_height < 2 {
-            out_band.fill(0);
-            return;
+/// Split a 16.16 fixed-point sample coordinate (pixel centres at integers) into the
+/// index of the pixel at or before it and the 16-bit fraction towards the next one,
+/// clamping to the image so edge pixels are extended rather than read out of bounds.
+#[inline(always)]
+fn split_coord(coord_fx: i64, len: usize) -> (usize, usize, u32) {
+    let max_fx = ((len as i64) - 1) << 16;
+    let c = coord_fx.clamp(0, max_fx);
+    let i0 = (c >> 16) as usize;
+    let i1 = (i0 + 1).min(len - 1);
+    (i0, i1, (c & 0xFFFF) as u32)
+}
+
+/// Shared row loop for every sample type; `lerp` blends four neighbours
+/// `(p00, p10, p01, p11)` with 16-bit fractions `fx` and `fy`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn process_rows_generic<T: Copy>(
+    in_channel: &[T], out_band: &mut [T], band_start_y: usize, in_width: usize,
+    in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
+    fill: T, lerp: impl Fn(T, T, T, T, u32, u32) -> T,
+) {
+    if in_width == 0 || in_height == 0 || out_width == 0 {
+        out_band.fill(fill);
+        return;
+    }
+    const HALF: i64 = 1 << 15;
+
+    let a_fx = (inv.a * 65536.0).round() as i64;
+    let c_fx = (inv.c * 65536.0).round() as i64;
+    let w = in_width;
+
+    // In "area" coordinates pixel `i` covers `[i, i + 1)`, so a point lies on the
+    // image when `0 <= coord < len`.
+    let lim_x_fx = ((in_width as i64) << 16) - 1;
+    let lim_y_fx = ((in_height as i64) << 16) - 1;
+
+    for (row_idx, out_row) in out_band.chunks_exact_mut(out_width).enumerate() {
+        // Centre of the first output pixel of this row, in transformed coordinates
+        let x = min_x + 0.5;
+        let y = (band_start_y + row_idx) as f32 + 0.5 + min_y;
+        // ... mapped back to area coordinates of the source
+        let base_x_fx = ((inv.a * x + inv.b * y + inv.tx) * 65536.0).floor() as i64;
+        let base_y_fx = ((inv.c * x + inv.d * y + inv.ty) * 65536.0).floor() as i64;
+
+        let mut t_min = 0i64;
+        let mut t_max = out_width as i64 - 1;
+
+        update_exact_bounds(a_fx, base_x_fx, lim_x_fx, &mut t_min, &mut t_max);
+        update_exact_bounds(c_fx, base_y_fx, lim_y_fx, &mut t_min, &mut t_max);
+
+        if t_min > t_max {
+            out_row.fill(fill);
+            continue;
         }
 
-        let a_fx = (inv.a * 65536.0) as i64;
-        let c_fx = (inv.c * 65536.0) as i64;
-        let w = in_width;
+        let start = t_min.max(0) as usize;
+        let end = (t_max + 1).min(out_width as i64) as usize;
 
-        let max_x_fx = ((in_width as i64 - 1) << 16) - 1;
-        let max_y_fx = ((in_height as i64 - 1) << 16) - 1;
+        out_row[..start].fill(fill);
+        out_row[end..].fill(fill);
 
-        for (row_idx, out_row) in out_band.chunks_exact_mut(out_width).enumerate() {
-            let y_f32 = (band_start_y + row_idx) as f32 + min_y;
-            let base_x_fx = ((inv.a * min_x + inv.b * y_f32 + inv.tx) * 65536.0) as i64;
-            let base_y_fx = ((inv.c * min_x + inv.d * y_f32 + inv.ty) * 65536.0) as i64;
+        let mut curr_x_fx = base_x_fx + start as i64 * a_fx;
+        let mut curr_y_fx = base_y_fx + start as i64 * c_fx;
 
-            let mut t_min = 0i64;
-            let mut t_max = out_width as i64 - 1;
+        for px in &mut out_row[start..end] {
+            // area coordinates -> pixel-centre coordinates
+            let (x0, x1, fx) = split_coord(curr_x_fx - HALF, in_width);
+            let (y0, y1, fy) = split_coord(curr_y_fx - HALF, in_height);
 
-            update_exact_bounds(a_fx, base_x_fx, max_x_fx, &mut t_min, &mut t_max);
-            update_exact_bounds(c_fx, base_y_fx, max_y_fx, &mut t_min, &mut t_max);
+            let row0 = y0 * w;
+            let row1 = y1 * w;
+            *px = lerp(
+                in_channel[row0 + x0],
+                in_channel[row0 + x1],
+                in_channel[row1 + x0],
+                in_channel[row1 + x1],
+                fx,
+                fy,
+            );
 
-            if t_min > t_max {
-                out_row.fill(0);
-                continue;
-            }
-
-            let start = t_min.max(0) as usize;
-            let end = (t_max + 1).min(out_width as i64) as usize;
-
-            if start > 0 {
-                out_row[..start].fill(0);
-            }
-            if end < out_width {
-                out_row[end..].fill(0);
-            }
-
-            let mut curr_x_fx = base_x_fx + start as i64 * a_fx;
-            let mut curr_y_fx = base_y_fx + start as i64 * c_fx;
-
-            for px in &mut out_row[start..end] {
-                let ux = (curr_x_fx >> 16) as usize;
-                let uy = (curr_y_fx >> 16) as usize;
-
-                let row0 = &in_channel[uy * w..uy * w + w];
-                let row1 = &in_channel[(uy + 1) * w..(uy + 1) * w + w];
-
-                let p00 = u32::from(row0[ux]);
-                let p10 = u32::from(row0[ux + 1]);
-                let p01 = u32::from(row1[ux]);
-                let p11 = u32::from(row1[ux + 1]);
-
-                let fx = ((curr_x_fx >> 8) & 0xFF) as u32;
-                let fy = ((curr_y_fx >> 8) & 0xFF) as u32;
-
-                let inv_fx = 256 - fx;
-                let inv_fy = 256 - fy;
-
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-
-                let sum = p00 * w00 + p10 * w10 + p01 * w01 + p11 * w11;
-                *px = ((sum + 32_768) >> 16) as u8;
-
-                curr_x_fx += a_fx;
-                curr_y_fx += c_fx;
-            }
+            curr_x_fx += a_fx;
+            curr_y_fx += c_fx;
         }
     }
 }
 
 // -----------------------------------------------------------------------------
-// u16 Specialization
+// u8 Specialization: 8-bit weights, accumulated in u32
 // -----------------------------------------------------------------------------
-impl BilinearProcess for u16 {
-    #[allow(clippy::many_single_char_names)]
-    fn process_rows(
+impl BilinearProcess for u8 {
+    fn process_rows_filled(
         in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
         in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
+        fill: Self,
     ) {
-        if in_width < 2 || in_height < 2 {
-            out_band.fill(0);
-            return;
-        }
+        process_rows_generic(
+            in_channel,
+            out_band,
+            band_start_y,
+            in_width,
+            in_height,
+            out_width,
+            inv,
+            min_x,
+            min_y,
+            fill,
+            |p00, p10, p01, p11, fx, fy| {
+                let fx = fx >> 8;
+                let fy = fy >> 8;
+                let (ifx, ify) = (256 - fx, 256 - fy);
+                let sum = u32::from(p00) * ifx * ify
+                    + u32::from(p10) * fx * ify
+                    + u32::from(p01) * ifx * fy
+                    + u32::from(p11) * fx * fy;
+                ((sum + 32_768) >> 16) as u8
+            },
+        );
+    }
+}
 
-        let a_fx = (inv.a * 65536.0) as i64;
-        let c_fx = (inv.c * 65536.0) as i64;
-        let w = in_width;
-
-        let max_x_fx = ((in_width as i64 - 1) << 16) - 1;
-        let max_y_fx = ((in_height as i64 - 1) << 16) - 1;
-
-        for (row_idx, out_row) in out_band.chunks_exact_mut(out_width).enumerate() {
-            let y_f32 = (band_start_y + row_idx) as f32 + min_y;
-            let base_x_fx = ((inv.a * min_x + inv.b * y_f32 + inv.tx) * 65536.0) as i64;
-            let base_y_fx = ((inv.c * min_x + inv.d * y_f32 + inv.ty) * 65536.0) as i64;
-
-            let mut t_min = 0i64;
-            let mut t_max = out_width as i64 - 1;
-
-            update_exact_bounds(a_fx, base_x_fx, max_x_fx, &mut t_min, &mut t_max);
-            update_exact_bounds(c_fx, base_y_fx, max_y_fx, &mut t_min, &mut t_max);
-
-            if t_min > t_max {
-                out_row.fill(0);
-                continue;
-            }
-
-            let start = t_min.max(0) as usize;
-            let end = (t_max + 1).min(out_width as i64) as usize;
-
-            if start > 0 {
-                out_row[..start].fill(0);
-            }
-            if end < out_width {
-                out_row[end..].fill(0);
-            }
-
-            let mut curr_x_fx = base_x_fx + start as i64 * a_fx;
-            let mut curr_y_fx = base_y_fx + start as i64 * c_fx;
-
-            for px in &mut out_row[start..end] {
-                let ux = (curr_x_fx >> 16) as usize;
-                let uy = (curr_y_fx >> 16) as usize;
-
-                let row0 = &in_channel[uy * w..uy * w + w];
-                let row1 = &in_channel[(uy + 1) * w..(uy + 1) * w + w];
-
-                let p00 = u64::from(row0[ux]);
-                let p10 = u64::from(row0[ux + 1]);
-                let p01 = u64::from(row1[ux]);
-                let p11 = u64::from(row1[ux + 1]);
-
-                let fx = ((curr_x_fx >> 8) & 0xFF) as u64;
-                let fy = ((curr_y_fx >> 8) & 0xFF) as u64;
-
-                let inv_fx = 256 - fx;
-                let inv_fy = 256 - fy;
-
-                let w00 = inv_fx * inv_fy;
-                let w10 = fx * inv_fy;
-                let w01 = inv_fx * fy;
-                let w11 = fx * fy;
-
-                let sum = p00 * w00 + p10 * w10 + p01 * w01 + p11 * w11;
-                *px = ((sum + 32_768) >> 16) as u16;
-
-                curr_x_fx += a_fx;
-                curr_y_fx += c_fx;
-            }
-        }
+// -----------------------------------------------------------------------------
+// u16 Specialization: 16-bit weights, accumulated in u64
+// -----------------------------------------------------------------------------
+impl BilinearProcess for u16 {
+    fn process_rows_filled(
+        in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
+        in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
+        fill: Self,
+    ) {
+        process_rows_generic(
+            in_channel,
+            out_band,
+            band_start_y,
+            in_width,
+            in_height,
+            out_width,
+            inv,
+            min_x,
+            min_y,
+            fill,
+            |p00, p10, p01, p11, fx, fy| {
+                let (fx, fy) = (u64::from(fx), u64::from(fy));
+                let (ifx, ify) = (65_536 - fx, 65_536 - fy);
+                let sum = u64::from(p00) * ifx * ify
+                    + u64::from(p10) * fx * ify
+                    + u64::from(p01) * ifx * fy
+                    + u64::from(p11) * fx * fy;
+                ((sum + (1 << 31)) >> 32) as u16
+            },
+        );
     }
 }
 
@@ -513,76 +562,29 @@ impl BilinearProcess for u16 {
 // f32 Specialization
 // -----------------------------------------------------------------------------
 impl BilinearProcess for f32 {
-    #[allow(clippy::many_single_char_names)]
-    fn process_rows(
+    fn process_rows_filled(
         in_channel: &[Self], out_band: &mut [Self], band_start_y: usize, in_width: usize,
         in_height: usize, out_width: usize, inv: &AffineTransform, min_x: f32, min_y: f32,
+        fill: Self,
     ) {
-        if in_width < 2 || in_height < 2 {
-            out_band.fill(0.0);
-            return;
-        }
-
-        let a_fx = (inv.a * 65536.0) as i64;
-        let c_fx = (inv.c * 65536.0) as i64;
-        let w = in_width;
-
-        let max_x_fx = ((in_width as i64 - 1) << 16) - 1;
-        let max_y_fx = ((in_height as i64 - 1) << 16) - 1;
-
-        for (row_idx, out_row) in out_band.chunks_exact_mut(out_width).enumerate() {
-            let y_f32 = (band_start_y + row_idx) as f32 + min_y;
-            let base_x_fx = ((inv.a * min_x + inv.b * y_f32 + inv.tx) * 65536.0) as i64;
-            let base_y_fx = ((inv.c * min_x + inv.d * y_f32 + inv.ty) * 65536.0) as i64;
-
-            let mut t_min = 0i64;
-            let mut t_max = out_width as i64 - 1;
-
-            update_exact_bounds(a_fx, base_x_fx, max_x_fx, &mut t_min, &mut t_max);
-            update_exact_bounds(c_fx, base_y_fx, max_y_fx, &mut t_min, &mut t_max);
-
-            if t_min > t_max {
-                out_row.fill(0.0);
-                continue;
-            }
-
-            let start = t_min.max(0) as usize;
-            let end = (t_max + 1).min(out_width as i64) as usize;
-
-            if start > 0 {
-                out_row[..start].fill(0.0);
-            }
-            if end < out_width {
-                out_row[end..].fill(0.0);
-            }
-
-            let mut curr_x_fx = base_x_fx + start as i64 * a_fx;
-            let mut curr_y_fx = base_y_fx + start as i64 * c_fx;
-
-            for px in &mut out_row[start..end] {
-                let ux = (curr_x_fx >> 16) as usize;
-                let uy = (curr_y_fx >> 16) as usize;
-
-                let row0 = &in_channel[uy * w..uy * w + w];
-                let row1 = &in_channel[(uy + 1) * w..(uy + 1) * w + w];
-
-                let p00 = row0[ux];
-                let p10 = row0[ux + 1];
-                let p01 = row1[ux];
-                let p11 = row1[ux + 1];
-
-                let fx = (curr_x_fx & 0xFFFF) as f32 * (1.0 / 65536.0);
-                let fy = (curr_y_fx & 0xFFFF) as f32 * (1.0 / 65536.0);
-
-                let inv_fx = 1.0 - fx;
-                let inv_fy = 1.0 - fy;
-
-                *px = p00 * inv_fx * inv_fy + p10 * fx * inv_fy + p01 * inv_fx * fy + p11 * fx * fy;
-
-                curr_x_fx += a_fx;
-                curr_y_fx += c_fx;
-            }
-        }
+        process_rows_generic(
+            in_channel,
+            out_band,
+            band_start_y,
+            in_width,
+            in_height,
+            out_width,
+            inv,
+            min_x,
+            min_y,
+            fill,
+            |p00, p10, p01, p11, fx, fy| {
+                let fx = fx as f32 * (1.0 / 65536.0);
+                let fy = fy as f32 * (1.0 / 65536.0);
+                let (ifx, ify) = (1.0 - fx, 1.0 - fy);
+                p00 * ifx * ify + p10 * fx * ify + p01 * ifx * fy + p11 * fx * fy
+            },
+        );
     }
 }
 
@@ -612,18 +614,21 @@ pub fn get_affine_output_dimensions(
         max_y = max_y.max(ty);
     }
 
+    // Rotations by multiples of 90° leave tiny float errors (cos(90°) is not exactly 0),
+    // which would otherwise round e.g. 4.0000002 up to a whole extra row or column.
+    const SLACK: f32 = 1e-3;
     (
-        (max_x - min_x).ceil() as usize,
-        (max_y - min_y).ceil() as usize,
+        ((max_x - min_x - SLACK).ceil() as usize).max(1),
+        ((max_y - min_y - SLACK).ceil() as usize).max(1),
     )
 }
 
 /// Apply `transform` to a single channel using bilinear interpolation.
 ///
 /// `out_channel` should be `out_width × out_height`, normally the size given by
-/// [`get_affine_output_dimensions`]. Pixels that map outside the input are set to
-/// `T::default()` (zero). Does nothing if `transform` is not invertible.
-#[allow(clippy::many_single_char_names,unreachable_code)]
+/// [`get_affine_output_dimensions`]. Output pixels whose centre maps outside the input
+/// are set to `T::default()` (zero); pixels near the edge reuse the nearest edge pixel.
+/// Does nothing if `transform` is not invertible.
 #[allow(clippy::too_many_arguments)]
 pub fn affine_transform_channel<T>(
     in_channel: &[T], out_channel: &mut [T], in_width: usize, in_height: usize, out_width: usize,
@@ -631,10 +636,32 @@ pub fn affine_transform_channel<T>(
 ) where
     T: BilinearProcess,
 {
+    affine_transform_channel_filled(
+        in_channel,
+        out_channel,
+        in_width,
+        in_height,
+        out_width,
+        out_height,
+        transform,
+        T::default(),
+    );
+}
+
+/// [`affine_transform_channel`], filling pixels outside the input with `fill`.
+#[allow(clippy::too_many_arguments, unreachable_code)]
+pub(crate) fn affine_transform_channel_filled<T>(
+    in_channel: &[T], out_channel: &mut [T], in_width: usize, in_height: usize, out_width: usize,
+    out_height: usize, transform: &AffineTransform, fill: T,
+) where
+    T: BilinearProcess,
+{
     let Some(inv) = transform.inverse() else {
         return;
     };
-    out_channel.fill(T::default());
+    if out_width == 0 || out_height == 0 {
+        return;
+    }
 
     let corners = [
         (0.0_f32, 0.0_f32),
@@ -644,11 +671,19 @@ pub fn affine_transform_channel<T>(
     ];
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
     for (x, y) in corners {
         let (cx, cy) = transform.transform_point(x, y);
         min_x = min_x.min(cx);
         min_y = min_y.min(cy);
+        max_x = max_x.max(cx);
+        max_y = max_y.max(cy);
     }
+    // The canvas is the transformed extent rounded up to whole pixels; centre the
+    // image in it so the rounding is shared between both sides.
+    min_x -= (out_width as f32 - (max_x - min_x)) / 2.0;
+    min_y -= (out_height as f32 - (max_y - min_y)) / 2.0;
 
     #[cfg(feature = "threads")]
     {
@@ -663,7 +698,7 @@ pub fn affine_transform_channel<T>(
                 let inv_ref = &inv;
 
                 s.spawn(move || {
-                    T::process_rows(
+                    T::process_rows_filled(
                         in_channel,
                         out_band,
                         band_start_y,
@@ -673,6 +708,7 @@ pub fn affine_transform_channel<T>(
                         inv_ref,
                         min_x,
                         min_y,
+                        fill,
                     );
                 });
             }
@@ -680,7 +716,7 @@ pub fn affine_transform_channel<T>(
         return;
     }
 
-    T::process_rows(
+    T::process_rows_filled(
         in_channel,
         out_channel,
         0,
@@ -690,6 +726,7 @@ pub fn affine_transform_channel<T>(
         &inv,
         min_x,
         min_y,
+        fill,
     );
 }
 
@@ -942,6 +979,103 @@ mod tests {
             for b in [-3i64, -1, 1, 3, 7] {
                 let expected = (a as f64 / b as f64).ceil() as i64;
                 assert_eq!(div_ceil(a, b), expected, "div_ceil({a},{b})");
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Edge handling and canvas placement
+    // -------------------------------------------------------------------------
+
+    fn pattern(depth: BitDepth) -> Image {
+        let mut img = Image::from_fn::<u8, _>(6, 4, zune_core::colorspace::ColorSpace::RGB, |y, x, p| {
+            p[0] = (x * 40 + y) as u8;
+            p[1] = (y * 60 + x) as u8;
+            p[2] = 128;
+        });
+        img.convert_depth(depth).unwrap();
+        img
+    }
+
+    #[test]
+    fn identity_is_exact_for_every_depth() {
+        for depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+            let mut img = pattern(depth);
+            AffineTransform::identity().execute(&mut img).unwrap();
+            assert_eq!(img.dimensions(), (6, 4));
+            assert_eq!(img.flatten_to_u8(), pattern(depth).flatten_to_u8(), "{depth:?}");
+        }
+    }
+
+    #[test]
+    fn scale_keeps_edges_filled() {
+        for depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+            let mut img = Image::fill(200_u8, zune_core::colorspace::ColorSpace::RGB, 5, 3);
+            img.convert_depth(depth).unwrap();
+            AffineTransform::scale(2.0, 2.0).execute(&mut img).unwrap();
+            assert_eq!(img.dimensions(), (10, 6));
+            assert!(img.flatten_to_u8()[0].iter().all(|&v| v == 200), "{depth:?}");
+        }
+    }
+
+    #[test]
+    fn one_pixel_wide_images_are_kept() {
+        let mut img = Image::fill(77_u8, zune_core::colorspace::ColorSpace::Luma, 1, 5);
+        AffineTransform::scale(3.0, 1.0).execute(&mut img).unwrap();
+        assert_eq!(img.dimensions(), (3, 5));
+        assert!(img.flatten_to_u8()[0].iter().all(|&v| v == 77));
+    }
+
+    #[test]
+    fn quarter_turns_match_the_exact_rotation() {
+        use crate::rotate::Rotate;
+        for angle in [90.0, -90.0, 180.0] {
+            let mut affine = pattern(BitDepth::Eight);
+            AffineTransform::rotation(angle).execute(&mut affine).unwrap();
+            let mut exact = pattern(BitDepth::Eight);
+            Rotate::new(angle).execute(&mut exact).unwrap();
+            assert_eq!(affine.dimensions(), exact.dimensions(), "{angle}");
+            assert_eq!(affine.flatten_to_u8(), exact.flatten_to_u8(), "{angle}");
+        }
+    }
+
+    #[test]
+    fn rotate_fills_corners_with_background() {
+        use crate::rotate::Rotate;
+        use zune_core::colorspace::ColorSpace;
+
+        let mut img = Image::fill(0_u8, ColorSpace::RGB, 6, 6);
+        Rotate::new_with_bg_color(45.0, 1.0).execute(&mut img).unwrap();
+        let (w, h) = img.dimensions();
+        let px = &img.flatten_to_u8()[0];
+        assert_eq!(&px[0..3], &[255, 255, 255], "top-left corner is background");
+        let centre = ((h / 2) * w + w / 2) * 3;
+        assert_eq!(&px[centre..centre + 3], &[0, 0, 0], "centre is image");
+
+        // with alpha, 0.0 is transparent and 1.0 opaque white
+        let mut img = Image::fill(200_u8, ColorSpace::RGBA, 6, 6);
+        Rotate::new_with_bg_color(45.0, 0.0).execute(&mut img).unwrap();
+        assert_eq!(&img.flatten_to_u8()[0][0..4], &[0, 0, 0, 0]);
+        let mut img = Image::fill(0_u8, ColorSpace::RGBA, 6, 6);
+        Rotate::new_with_bg_color(45.0, 1.0).execute(&mut img).unwrap();
+        assert_eq!(&img.flatten_to_u8()[0][0..4], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rotated_square_is_centred_in_its_canvas() {
+        use crate::rotate::Rotate;
+        use zune_core::colorspace::ColorSpace;
+
+        let mut img = Image::fill(255_u8, ColorSpace::Luma, 6, 6);
+        Rotate::new(45.0).execute(&mut img).unwrap();
+        let (w, h) = img.dimensions();
+        let px = &img.flatten_to_u8()[0];
+        for y in 0..h {
+            for x in 0..w {
+                // symmetric under a half turn
+                let a = px[y * w + x];
+                let b = px[(h - 1 - y) * w + (w - 1 - x)];
+                assert!(a.abs_diff(b) <= 1, "({x},{y}) {a} vs {b}");
             }
         }
     }

@@ -669,6 +669,11 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
     let depth = image.depth();
 
     let ignore_alpha = false;
+    if !sigma.is_finite() {
+        return Err(ImageErrors::GenericString(format!(
+            "Gaussian Blur sigma must be finite, got {sigma}"
+        )));
+    }
     let radius = sigma_to_radius_2pass(sigma);
 
     // Swap the panicking assert for a safe library error
@@ -678,9 +683,8 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
         )));
     }
     if radius <= 1 {
-        return Err(ImageErrors::GenericString(format!(
-            "Gaussian Blur radius is too small at {radius}"
-        )));
+        // sigma <= 0, or so small (below ~0.46) that the blur would have no visible effect
+        return Ok(());
     }
 
     // 1. Allocate our scratch image upfront for Out-Of-Place processing

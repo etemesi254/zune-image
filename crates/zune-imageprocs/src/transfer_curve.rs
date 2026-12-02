@@ -35,6 +35,39 @@ pub enum ConversionType {
 /// If you attempt to linearize an image that is already linear (or gamma-compress
 /// an image that is already compressed), it will safely log a warning and act as a no-op.
 ///
+/// # Precision
+///
+/// Each conversion is correctly rounded, but the result is stored at the image's own
+/// depth. Linear light needs far more precision in the dark tones than gamma-encoded
+/// values, so on integer images a gamma → linear → gamma round trip is lossy. Measured
+/// worst cases, in 8-bit levels:
+///
+/// | Transfer function | 8-bit | 16-bit |
+/// |---|---|---|
+/// | sRGB | 6 | 0.02 |
+/// | HLG | 19 | 0.12 |
+/// | PQ | 90 | 14 |
+///
+/// For work in linear light, convert to `f32` first, which round-trips exactly:
+///
+/// ```rust
+/// use zune_core::bit_depth::BitDepth;
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_image::errors::ImageErrors;
+/// use zune_image::image::Image;
+/// use zune_image::traits::OperationsTrait;
+/// use zune_imageprocs::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
+///
+/// let mut img = Image::fill(20_u8, ColorSpace::RGB, 16, 16);
+/// img.convert_depth(BitDepth::Float32)?;
+/// TransferCurve::new(TransferFunction::Srgb, ConversionType::GammaToLinear).execute(&mut img)?;
+/// // ... linear-light processing ...
+/// TransferCurve::new(TransferFunction::Srgb, ConversionType::LinearToGamma).execute(&mut img)?;
+/// img.convert_depth(BitDepth::Eight)?;
+/// assert_eq!(img.flatten_to_u8()[0][0], 20);
+/// # Ok::<(), ImageErrors>(())
+/// ```
+///
 /// # Example
 ///
 /// ```rust

@@ -468,6 +468,7 @@ pub trait FilterExt: Sized {
     /// # Returns
     ///
     /// Returns a new `Image` with the blur applied, or an error if:
+    /// - `sigma` is NaN or infinite, or larger than about `208`.
     /// - the image bit depth is unsupported.
     /// - internal operation invariants fail.
     ///
@@ -511,13 +512,17 @@ pub trait FilterExt: Sized {
     ///
     /// # Arguments
     ///
-    /// * `transfer_function` - The specific transfer curve to use (e.g., `TransferFunction::SRGB`).
+    /// * `transfer_function` - The specific transfer curve to use (e.g., `TransferFunction::Srgb`).
     /// * `conversion_type` - Whether to linearize the image (`GammaToLinear`) or encode it (`LinearToGamma`).
     ///
     /// # Returns
     ///
     /// Returns a new `Image` with the transfer curve applied and its internal `is_linear`
-    /// metadata updated. Returns an error if:
+    /// metadata updated. The result keeps the image's depth, so on 8- and 16-bit images
+    /// a round trip through linear light loses precision in dark tones; convert to `f32`
+    /// first if that matters (see [`TransferCurve`]'s Precision section).
+    ///
+    /// Returns an error if:
     /// - the image bit depth is unsupported.
     /// - internal operation invariants fail.
     ///
@@ -824,7 +829,7 @@ impl FilterExt for Image {
         )
     }
     fn convolve(self, weights: Vec<f32>, scale: f32) -> Result<Self, ImageErrors> {
-        apply_op(self, crate::convolve::Convolve::new(weights, scale))
+        apply_op(self, crate::convolve::Convolve::try_new(weights, scale)?)
     }
     fn contrast(self, contrast: f32) -> Result<Self, ImageErrors> {
         apply_op(self, Contrast::new(contrast))
@@ -936,7 +941,7 @@ mod tests {
     use crate::transfer_curve::{ConversionType, TransferFunction};
 
     fn image() -> Image {
-        Image::from_fn::<u8, _>(32, 24, ColorSpace::RGBA, |x, y, pix| {
+        Image::from_fn::<u8, _>(32, 24, ColorSpace::RGBA, |y, x, pix| {
             pix[0] = (x * 7) as u8;
             pix[1] = (y * 9) as u8;
             pix[2] = ((x + y) * 3) as u8;

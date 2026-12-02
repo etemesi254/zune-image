@@ -21,11 +21,23 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::OperationsTrait;
 
+/// Normalize an angle in degrees to `0.0..360.0`, so that e.g. `-90.0` and
+/// `450.0` are both treated as `270.0` and `90.0`.
+fn normalize_angle(angle: f32) -> f32 {
+    let angle = angle.rem_euclid(360.0);
+    // rem_euclid can round a tiny negative angle up to exactly 360.0
+    if angle >= 360.0 {
+        0.0
+    } else {
+        angle
+    }
+}
+
 /// The `(width, height)` of the bounding box that holds a `width × height`
 /// image after rotating it by `angle` degrees. Multiples of 90° are exact.
 #[must_use]
 pub fn get_rotated_dimensions(width: usize, height: usize, angle: f32) -> (usize, usize) {
-    let angle = angle % 360.0;
+    let angle = normalize_angle(angle);
 
     // Handle special cases for 90-degree rotations
     if (angle - 90.0).abs() < f32::EPSILON || (angle - 270.0).abs() < f32::EPSILON {
@@ -82,7 +94,6 @@ pub fn get_rotated_dimensions(width: usize, height: usize, angle: f32) -> (usize
 /// ```
 pub struct Rotate {
     angle: f32,
-    #[allow(dead_code)]
     bg_color: f32,
 }
 
@@ -90,11 +101,12 @@ impl Rotate {
     /// Creates a new rotation operation.
     ///
     /// # Arguments
-    /// * `angle` - The rotation angle in degrees (clockwise).
+    /// * `angle` - The rotation angle in degrees (clockwise). Any value is accepted;
+    ///   negative angles rotate counter-clockwise, so `-90.0` is the same as `270.0`.
     #[must_use]
     pub fn new(angle: f32) -> Rotate {
         Rotate {
-            angle: angle % 360.0,
+            angle: normalize_angle(angle),
             bg_color: 0.0,
         }
     }
@@ -106,7 +118,7 @@ impl Rotate {
     #[must_use]
     pub fn new_with_bg_color(angle: f32, bg_color: f32) -> Rotate {
         Rotate {
-            angle: angle % 360.0,
+            angle: normalize_angle(angle),
             bg_color,
         }
     }
@@ -128,7 +140,7 @@ impl OperationsTrait for Rotate {
 
         if !is_180 && !is_90 && !is_270 {
             trace!("Arbitrary rotate operation, using affine transform");
-            AffineTransform::rotation(self.angle).execute_impl(image)?;
+            AffineTransform::rotation(self.angle).execute_with_background(image, self.bg_color)?;
             return Ok(());
         }
 
@@ -334,5 +346,52 @@ fn rotate_270_region<T: Copy>(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+    use zune_image::traits::OperationsTrait;
+
+    use super::{get_rotated_dimensions, normalize_angle, Rotate};
+
+    fn pattern() -> Image {
+        Image::from_fn::<u8, _>(6, 4, ColorSpace::Luma, |y, x, p| p[0] = (x * 40 + y) as u8)
+    }
+
+    fn rotated(angle: f32) -> Image {
+        let mut img = pattern();
+        Rotate::new(angle).execute(&mut img).unwrap();
+        img
+    }
+
+    #[test]
+    fn normalizes_angles() {
+        assert_eq!(normalize_angle(-90.0), 270.0);
+        assert_eq!(normalize_angle(450.0), 90.0);
+        assert_eq!(normalize_angle(-360.0), 0.0);
+        assert_eq!(normalize_angle(-1e-9), 0.0);
+        assert_eq!(get_rotated_dimensions(6, 4, -90.0), (4, 6));
+        assert_eq!(get_rotated_dimensions(6, 4, -180.0), (6, 4));
+    }
+
+    #[test]
+    fn negative_angles_match_their_positive_equivalents() {
+        for (neg, pos) in [(-90.0, 270.0), (-180.0, 180.0), (-270.0, 90.0), (-360.0, 0.0), (450.0, 90.0)] {
+            let a = rotated(neg);
+            let b = rotated(pos);
+            assert_eq!(a.dimensions(), b.dimensions(), "{neg} vs {pos}");
+            assert_eq!(a.flatten_to_u8(), b.flatten_to_u8(), "{neg} vs {pos}");
+        }
+    }
+
+    #[test]
+    fn rotate_90_then_minus_90_is_identity() {
+        let mut img = pattern();
+        Rotate::new(90.0).execute(&mut img).unwrap();
+        Rotate::new(-90.0).execute(&mut img).unwrap();
+        assert_eq!(img.flatten_to_u8(), pattern().flatten_to_u8());
     }
 }

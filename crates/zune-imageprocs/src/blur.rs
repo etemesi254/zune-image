@@ -65,7 +65,10 @@ impl Blur {
     /// Create a new gaussian blur filter
     ///
     /// # Arguments
-    /// - sigma: How much to blur by.
+    /// - sigma: The standard deviation of the gaussian, in pixels; larger blurs more.
+    ///   A sigma of `0.0` or less (or below about `0.46`, too small to have a visible
+    ///   effect) leaves the image unchanged. Sigmas above about `208` are rejected,
+    ///   as are NaN and infinite values.
     #[must_use]
     pub fn new(sigma: f32) -> Blur {
         Blur { sigma }
@@ -86,5 +89,43 @@ impl OperationsTrait for Blur {
     }
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+    use zune_image::traits::OperationsTrait;
+
+    use super::Blur;
+
+    fn pattern() -> Image {
+        Image::from_fn::<u8, _>(16, 16, ColorSpace::RGB, |y, x, p| {
+            p.fill(((x * 13 + y * 7) % 256) as u8);
+        })
+    }
+
+    #[test]
+    fn tiny_or_non_positive_sigma_is_a_no_op() {
+        for sigma in [0.0, -3.0, 0.3] {
+            let mut img = pattern();
+            Blur::new(sigma).execute(&mut img).unwrap();
+            assert_eq!(img.flatten_to_u8(), pattern().flatten_to_u8(), "sigma {sigma}");
+        }
+    }
+
+    #[test]
+    fn rejects_non_finite_and_huge_sigma() {
+        for sigma in [f32::NAN, f32::INFINITY, 500.0] {
+            assert!(Blur::new(sigma).execute(&mut pattern()).is_err(), "sigma {sigma}");
+        }
+    }
+
+    #[test]
+    fn small_sigma_blurs() {
+        let mut img = pattern();
+        Blur::new(1.0).execute(&mut img).unwrap();
+        assert_ne!(img.flatten_to_u8(), pattern().flatten_to_u8());
     }
 }

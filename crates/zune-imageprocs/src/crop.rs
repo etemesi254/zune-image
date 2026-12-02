@@ -129,6 +129,9 @@ impl Crop {
     /// - y: How far from the y origin the image should start from
     ///
     /// Origin is defined as the image top left corner.
+    ///
+    /// Executing returns an error if `width` or `height` is zero, or if the
+    /// rectangle does not fit inside the image.
     #[must_use]
     pub fn new(width: usize, height: usize, x: usize, y: usize) -> Crop {
         Crop {
@@ -152,7 +155,15 @@ impl OperationsTrait for Crop {
         let (old_width, old_height) = image.dimensions();
 
         // 1. Boundary Validation
-        if self.x + self.width > old_width || self.y + self.height > old_height {
+        if self.width == 0 || self.height == 0 {
+            return Err(ImageErrors::GenericStr(
+                "Crop width and height must be greater than zero"
+            ));
+        }
+        let fits = |start: usize, len: usize, max: usize| {
+            start.checked_add(len).is_some_and(|end| end <= max)
+        };
+        if !fits(self.x, self.width, old_width) || !fits(self.y, self.height, old_height) {
             return Err(ImageErrors::GenericStr(
                 "Crop boundaries fall outside the dimensions of the original image"
             ));
@@ -282,5 +293,34 @@ mod benchmarks {
         b.iter(|| {
             crop(&c1, width, &mut c2, width / 2, height / 2, 0, 0);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+    use zune_image::traits::OperationsTrait;
+
+    use super::Crop;
+
+    #[test]
+    fn rejects_empty_and_out_of_bounds_crops() {
+        let mut img = Image::fill(7_u8, ColorSpace::RGB, 10, 8);
+        assert!(Crop::new(0, 4, 0, 0).execute(&mut img).is_err());
+        assert!(Crop::new(4, 0, 0, 0).execute(&mut img).is_err());
+        assert!(Crop::new(5, 5, 6, 0).execute(&mut img).is_err());
+        assert!(Crop::new(5, 5, usize::MAX, 0).execute(&mut img).is_err());
+        assert_eq!(img.dimensions(), (10, 8));
+    }
+
+    #[test]
+    fn crops_to_the_requested_rectangle() {
+        let mut img = Image::from_fn::<u8, _>(10, 8, ColorSpace::Luma, |y, x, p| {
+            p[0] = (y * 10 + x) as u8;
+        });
+        Crop::new(3, 2, 4, 5).execute(&mut img).unwrap();
+        assert_eq!(img.dimensions(), (3, 2));
+        assert_eq!(img.flatten_to_u8()[0], vec![54, 55, 56, 64, 65, 66]);
     }
 }

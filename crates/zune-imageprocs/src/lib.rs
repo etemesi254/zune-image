@@ -47,8 +47,8 @@
 //! use zune_imageprocs::exposure::Exposure;
 //!
 //! let mut image = Image::fill(100_u8, ColorSpace::RGB, 100, 100);
-//! // brighten by one stop
-//! Exposure::new(1.0, 0.0).execute(&mut image)?;
+//! // double the brightness (1.0 would leave it unchanged)
+//! Exposure::new(2.0, 0.0).execute(&mut image)?;
 //! # Ok::<(), ImageErrors>(())
 //! ```
 //!

@@ -34,11 +34,11 @@ use zune_imageprocs::exposure::Exposure;
 
 fn main() -> Result<(), ImageErrors> {
     // a 100x100 16-bit grayscale gradient
-    let mut image = Image::from_fn::<u16, _>(100, 100, ColorSpace::Luma, |x, y, pix| {
+    let mut image = Image::from_fn::<u16, _>(100, 100, ColorSpace::Luma, |y, x, pix| {
         pix[0] = ((x + y) * 300) as u16;
     });
-    // brighten by one stop
-    Exposure::new(1.0, 0.0).execute(&mut image)?;
+    // double the brightness (1.0 would leave it unchanged)
+    Exposure::new(2.0, 0.0).execute(&mut image)?;
     Ok(())
 }
 ```
