@@ -306,9 +306,9 @@ pub(crate) struct ICCChunk {
 #[derive(Clone)]
 pub(crate) struct EntropyTables {
     /// DC Huffman Tables with a maximum of 4 tables for each  component
-    pub(crate) dc_huffman:    [Option<HuffmanTable>; MAX_COMPONENTS],
+    pub(crate) dc_huffman:    [Option<Arc<HuffmanTable>>; MAX_COMPONENTS],
     /// AC Huffman Tables with a maximum of 4 tables for each component
-    pub(crate) ac_huffman:    [Option<HuffmanTable>; MAX_COMPONENTS],
+    pub(crate) ac_huffman:    [Option<Arc<HuffmanTable>>; MAX_COMPONENTS],
     /// Arithmetic coding initial conditioning parameters and statistics (has a default value)
     #[cfg(feature = "arith")]
     pub(crate) dc_arithmetic: [ArithDCTables; MAX_COMPONENTS],
