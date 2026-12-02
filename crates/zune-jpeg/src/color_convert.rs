@@ -62,8 +62,31 @@ pub use crate::color_convert::avx::{
 use crate::decoder::ColorConvert16Ptr;
 
 mod avx;
+#[cfg(all(feature = "neon", target_arch = "aarch64"))]
+pub(crate) mod neon64;
+#[cfg(not(all(feature = "neon", target_arch = "aarch64")))]
 mod neon64;
 mod scalar;
+
+pub(crate) type ColorConvertRowPtr = unsafe fn(&[i16], &[i16], &[i16], &mut [u8], usize);
+
+#[allow(unused_variables)]
+pub(crate) fn choose_ycbcr_to_rgb_row_func(
+    type_need: ColorSpace, options: &DecoderOptions
+) -> Option<ColorConvertRowPtr> {
+    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    if options.use_neon() {
+        use crate::color_convert::neon64::{ycbcr_to_rgb_row_neon, ycbcr_to_rgba_row_neon};
+        return match type_need {
+            ColorSpace::RGB => Some(ycbcr_to_rgb_row_neon::<false>),
+            ColorSpace::RGBA => Some(ycbcr_to_rgba_row_neon::<false>),
+            ColorSpace::BGR => Some(ycbcr_to_rgb_row_neon::<true>),
+            ColorSpace::BGRA => Some(ycbcr_to_rgba_row_neon::<true>),
+            _ => None
+        };
+    }
+    None
+}
 
 #[allow(unused_variables)]
 pub fn choose_ycbcr_to_rgb_convert_func(
