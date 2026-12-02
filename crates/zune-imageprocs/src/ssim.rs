@@ -145,7 +145,7 @@ impl OperationsTrait for SsimDetection {
         let mut channel_scores = vec![0.0f32; num_channels];
 
         channel_scores
-            .par_iter_mut()
+            .iter_mut()
             .enumerate()
             .for_each(|(i, score)| {
                 let mu_x_ch = x.channels_ref(ignore_alpha)[i]
