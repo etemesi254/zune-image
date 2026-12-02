@@ -417,7 +417,7 @@ pub unsafe fn idct_neon_4x4(in_vector: &mut [i32; 64], out_vector: &mut [i16], s
     }
 }
 
-#[inline(always)]
+#[inline]
 #[target_feature(enable = "neon")]
 unsafe fn idct_neon_impl<const CHECK_DC: bool>(
     in_vector: &[i32; 64], out_ptr: *mut i16, stride: usize
