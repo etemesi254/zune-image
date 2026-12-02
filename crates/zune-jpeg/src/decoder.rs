@@ -1185,7 +1185,8 @@ where
 
     /// Number of components in SOF declaration order.
     ///
-    /// Returns `None` when headers have not been decoded yet.
+    /// Returns `None` when headers have not been decoded yet or the JPEG is
+    /// lossless, because raw sample output is unsupported for lossless JPEG.
     #[must_use]
     pub fn num_components(&self) -> Option<usize> {
         self.decoder.raw_num_components()
@@ -1198,7 +1199,8 @@ where
     /// callers can identify nonstandard component layouts.
     ///
     /// Returns `None` when headers have not been decoded yet or contain no
-    /// components.
+    /// components, or the JPEG is lossless because raw sample output is
+    /// unsupported for lossless JPEG.
     #[must_use]
     pub fn component_ids(&self) -> Option<Vec<u8>> {
         self.decoder.raw_component_ids()
@@ -1221,6 +1223,8 @@ where
     ///
     /// Returns `None` when headers have not been decoded yet, contain no
     /// components, or a component selects a table that has not been defined.
+    /// Also returns `None` for lossless JPEG, which does not use quantization
+    /// tables and does not support raw sample output.
     #[must_use]
     pub fn quantization_tables(&self) -> Option<Vec<QuantizationTable>> {
         self.decoder.raw_quantization_tables()
@@ -2266,6 +2270,7 @@ where
     pub fn decode(&mut self) -> Result<Vec<u8>, DecodeErrors> {
         if self.options.jpeg_get_scale().is_some() {
             self.decode_headers()?;
+            self.ensure_scaled_encoding()?;
             let size = self.output_buffer_size().ok_or(Self::SCALED_OUTPUT_SIZE_ERROR)?;
             let mut out = vec![0; size];
             self.decode_into(&mut out)?;
@@ -2579,10 +2584,11 @@ where
     ///
     /// # Returns
     /// - `Some(n)`: number of components in the input scan
-    /// - `None`: headers have not been decoded yet
+    /// - `None`: headers have not been decoded yet, or the JPEG is lossless
+    ///   because raw sample output is unsupported for lossless JPEG
     #[must_use]
     fn raw_num_components(&self) -> Option<usize> {
-        if self.headers_decoded {
+        if self.headers_decoded && !self.info.sof.is_lossless() {
             Some(self.components.len())
         } else {
             None
@@ -3391,8 +3397,19 @@ where
 
     fn ensure_supported_encoding(&self) -> Result<(), DecodeErrors> {
         let unsupported = match self.info.sof {
-            SOFMarkers::LosslessHuffman => Some(UnsupportedSchemes::LosslessHuffman),
-            SOFMarkers::LosslessArithmetic => Some(UnsupportedSchemes::LosslessArithmetic),
+            SOFMarkers::LosslessHuffman => {
+                self.validate_lossless_encoding()?;
+                None
+            }
+            SOFMarkers::LosslessArithmetic => {
+                #[cfg(feature = "arith")]
+                {
+                    self.validate_lossless_encoding()?;
+                    None
+                }
+                #[cfg(not(feature = "arith"))]
+                Some(UnsupportedSchemes::LosslessArithmetic)
+            }
             _ => None
         };
         if let Some(unsupported) = unsupported {
@@ -3772,6 +3789,17 @@ where
     fn decode_mcu_output(
         &mut self, output: &mut McuDecodeOutput<'_, '_>
     ) -> Result<(), DecodeErrors> {
+        if self.info.sof.is_lossless() {
+            return match output {
+                McuDecodeOutput::Pixels(pixels) => self.decode_lossless(pixels),
+                McuDecodeOutput::Scaled(_) => Err(Self::LOSSLESS_SCALE_ERROR),
+                McuDecodeOutput::RawPlanes(_) | McuDecodeOutput::Scanlines(_) => {
+                    Err(DecodeErrors::FormatStatic(
+                        "Lossless JPEG supports decode and decode_into, not raw or scanline output"
+                    ))
+                }
+            };
+        }
         if self.is_arithmetic {
             #[cfg(feature = "arith")]
             {
@@ -3869,7 +3897,7 @@ where
     }
 
     fn raw_component_ids(&self) -> Option<Vec<u8>> {
-        if !self.headers_decoded || self.components.is_empty() {
+        if !self.headers_decoded || self.components.is_empty() || self.info.sof.is_lossless() {
             return None;
         }
         Some(
@@ -3881,7 +3909,7 @@ where
     }
 
     fn raw_quantization_tables(&self) -> Option<Vec<QuantizationTable>> {
-        if !self.headers_decoded || self.components.is_empty() {
+        if !self.headers_decoded || self.components.is_empty() || self.info.sof.is_lossless() {
             return None;
         }
         let qt_tables = &self.scan_state.as_deref()?.header_snapshot.qt_tables;
