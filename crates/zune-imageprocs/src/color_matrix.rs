@@ -134,6 +134,127 @@ impl ColorMatrix {
             None
         }
     }
+
+    /// Create a color matrix from an RGB-only matrix, leaving alpha untouched.
+    ///
+    /// `rgb` is a row-major 3x3 matrix and `offset` the per-channel translation
+    /// (normalized, `0.0` to `1.0`).
+    #[must_use]
+    pub fn from_rgb(rgb: [[f32; 3]; 3], offset: [f32; 3]) -> ColorMatrix {
+        let mut matrix = [[0f32; 5]; 4];
+        for (row, (rgb_row, off)) in matrix.iter_mut().zip(rgb.iter().zip(offset)) {
+            row[..3].copy_from_slice(rgb_row);
+            row[4] = off;
+        }
+        matrix[3][3] = 1.0;
+        ColorMatrix::new(matrix)
+    }
+
+    /// The identity matrix, which leaves the image unchanged.
+    #[must_use]
+    pub fn identity() -> ColorMatrix {
+        ColorMatrix::from_rgb([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [0.; 3])
+    }
+
+    /// Invert the color channels, leaving alpha untouched.
+    #[must_use]
+    pub fn invert() -> ColorMatrix {
+        ColorMatrix::from_rgb([[-1., 0., 0.], [0., -1., 0.], [0., 0., -1.]], [1.; 3])
+    }
+
+    /// Convert to grayscale using Rec. 709 luminance weights.
+    ///
+    /// `amount` is the strength of the effect, `0.0` leaves the image unchanged
+    /// and `1.0` is fully grayscale. This matches the CSS `grayscale()` filter.
+    #[must_use]
+    pub fn grayscale(amount: f32) -> ColorMatrix {
+        let a = 1.0 - amount.clamp(0.0, 1.0);
+        ColorMatrix::from_rgb(
+            [
+                [
+                    0.2126 + 0.7874 * a,
+                    0.7152 - 0.7152 * a,
+                    0.0722 - 0.0722 * a,
+                ],
+                [
+                    0.2126 - 0.2126 * a,
+                    0.7152 + 0.2848 * a,
+                    0.0722 - 0.0722 * a,
+                ],
+                [
+                    0.2126 - 0.2126 * a,
+                    0.7152 - 0.7152 * a,
+                    0.0722 + 0.9278 * a,
+                ],
+            ],
+            [0.; 3],
+        )
+    }
+
+    /// Apply a sepia tone.
+    ///
+    /// `amount` is the strength of the effect, `0.0` leaves the image unchanged
+    /// and `1.0` is full sepia. This matches the CSS `sepia()` filter.
+    #[must_use]
+    pub fn sepia(amount: f32) -> ColorMatrix {
+        let a = 1.0 - amount.clamp(0.0, 1.0);
+        ColorMatrix::from_rgb(
+            [
+                [0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a],
+                [0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a],
+                [0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a],
+            ],
+            [0.; 3],
+        )
+    }
+
+    /// Adjust saturation.
+    ///
+    /// `0.0` is fully desaturated, `1.0` leaves the image unchanged and values above
+    /// `1.0` increase saturation. This matches the CSS `saturate()` filter.
+    #[must_use]
+    pub fn saturate(s: f32) -> ColorMatrix {
+        ColorMatrix::from_rgb(
+            [
+                [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
+                [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
+                [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+            ],
+            [0.; 3],
+        )
+    }
+
+    /// Rotate hues by `degrees`. This matches the CSS `hue-rotate()` filter.
+    #[must_use]
+    pub fn hue_rotate(degrees: f32) -> ColorMatrix {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        ColorMatrix::from_rgb(
+            [
+                [
+                    0.213 + cos * 0.787 - sin * 0.213,
+                    0.715 - cos * 0.715 - sin * 0.715,
+                    0.072 - cos * 0.072 + sin * 0.928,
+                ],
+                [
+                    0.213 - cos * 0.213 + sin * 0.143,
+                    0.715 + cos * 0.285 + sin * 0.140,
+                    0.072 - cos * 0.072 - sin * 0.283,
+                ],
+                [
+                    0.213 - cos * 0.213 - sin * 0.787,
+                    0.715 - cos * 0.715 + sin * 0.715,
+                    0.072 + cos * 0.928 + sin * 0.072,
+                ],
+            ],
+            [0.; 3],
+        )
+    }
+
+    /// Return the underlying 4x5 matrix
+    #[must_use]
+    pub const fn matrix(&self) -> &[[f32; 5]; 4] {
+        &self.matrix
+    }
 }
 
 impl OperationsTrait for ColorMatrix {
@@ -155,7 +276,7 @@ impl OperationsTrait for ColorMatrix {
         match depth.bit_type() {
             BitType::U8 => image.par_process_regions::<u8, _>(false, |region| {
                 if let [r_slice, g_slice, b_slice, a_slice, ..] = region.channels {
-                    color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix)
+                    color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix);
                 }
             })?,
             BitType::U16 => image.par_process_regions::<u16, _>(false, |region| {
@@ -271,5 +392,40 @@ mod benchmarks {
         b.iter(|| {
             filter.execute(&mut image).unwrap();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::color_matrix::ColorMatrix;
+
+    fn approx_eq(a: &ColorMatrix, b: &ColorMatrix) -> bool {
+        a.matrix()
+            .iter()
+            .flatten()
+            .zip(b.matrix().iter().flatten())
+            .all(|(x, y)| (x - y).abs() < 1e-3)
+    }
+
+    #[test]
+    fn presets_at_neutral_are_identity() {
+        let id = ColorMatrix::identity();
+        assert!(approx_eq(&ColorMatrix::grayscale(0.0), &id));
+        assert!(approx_eq(&ColorMatrix::sepia(0.0), &id));
+        assert!(approx_eq(&ColorMatrix::saturate(1.0), &id));
+        assert!(approx_eq(&ColorMatrix::hue_rotate(0.0), &id));
+        assert!(approx_eq(&ColorMatrix::hue_rotate(360.0), &id));
+    }
+
+    #[test]
+    fn presets_keep_alpha() {
+        for m in [
+            ColorMatrix::invert(),
+            ColorMatrix::sepia(1.0),
+            ColorMatrix::grayscale(1.0),
+            ColorMatrix::hue_rotate(90.0),
+        ] {
+            assert_eq!(m.matrix()[3], [0.0, 0.0, 0.0, 1.0, 0.0]);
+        }
     }
 }

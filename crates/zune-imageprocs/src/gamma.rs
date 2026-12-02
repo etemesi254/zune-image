@@ -182,6 +182,10 @@ impl OperationsTrait for Gamma {
     clippy::needless_range_loop,
     clippy::cast_precision_loss
 )]
+/// Apply a gamma lookup table to `pixels` in place.
+///
+/// `lut` maps each possible sample value to its corrected value; samples outside
+/// the table become `T::one()`.
 pub fn gamma<T>(pixels: &mut [T], lut: &[T])
 where
     T: Copy + NumOps<T> + Default,

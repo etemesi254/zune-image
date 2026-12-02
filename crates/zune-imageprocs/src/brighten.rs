@@ -136,7 +136,7 @@ impl OperationsTrait for Brighten {
 ///
 /// * `channel`: Input channel pixel, operates in place
 /// * `value`: Value to increase the channel values with, must be between -1 and 1, where 1 stands for maximum brightness
-/// and -1 for darkness
+///   and -1 for darkness
 /// * `_max_value`:  Currently unused
 ///
 /// returns: ()

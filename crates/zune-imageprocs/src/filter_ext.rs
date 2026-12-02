@@ -1,10 +1,31 @@
+//! Chainable, by-value image filters.
+//!
+//! [`FilterExt`] is implemented for [`Image`] and wraps the
+//! operations in this crate so they can be chained:
+//!
+//! ```
+//! use zune_core::colorspace::ColorSpace;
+//! use zune_image::errors::ImageErrors;
+//! use zune_image::image::Image;
+//! use zune_imageprocs::FilterExt;
+//!
+//! let image = Image::fill(128_u8, ColorSpace::RGB, 64, 64)
+//!     .brighten(0.1)?
+//!     .contrast(20.0)?
+//!     .box_blur(3)?;
+//! # Ok::<(), ImageErrors>(())
+//! ```
+use crate::affine::AffineTransform;
 use crate::bilateral_filter::BilateralFilter;
+use crate::blend::Blend;
 use crate::brighten::Brighten;
+use crate::composite::{Composite, CompositeMethod, Gravity};
 use crate::contrast::Contrast;
 use crate::flip::FlipDirection;
 use crate::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
 use crate::mirror::MirrorMode;
 use crate::resize::{ResizeDimensions, ResizeMethod};
+use crate::spatial_ops::SpatialOperations;
 use crate::threshold::ThresholdMethod;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -18,13 +39,15 @@ fn apply_op<O: OperationsTrait>(mut img: Image, op: O) -> Result<Image, ImageErr
 
 /// Extension trait providing ergonomic, chainable image filters.
 ///
-/// This trait is only implemented for single-image operations that:
-/// - consume and return a single `Image`
-/// - do not operate on image stacks (`Vec<Image>`)
-/// - internally delegate to `OperationsTrait` implementations
+/// Every method consumes and returns a single `Image` and delegates to an
+/// `OperationsTrait` implementation from this crate.
 ///
-/// Multi-image operations (e.g. stitching, compositing) are intentionally
-/// excluded from this API and should be executed via `OperationsTrait::execute_multiple`.
+/// Two-image operations that draw one image onto another ([`composite`](Self::composite),
+/// [`composite_gravity`](Self::composite_gravity) and [`blend`](Self::blend)) take the
+/// second image as an argument, with `self` as the destination, and only borrow it. Operations on a
+/// whole stack of images (e.g. [`Append`](crate::append::Append),
+/// [`AverageSequence`](crate::average::AverageSequence)) are not part of this API
+/// and should be executed via `OperationsTrait::execute_multiple`.
 ///
 /// # Design intent
 ///
@@ -52,14 +75,36 @@ fn apply_op<O: OperationsTrait>(mut img: Image, op: O) -> Result<Image, ImageErr
 /// Ok::<(),zune_image::errors::ImageErrors>(())
 /// ```
 pub trait FilterExt: Sized {
+    /// Applies an affine transformation (any combination of rotation, scale,
+    /// shear and translation) to the image.
+    ///
+    /// Pixels are resampled with bilinear interpolation in linear light, and the
+    /// output canvas grows to hold the whole transformed image. Areas outside
+    /// the source are filled with zero (transparent black, if the image has alpha).
+    ///
+    /// # Arguments
+    ///
+    /// * `transform` - The transform to apply; see [`AffineTransform`] for the
+    ///   constructors and how to compose them.
+    ///
+    /// # Returns
+    ///
+    /// Returns the transformed `Image`, or an error if:
+    /// - the transform is not invertible (e.g. a scale of `0`).
+    /// - the image bit depth is unsupported.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    fn affine_transform(self, transform: AffineTransform) -> Result<Self, ImageErrors>;
     /// Automatically orients the image based on its EXIF metadata.
     ///
     /// This reads the EXIF `Orientation` tag (if present) and applies the necessary
     /// rotations or flips to ensure the image appears correctly oriented. After processing,
     /// the internal EXIF orientation tag is reset to `1` (Normal) to prevent double-rotation.
     ///
-    /// **Note:** This requires the `exif` feature to be enabled in your `Cargo.toml`.
-    /// Without it, this method acts as a silent no-op.
+    /// **Note:** This requires the `exif` feature to be enabled in your `Cargo.toml`;
+    /// without it, this method is not available.
     ///
     /// # Arguments
     ///
@@ -100,6 +145,29 @@ pub trait FilterExt: Sized {
     fn bilateral_filter(
         self, d: i32, sigma_color: f32, sigma_space: f32,
     ) -> Result<Self, ImageErrors>;
+    /// Blends `source` over this image with a uniform opacity.
+    ///
+    /// Each sample becomes `source * src_alpha + self * (1 - src_alpha)`, the
+    /// same weight for every pixel and channel. To use per-pixel alpha instead,
+    /// see [`composite`](Self::composite) with [`CompositeMethod::Over`].
+    ///
+    /// # Arguments
+    ///
+    /// * `source` - The image to blend in. Must have the same dimensions, depth and
+    ///   colorspace as `self`. It is only borrowed, so it can be reused.
+    /// * `src_alpha` - Opacity of `source`, from `0.0` (keep `self` unchanged) to
+    ///   `1.0` (replace it with `source`).
+    ///
+    /// # Returns
+    ///
+    /// Returns the blended `Image`, or an error if:
+    /// - the two images differ in dimensions, depth or colorspace.
+    /// - `src_alpha` is NaN, infinite or subnormal.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    fn blend(self, source: &Self, src_alpha: f32) -> Result<Self, ImageErrors>;
     /// Applies a box blur to the image.
     ///
     /// A box blur averages the pixels within a given radius to create a smoothing effect.
@@ -252,6 +320,53 @@ pub trait FilterExt: Sized {
     ///
     /// Returns `ImageErrors` if the underlying operation fails.
     fn contrast(self, contrast: f32) -> Result<Self, ImageErrors>;
+    /// Draws `source` onto this image with its top-left corner at `position`.
+    ///
+    /// `self` is the destination (background) and keeps its size; any part of
+    /// `source` that falls outside it is clipped.
+    ///
+    /// # Arguments
+    ///
+    /// * `source` - The image to draw. Must have the same depth and colorspace as
+    ///   `self`, but may be any size. It is only borrowed, so it can be reused.
+    /// * `method` - How source and destination pixels combine: a Porter-Duff operator
+    ///   such as [`CompositeMethod::Over`], or a blend mode. See [`CompositeMethod`].
+    /// * `position` - `(x, y)` of the source's top-left corner in this image.
+    ///
+    /// # Returns
+    ///
+    /// Returns the composited `Image`, or an error if the two images differ in
+    /// depth or colorspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    fn composite(
+        self, source: &Self, method: CompositeMethod, position: (usize, usize),
+    ) -> Result<Self, ImageErrors>;
+    /// Draws `source` onto this image, placed by `gravity` (centered, or in a corner).
+    ///
+    /// Like [`composite`](Self::composite), but the position is worked out from the
+    /// sizes of the two images.
+    ///
+    /// # Arguments
+    ///
+    /// * `source` - The image to draw. Must have the same depth and colorspace as `self`.
+    ///   It is only borrowed, so it can be reused.
+    /// * `method` - How source and destination pixels combine. See [`CompositeMethod`].
+    /// * `gravity` - Where to place `source`. See [`Gravity`].
+    ///
+    /// # Returns
+    ///
+    /// Returns the composited `Image`, or an error if the two images differ in
+    /// depth or colorspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    fn composite_gravity(
+        self, source: &Self, method: CompositeMethod, gravity: Gravity,
+    ) -> Result<Self, ImageErrors>;
     /// Crops the image to a specified rectangular region.
     ///
     /// # Arguments
@@ -315,7 +430,7 @@ pub trait FilterExt: Sized {
     /// # Errors
     ///
     /// Returns `ImageErrors` if parsing the expression fails.
-    #[cfg(feature = "exmex")]
+    #[cfg(feature = "fx")]
     fn fx<S: Into<String>>(self, expression: S) -> Result<Self, ImageErrors>;
     /// Applies gamma correction to the image.
     ///
@@ -353,6 +468,7 @@ pub trait FilterExt: Sized {
     /// # Returns
     ///
     /// Returns a new `Image` with the blur applied, or an error if:
+    /// - `sigma` is NaN or infinite, or larger than about `208`.
     /// - the image bit depth is unsupported.
     /// - internal operation invariants fail.
     ///
@@ -396,13 +512,17 @@ pub trait FilterExt: Sized {
     ///
     /// # Arguments
     ///
-    /// * `transfer_function` - The specific transfer curve to use (e.g., `TransferFunction::SRGB`).
+    /// * `transfer_function` - The specific transfer curve to use (e.g., `TransferFunction::Srgb`).
     /// * `conversion_type` - Whether to linearize the image (`GammaToLinear`) or encode it (`LinearToGamma`).
     ///
     /// # Returns
     ///
     /// Returns a new `Image` with the transfer curve applied and its internal `is_linear`
-    /// metadata updated. Returns an error if:
+    /// metadata updated. The result keeps the image's depth, so on 8- and 16-bit images
+    /// a round trip through linear light loses precision in dark tones; convert to `f32`
+    /// first if that matters (see [`TransferCurve`]'s Precision section).
+    ///
+    /// Returns an error if:
     /// - the image bit depth is unsupported.
     /// - internal operation invariants fail.
     ///
@@ -537,6 +657,25 @@ pub trait FilterExt: Sized {
     ///
     /// Returns `ImageErrors` if the underlying operation fails.
     fn rotate(self, angle: f32, bg_color: f32) -> Result<Self, ImageErrors>;
+    /// Detects edges with the Scharr operator.
+    ///
+    /// Like [`sobel`](Self::sobel), but with kernel weights that are more
+    /// rotationally symmetric, giving more accurate gradients on diagonal edges.
+    ///
+    /// # Arguments
+    ///
+    /// This method takes no additional arguments.
+    ///
+    /// # Returns
+    ///
+    /// Returns a new `Image` holding the gradient magnitude, or an error if:
+    /// - the image bit depth is unsupported.
+    /// - internal operation invariants fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    fn scharr(self) -> Result<Self, ImageErrors>;
     /// Sharpens the image using an Unsharp Mask.
     ///
     /// This enhances edges and local contrast by comparing the image to a blurred
@@ -559,6 +698,24 @@ pub trait FilterExt: Sized {
     ///
     /// Returns `ImageErrors` if the underlying operation fails.
     fn sharpen(self, sigma: f32, threshold: u16, percentage: u8) -> Result<Self, ImageErrors>;
+    /// Replaces each pixel with a statistic of its neighborhood.
+    ///
+    /// # Arguments
+    ///
+    /// * `radius` - The neighborhood is the `(2 * radius + 1)²` window around each pixel.
+    /// * `operation` - The statistic to compute: minimum, maximum, mean, gradient
+    ///   (max − min) or contrast. See [`SpatialOperations`].
+    ///
+    /// # Returns
+    ///
+    /// Returns a new `Image` with the filter applied, or an error if:
+    /// - the image bit depth is unsupported (currently `U8` and `U16`).
+    /// - internal operation invariants fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    fn spatial(self, radius: usize, operation: SpatialOperations) -> Result<Self, ImageErrors>;
     /// Linearly stretches the contrast of the image.
     ///
     /// This remaps the image's tonal range so that the specified `lower` value becomes
@@ -623,10 +780,20 @@ pub trait FilterExt: Sized {
     /// Returns `ImageErrors` if the underlying operation fails.
     fn transpose(self) -> Result<Self, ImageErrors>;
     
+    /// Detect edges with the Sobel operator.
+    ///
+    /// See [`Sobel`](crate::sobel::Sobel).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
     fn sobel(self) -> Result<Self, ImageErrors>;
 }
 
 impl FilterExt for Image {
+    fn affine_transform(self, transform: AffineTransform) -> Result<Self, ImageErrors> {
+        apply_op(self, transform)
+    }
     #[cfg(feature = "exif")]
     fn auto_orient(self) -> Result<Self, ImageErrors> {
         apply_op(self, crate::auto_orient::AutoOrient)
@@ -635,6 +802,10 @@ impl FilterExt for Image {
         self, d: i32, sigma_color: f32, sigma_space: f32,
     ) -> Result<Self, ImageErrors> {
         apply_op(self, BilateralFilter::new(d, sigma_color, sigma_space))
+    }
+    fn blend(mut self, source: &Self, src_alpha: f32) -> Result<Self, ImageErrors> {
+        Blend::new(src_alpha).blend(source, &mut self)?;
+        Ok(self)
     }
     fn box_blur(self, radius: usize) -> Result<Self, ImageErrors> {
         apply_op(self, crate::box_blur::BoxBlur::new(radius))
@@ -658,10 +829,22 @@ impl FilterExt for Image {
         )
     }
     fn convolve(self, weights: Vec<f32>, scale: f32) -> Result<Self, ImageErrors> {
-        apply_op(self, crate::convolve::Convolve::new(weights, scale))
+        apply_op(self, crate::convolve::Convolve::try_new(weights, scale)?)
     }
     fn contrast(self, contrast: f32) -> Result<Self, ImageErrors> {
         apply_op(self, Contrast::new(contrast))
+    }
+    fn composite(
+        mut self, source: &Self, method: CompositeMethod, position: (usize, usize),
+    ) -> Result<Self, ImageErrors> {
+        Composite::new(method, position).composite(source, &mut self)?;
+        Ok(self)
+    }
+    fn composite_gravity(
+        mut self, source: &Self, method: CompositeMethod, gravity: Gravity,
+    ) -> Result<Self, ImageErrors> {
+        Composite::new_gravity(method, gravity).composite(source, &mut self)?;
+        Ok(self)
     }
     fn crop(self, width: usize, height: usize, x: usize, y: usize) -> Result<Self, ImageErrors> {
         apply_op(self, crate::crop::Crop::new(width, height, x, y))
@@ -669,7 +852,7 @@ impl FilterExt for Image {
     fn exposure(self, exposure: f32, black: f32) -> Result<Self, ImageErrors> {
         apply_op(self, crate::exposure::Exposure::new(exposure, black))
     }
-    #[cfg(feature = "exmex")]
+    #[cfg(feature = "fx")]
     fn fx<S: Into<String>>(self, expression: S) -> Result<Self, ImageErrors> {
         apply_op(self, crate::fx::Fx::new(expression))
     }
@@ -711,11 +894,17 @@ impl FilterExt for Image {
             crate::rotate::Rotate::new_with_bg_color(angle, bg_color),
         )
     }
+    fn scharr(self) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::scharr::Scharr::new())
+    }
     fn sharpen(self, sigma: f32, threshold: u16, percentage: u8) -> Result<Self, ImageErrors> {
         apply_op(
             self,
             crate::sharpen::Sharpen::new(sigma, threshold, percentage),
         )
+    }
+    fn spatial(self, radius: usize, operation: SpatialOperations) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::spatial::SpatialOps::new(radius, operation))
     }
     fn stretch_contrast(self, lower: f32, upper: f32) -> Result<Self, ImageErrors> {
         apply_op(
@@ -730,6 +919,247 @@ impl FilterExt for Image {
         apply_op(self, crate::transpose::Transpose::new())
     }
     fn sobel(self) -> Result<Self, ImageErrors> {
-        apply_op(self,crate::sobel::Sobel::new())
+        apply_op(self, crate::sobel::Sobel::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::errors::ImageErrors;
+    use zune_image::image::Image;
+    use zune_image::metadata::AlphaState;
+
+    use super::FilterExt;
+    use crate::affine::AffineTransform;
+    use crate::composite::{CompositeMethod, Gravity};
+    use crate::flip::FlipDirection;
+    use crate::mirror::MirrorMode;
+    use crate::resize::{ResizeDimensions, ResizeMethod};
+    use crate::spatial_ops::SpatialOperations;
+    use crate::threshold::ThresholdMethod;
+    use crate::transfer_curve::{ConversionType, TransferFunction};
+
+    fn image() -> Image {
+        Image::from_fn::<u8, _>(32, 24, ColorSpace::RGBA, |y, x, pix| {
+            pix[0] = (x * 7) as u8;
+            pix[1] = (y * 9) as u8;
+            pix[2] = ((x + y) * 3) as u8;
+            pix[3] = 255;
+        })
+    }
+
+    /// Every `FilterExt` method runs, so a broken wrapper fails here.
+    #[test]
+    fn every_filter_runs() -> Result<(), ImageErrors> {
+        let patch = || Image::fill(9_u8, ColorSpace::RGBA, 4, 4);
+        let img = image()
+            .blend(&image(), 0.3)?
+            .composite(&patch(), CompositeMethod::Over, (3, 3))?
+            .composite_gravity(&patch(), CompositeMethod::Over, Gravity::Center)?
+            .affine_transform(AffineTransform::rotation(10.0))?
+            .bilateral_filter(5, 25.0, 25.0)?
+            .box_blur(3)?
+            .brighten(0.05)?
+            .color_matrix([
+                [1.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0, 0.0],
+            ])?
+            .flip(FlipDirection::Horizontal)?
+            .convolve(vec![1.0 / 9.0; 9], 1.0)?
+            .contrast(10.0)?
+            .crop(20, 16, 2, 2)?
+            .exposure(0.5, 0.0)?
+            .gamma(1.2)?
+            .gaussian_blur(1.5)?
+            .hsv_adjust(10.0, 1.1, 1.0)?
+            .transfer_curve(TransferFunction::Srgb, ConversionType::GammaToLinear)?
+            .transfer_curve(TransferFunction::Srgb, ConversionType::LinearToGamma)?
+            .invert()?
+            .median_blur(1)?
+            .mirror(MirrorMode::North)?
+            .premultiply_alpha(AlphaState::PreMultiplied)?
+            .premultiply_alpha(AlphaState::NonPreMultiplied)?
+            .resize(ResizeDimensions::Exact(16, 12), ResizeMethod::Bilinear)?
+            .rotate(90.0, 0.0)?
+            .sharpen(1.0, 0, 50)?
+            .spatial(1, SpatialOperations::Mean)?
+            .stretch_contrast(0.1, 0.9)?
+            .threshold(128.0, ThresholdMethod::Binary)?
+            .transpose()?
+            .sobel()?
+            .scharr()?;
+        #[cfg(feature = "cms")]
+        let img = img.color_transform(crate::color_transform::ColorProfiles::sRGB)?;
+        #[cfg(feature = "fx")]
+        let img = img.fx("r")?;
+        #[cfg(feature = "exif")]
+        let img = img.auto_orient()?;
+
+        let (w, h) = img.dimensions();
+        assert!(w > 0 && h > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn spatial_and_scharr_keep_dimensions() -> Result<(), ImageErrors> {
+        let img = image()
+            .spatial(2, SpatialOperations::Maximum)?
+            .scharr()?;
+        assert_eq!(img.dimensions(), (32, 24));
+        Ok(())
+    }
+
+    #[test]
+    fn affine_transform_grows_canvas_and_rejects_singular() {
+        let img = image()
+            .affine_transform(AffineTransform::scale(2.0, 2.0))
+            .unwrap();
+        assert_eq!(img.dimensions(), (64, 48));
+
+        assert!(image()
+            .affine_transform(AffineTransform::scale(0.0, 1.0))
+            .is_err());
+    }
+
+    /// RGBA pixel at `(x, y)` of an 8-bit image.
+    fn pixel(img: &Image, x: usize, y: usize) -> [u8; 4] {
+        let (w, _) = img.dimensions();
+        let data = &img.flatten_to_u8()[0];
+        let i = (y * w + x) * 4;
+        [data[i], data[i + 1], data[i + 2], data[i + 3]]
+    }
+
+    #[test]
+    fn blend_mixes_by_source_alpha() -> Result<(), ImageErrors> {
+        let black = || Image::fill(0_u8, ColorSpace::RGBA, 8, 8);
+        let white = || Image::fill(255_u8, ColorSpace::RGBA, 8, 8);
+
+        assert_eq!(pixel(&black().blend(&white(), 0.0)?, 3, 3)[0], 0);
+        assert_eq!(pixel(&black().blend(&white(), 1.0)?, 3, 3)[0], 255);
+        let half = pixel(&black().blend(&white(), 0.5)?, 3, 3)[0];
+        assert!((127..=128).contains(&half), "got {half}");
+        Ok(())
+    }
+
+    #[test]
+    fn blend_rejects_mismatched_images() {
+        let a = Image::fill(0_u8, ColorSpace::RGBA, 8, 8);
+        let b = Image::fill(0_u8, ColorSpace::RGBA, 4, 4);
+        assert!(a.blend(&b, 0.5).is_err());
+
+        let a = Image::fill(0_u8, ColorSpace::RGBA, 8, 8);
+        let b = Image::fill(0_u8, ColorSpace::RGB, 8, 8);
+        assert!(a.blend(&b, 0.5).is_err());
+
+        let a = Image::fill(0_u8, ColorSpace::RGBA, 8, 8);
+        let b = Image::fill(0_u8, ColorSpace::RGBA, 8, 8);
+        assert!(a.blend(&b, f32::NAN).is_err());
+    }
+
+    #[test]
+    fn composite_places_source_at_position() -> Result<(), ImageErrors> {
+        let background = Image::fill(0_u8, ColorSpace::RGBA, 32, 24);
+        let patch = Image::fill(255_u8, ColorSpace::RGBA, 4, 4);
+
+        let out = background.composite(&patch, CompositeMethod::Over, (10, 5))?;
+        assert_eq!(out.dimensions(), (32, 24));
+        assert_eq!(pixel(&out, 10, 5), [255; 4]);
+        assert_eq!(pixel(&out, 13, 8), [255; 4]);
+        assert_eq!(pixel(&out, 14, 8)[0], 0);
+        assert_eq!(pixel(&out, 9, 5)[0], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn composite_clips_at_the_edge() -> Result<(), ImageErrors> {
+        let background = Image::fill(0_u8, ColorSpace::RGBA, 32, 24);
+        let patch = Image::fill(255_u8, ColorSpace::RGBA, 8, 8);
+
+        let out = background.composite(&patch, CompositeMethod::Over, (28, 20))?;
+        assert_eq!(out.dimensions(), (32, 24));
+        assert_eq!(pixel(&out, 31, 23), [255; 4]);
+        assert_eq!(pixel(&out, 27, 19)[0], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn composite_gravity_positions() -> Result<(), ImageErrors> {
+        let background = || Image::fill(0_u8, ColorSpace::RGBA, 32, 24);
+        let patch = || Image::fill(255_u8, ColorSpace::RGBA, 4, 4);
+
+        // center: (32/2 - 4/2, 24/2 - 4/2) = (14, 10)
+        let out =
+            background().composite_gravity(&patch(), CompositeMethod::Over, Gravity::Center)?;
+        assert_eq!(pixel(&out, 14, 10)[0], 255);
+        assert_eq!(pixel(&out, 13, 10)[0], 0);
+
+        let out =
+            background().composite_gravity(&patch(), CompositeMethod::Over, Gravity::BottomRight)?;
+        assert_eq!(pixel(&out, 31, 23)[0], 255);
+        assert_eq!(pixel(&out, 27, 19)[0], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn composite_rejects_mismatched_colorspace() {
+        let background = Image::fill(0_u8, ColorSpace::RGBA, 32, 24);
+        let patch = Image::fill(255_u8, ColorSpace::RGB, 4, 4);
+        assert!(background.composite(&patch, CompositeMethod::Over, (0, 0)).is_err());
+    }
+
+    #[test]
+    fn composite_borrows_source_and_matches_stack_path() -> Result<(), ImageErrors> {
+        use zune_image::traits::OperationsTrait;
+
+        use crate::composite::Composite;
+
+        let background = || image();
+        let logo = Image::fill(40_u8, ColorSpace::RGBA, 6, 5);
+
+        // the same borrowed source, used twice
+        let a = background().composite(&logo, CompositeMethod::Multiply, (7, 3))?;
+        let b = background().composite(&logo, CompositeMethod::Multiply, (7, 3))?;
+
+        let mut stack = vec![background(), logo.clone()];
+        Composite::new(CompositeMethod::Multiply, (7, 3)).execute_multiple(&mut stack)?;
+
+        assert_eq!(a.flatten_to_u8(), b.flatten_to_u8());
+        assert_eq!(a.flatten_to_u8(), stack[0].flatten_to_u8());
+        assert_eq!(logo.dimensions(), (6, 5));
+        Ok(())
+    }
+
+    #[test]
+    fn blend_borrows_source_and_matches_stack_path() -> Result<(), ImageErrors> {
+        use zune_image::traits::OperationsTrait;
+
+        use crate::blend::Blend;
+
+        let overlay = Image::fill(200_u8, ColorSpace::RGBA, 32, 24);
+
+        // the same borrowed source, used twice
+        let a = image().blend(&overlay, 0.4)?;
+        let b = image().blend(&overlay, 0.4)?;
+
+        let mut stack = vec![image(), overlay.clone()];
+        Blend::new(0.4).execute_multiple(&mut stack)?;
+
+        assert_eq!(a.flatten_to_u8(), b.flatten_to_u8());
+        assert_eq!(a.flatten_to_u8(), stack[0].flatten_to_u8());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_blend_leaves_stack_untouched() {
+        use zune_image::traits::OperationsTrait;
+
+        use crate::blend::Blend;
+
+        let mut stack = vec![image(), Image::fill(0_u8, ColorSpace::RGBA, 4, 4)];
+        assert!(Blend::new(0.5).execute_multiple(&mut stack).is_err());
+        assert_eq!(stack.len(), 2);
     }
 }

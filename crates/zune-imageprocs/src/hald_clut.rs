@@ -1,3 +1,6 @@
+//! Recolor an image with a Hald color lookup table (CLUT).
+//!
+//! See [`HaldClut`].
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
@@ -6,6 +9,13 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
+/// Apply a Hald color lookup table (CLUT) to an image.
+///
+/// This is a multi-image operation: run it with
+/// [`execute_multiple`](OperationsTrait::execute_multiple). The top image of the stack
+/// is the Hald CLUT and is consumed; the image below it is recolored in place.
+/// The CLUT must be square with a side that is a perfect cube (e.g. `512×512` for a
+/// level-8 CLUT). Non-RGB images are converted to RGBA first.
 pub struct HaldClut;
 
 impl Default for HaldClut {
@@ -15,6 +25,7 @@ impl Default for HaldClut {
 }
 
 impl HaldClut {
+    /// Create a new Hald CLUT operation.
     #[must_use]
     pub fn new() -> Self {
         HaldClut

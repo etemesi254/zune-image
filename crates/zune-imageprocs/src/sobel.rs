@@ -43,6 +43,7 @@ use zune_image::traits::{OperationColorValues, OperationsTrait};
 pub struct Sobel;
 
 impl Sobel {
+    /// Create a new Sobel edge detector.
     #[must_use]
     pub fn new() -> Sobel {
         Self
@@ -135,6 +136,8 @@ simd_fn!(
     }
 );
 
+/// Scalar implementation of the 3×3 gradient magnitude for 8-bit regions:
+/// each output is `sqrt(gx² + gy²)` of the given kernels, saturated to 255.
 #[inline(always)] // Try to get some calc elided
 pub fn gradient_region_fallback(
     region: &mut PlanarRegionOut<'_, u8>, gx: &[i32; 9], gy: &[i32; 9],
@@ -255,6 +258,8 @@ pub fn gradient_region_fallback(
         }
     }
 }
+/// Compute the 3×3 gradient magnitude `sqrt(gx² + gy²)` of a region for any
+/// sample type, accumulating in `Acc`.
 pub fn gradient_region<T, Acc>(region: &mut PlanarRegionOut<'_, T>, gx: &[Acc; 9], gy: &[Acc; 9])
 where
     T: NumOps<T> + Copy + Default + Send + Sync,

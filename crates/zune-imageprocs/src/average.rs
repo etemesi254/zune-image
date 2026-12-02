@@ -1,3 +1,6 @@
+//! Average a sequence of same-sized images pixel by pixel.
+//!
+//! See [`AverageSequence`].
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -25,6 +28,14 @@ where
         base[i] = T::from_f32(sum / total_images);
     }
 }
+/// Average a sequence of images pixel by pixel, e.g. to reduce noise
+/// across several exposures of the same scene.
+///
+/// This is a multi-image operation: run it with
+/// [`execute_multiple`](OperationsTrait::execute_multiple). All images on the stack
+/// must share the same dimensions, depth and colorspace; the stack is replaced by
+/// a single averaged image. Calling [`execute`](OperationsTrait::execute) on one
+/// image returns an error.
 pub struct AverageSequence;
 
 impl Default for AverageSequence {
@@ -34,6 +45,7 @@ impl Default for AverageSequence {
 }
 
 impl AverageSequence {
+    /// Create a new average operation.
     #[must_use]
     pub fn new() -> Self {
         AverageSequence
@@ -72,7 +84,7 @@ impl OperationsTrait for AverageSequence {
             let b_colorspace = base_image.colorspace();
             let other_images = &images[1..];
 
-            for img in other_images.as_ref() {
+            for img in other_images {
                 if img.dimensions() != b_dims
                     || img.depth() != b_depth
                     || img.colorspace() != b_colorspace

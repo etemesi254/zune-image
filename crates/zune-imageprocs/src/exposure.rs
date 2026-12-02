@@ -67,13 +67,14 @@ impl Exposure {
     /// Create a new exposure filter
     ///
     /// # Arguments
-    ///  - exposure: Set the exposure correction,
-    ///    Common range is from -3.0 to 3.0. Default should be 1.0
+    ///  - exposure: A linear multiplier applied to each sample after the black level
+    ///    is subtracted. `1.0` leaves the image unchanged, `2.0` doubles brightness,
+    ///    `0.5` halves it. Zero or negative values make the image black.
     ///
     /// - black: Set black level correction,should be between 0.0 and 1.0,
-    /// it will be scaled appropriately depending on image depth. E.g
-    /// for a depth of 8 it will be multiplied by 255, and for a depth of 16, by
-    /// 65535
+    ///   it will be scaled appropriately depending on image depth. E.g
+    ///   for a depth of 8 it will be multiplied by 255, and for a depth of 16, by
+    ///   65535
     ///
     #[must_use]
     pub fn new(exposure: f32, black: f32) -> Exposure {
@@ -96,16 +97,8 @@ impl OperationsTrait for Exposure {
         let black = self.black.clamp(0.0, 1.0) * f32::from(image.depth().max_value());
         let exposure = self.exposure;
 
-        // Build LUTs outside the closure so they are only calculated once
-        // per execute_impl call, rather than per channel/thread.
-
-        let mut lut_u16 = vec![0_u16; if bit_type == BitType::U16 { 65536 } else { 0 }];
-        if bit_type == BitType::U16 {
-            for (i, item) in lut_u16.iter_mut().enumerate() {
-                *item = ((i as f32 - black) * exposure).clamp(0.0, 65535.0) as u16;
-            }
-        }
-
+        // Integer depths build a LUT outside the closure so it is only calculated
+        // once per execute_impl call, rather than per channel/thread.
         match bit_type {
             BitType::U8 => {
                 let mut lut_u8 = [0_u8; 256];
@@ -124,7 +117,7 @@ impl OperationsTrait for Exposure {
             BitType::U16 => {
                 let mut lut_u16 = vec![0_u16; 65536];
                 for (i, item) in lut_u16.iter_mut().enumerate() {
-                    *item = ((i as f32 - black) * exposure).clamp(0.0, 65535.0) as u16;
+                    *item = ((i as f32 - black) * exposure).clamp(0.0, 65535.0).round() as u16;
                 }
                 let lut_u16_bound: &[u16; 65536] = lut_u16.as_slice().try_into().unwrap();
 
@@ -160,5 +153,47 @@ impl OperationsTrait for Exposure {
 
     fn operation_color_values(&self) -> OperationColorValues {
         OperationColorValues::Linear
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+    use zune_image::traits::OperationsTrait;
+
+    use super::Exposure;
+
+    fn gradient(depth: BitDepth) -> Image {
+        let mut img = Image::from_fn::<u8, _>(16, 16, ColorSpace::RGB, |y, x, p| {
+            p.fill((x * 16 + y) as u8);
+        });
+        img.convert_depth(depth).unwrap();
+        img
+    }
+
+    #[test]
+    fn exposure_one_is_identity() {
+        for depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+            let mut img = gradient(depth);
+            Exposure::new(1.0, 0.0).execute(&mut img).unwrap();
+            assert_eq!(img.flatten_to_u8(), gradient(depth).flatten_to_u8(), "{depth:?}");
+        }
+    }
+
+    #[test]
+    fn exposure_two_doubles_and_clamps() {
+        for depth in [BitDepth::Eight, BitDepth::Sixteen] {
+            let mut img = Image::fill(100_u8, ColorSpace::Luma, 4, 4);
+            img.convert_depth(depth).unwrap();
+            Exposure::new(2.0, 0.0).execute(&mut img).unwrap();
+            assert_eq!(img.flatten_to_u8()[0][0], 200, "{depth:?}");
+
+            let mut img = Image::fill(200_u8, ColorSpace::Luma, 4, 4);
+            img.convert_depth(depth).unwrap();
+            Exposure::new(2.0, 0.0).execute(&mut img).unwrap();
+            assert_eq!(img.flatten_to_u8()[0][0], 255, "{depth:?}");
+        }
     }
 }
