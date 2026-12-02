@@ -245,7 +245,12 @@ pub unsafe fn idct_avx2_nonzero(in_vector: &mut [i32; 64], out_vector: &mut [i16
 }
 
 #[inline(always)]
-#[allow(clippy::too_many_arguments, clippy::too_many_lines, clippy::similar_names)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::cast_sign_loss
+)]
 unsafe fn idct_avx2_loaded(
     rw0: __m256i, rw1: __m256i, rw2: __m256i, rw3: __m256i, rw4: __m256i, rw5: __m256i,
     rw6: __m256i, rw7: __m256i, dc: i32, out_vector: &mut [i16], stride: usize

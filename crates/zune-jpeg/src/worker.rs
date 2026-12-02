@@ -27,7 +27,11 @@ fn blinn_8x8(in_val: u8, y: u8) -> u8 {
     return ((t + (t >> 8)) >> 8) as u8;
 }
 
-#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::too_many_arguments
+)]
 pub(crate) fn color_convert(
     unprocessed: &[&[i16]; MAX_COMPONENTS], color_convert_16: ColorConvert16Ptr,
     color_convert_row: Option<ColorConvertRowPtr>, input_colorspace: ColorSpace,
