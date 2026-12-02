@@ -346,6 +346,125 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    fn neon_row_and_fused_converters_match_scalar() {
+        use crate::color_convert::neon64::{ycbcr_h1v2_pair_neon, ycbcr_h2v2_pair_neon};
+        use crate::upsampler::{choose_hv_samp_function, choose_v_samp_function};
+
+        let scalar_opts = DecoderOptions::default().set_use_unsafe(false);
+        let upsample_vertical_scalar = choose_v_samp_function(&scalar_opts);
+        let upsample_hv_scalar = choose_hv_samp_function(&scalar_opts);
+
+        let options = DecoderOptions::default();
+        assert!(options.use_neon());
+
+        for width in [16usize, 17, 31, 32, 33, 48, 63, 64] {
+            let y: Vec<i16> = (0..width).map(|i| ((i * 17 + 5) % 256) as i16).collect();
+            let cb: Vec<i16> = (0..width).map(|i| ((i * 29 + 11) % 256) as i16).collect();
+            let cr: Vec<i16> = (0..width).map(|i| ((i * 43 + 19) % 256) as i16).collect();
+
+            for (cs, comps, bgr) in [
+                (ColorSpace::RGB, 3usize, false),
+                (ColorSpace::BGR, 3, true),
+                (ColorSpace::RGBA, 4, false),
+                (ColorSpace::BGRA, 4, true)
+            ] {
+                let row_fn = choose_ycbcr_to_rgb_row_func(cs, &options).unwrap();
+                let mut got = vec![0x5Au8; width * comps];
+                row_fn(&y, &cb, &cr, &mut got, width);
+
+                let mut expected = vec![0u8; width * comps];
+                for x in 0..width {
+                    let mut y16 = [0i16; 16];
+                    let mut cb16 = [0i16; 16];
+                    let mut cr16 = [0i16; 16];
+                    let mut out16 = [0u8; 64];
+                    y16[0] = y[x];
+                    cb16[0] = cb[x];
+                    cr16[0] = cr[x];
+                    let mut offset = 0;
+                    match (comps, bgr) {
+                        (3, false) => {
+                            ycbcr_to_rgb_inner_16_scalar::<false>(
+                                &y16, &cb16, &cr16, &mut out16, &mut offset
+                            );
+                        }
+                        (3, true) => {
+                            ycbcr_to_rgb_inner_16_scalar::<true>(
+                                &y16, &cb16, &cr16, &mut out16, &mut offset
+                            );
+                        }
+                        (4, false) => {
+                            ycbcr_to_rgba_inner_16_scalar::<false>(
+                                &y16, &cb16, &cr16, &mut out16, &mut offset
+                            );
+                        }
+                        (4, true) => {
+                            ycbcr_to_rgba_inner_16_scalar::<true>(
+                                &y16, &cb16, &cr16, &mut out16, &mut offset
+                            );
+                        }
+                        _ => unreachable!()
+                    }
+                    expected[x * comps..(x + 1) * comps].copy_from_slice(&out16[..comps]);
+                }
+                assert_eq!(got, expected, "row neon mismatch for {cs:?} width={width}");
+            }
+        }
+
+        // Verify fused h1v2 (4:4:0) and h2v2 (4:2:0) kernels against scalar upsample + convert.
+        for width in [32usize, 48, 64] {
+            let yt: Vec<i16> = (0..width).map(|i| ((i * 13 + 3) % 256) as i16).collect();
+            let yb: Vec<i16> = (0..width).map(|i| ((i * 19 + 7) % 256) as i16).collect();
+            let cbi: Vec<i16> = (0..width).map(|i| ((i * 23 + 17) % 256) as i16).collect();
+            let cbn: Vec<i16> = (0..width).map(|i| ((i * 31 + 29) % 256) as i16).collect();
+            let cbf: Vec<i16> = (0..width).map(|i| ((i * 37 + 41) % 256) as i16).collect();
+            let cri: Vec<i16> = (0..width).map(|i| ((i * 47 + 53) % 256) as i16).collect();
+            let crn: Vec<i16> = (0..width).map(|i| ((i * 59 + 61) % 256) as i16).collect();
+            let crf: Vec<i16> = (0..width).map(|i| ((i * 67 + 71) % 256) as i16).collect();
+
+            let mut cb_v = vec![0i16; width * 2];
+            let mut cr_v = vec![0i16; width * 2];
+            upsample_vertical_scalar(&cbi, &cbn, &cbf, &mut [], &mut cb_v);
+            upsample_vertical_scalar(&cri, &crn, &crf, &mut [], &mut cr_v);
+
+            let row_bgra = choose_ycbcr_to_rgb_row_func(ColorSpace::BGRA, &options).unwrap();
+            let mut exp0 = vec![0u8; width * 4];
+            let mut exp1 = vec![0u8; width * 4];
+            row_bgra(&yt, &cb_v[..width], &cr_v[..width], &mut exp0, width);
+            row_bgra(&yb, &cb_v[width..], &cr_v[width..], &mut exp1, width);
+
+            let mut got0 = vec![0u8; width * 4];
+            let mut got1 = vec![0u8; width * 4];
+            unsafe {
+                ycbcr_h1v2_pair_neon::<4, true>(
+                    &yt, &yb, &cbi, &cbn, &cbf, &cri, &crn, &crf, &mut got0, Some(&mut got1), width
+                );
+            }
+            assert_eq!(got0, exp0, "h1v2 top row mismatch width={width}");
+            assert_eq!(got1, exp1, "h1v2 bottom row mismatch width={width}");
+
+            let cw = width / 2;
+            let mut cb_hv = vec![0i16; width * 2];
+            let mut cr_hv = vec![0i16; width * 2];
+            let mut scratch = vec![0i16; width];
+            upsample_hv_scalar(&cbi[..cw], &cbn[..cw], &cbf[..cw], &mut scratch, &mut cb_hv);
+            upsample_hv_scalar(&cri[..cw], &crn[..cw], &crf[..cw], &mut scratch, &mut cr_hv);
+            row_bgra(&yt, &cb_hv[..width], &cr_hv[..width], &mut exp0, width);
+            row_bgra(&yb, &cb_hv[width..], &cr_hv[width..], &mut exp1, width);
+
+            unsafe {
+                ycbcr_h2v2_pair_neon::<4, true>(
+                    &yt, &yb, &cbi[..cw], &cbn[..cw], &cbf[..cw],
+                    &cri[..cw], &crn[..cw], &crf[..cw], &mut got0, Some(&mut got1), width
+                );
+            }
+            assert_eq!(got0, exp0, "h2v2 top row mismatch width={width}");
+            assert_eq!(got1, exp1, "h2v2 bottom row mismatch width={width}");
+        }
+    }
+
+    #[test]
     #[cfg(not(any(
         all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")),
         all(feature = "neon", target_arch = "aarch64")
