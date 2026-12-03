@@ -16,12 +16,21 @@ use crate::workflow::create_and_exec_workflow_from_cmd;
 mod cmd_args;
 mod cmd_parsers;
 mod file_io;
+pub mod magick;
 mod probe_files;
 mod serde;
 mod show_gui;
 mod workflow;
 
 pub fn main() {
+    // `zune magick ...` takes ImageMagick syntax, which clap cannot parse
+    if std::env::args_os().nth(1).is_some_and(|a| a == "magick") {
+        let args: Vec<String> = std::env::args_os()
+            .skip(2)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        exit(magick::main(&args));
+    }
     let cmd = cmd_args::create_cmd_args();
     let options = cmd.get_matches();
 

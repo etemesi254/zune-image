@@ -27,11 +27,29 @@ use crate::traits::NumOps;
 /// # Alpha channel
 /// - Alpha channel is ignored
 ///
-/// # Stack Mechanics
-/// This operation pops the last image off the stack to use as the `source`,
-/// and blends it onto the new top of the stack (`destination`).
+/// # Running it
+/// - [`Blend::blend`] borrows the source and blends it into a destination in place,
+///   so one source can be blended into many images without cloning it.
+/// - [`execute_multiple`](OperationsTrait::execute_multiple) pops the last image off the
+///   stack to use as the `source`, and blends it onto the new top of the stack
+///   (`destination`).
 ///
 /// # Examples
+///
+/// Blend a borrowed overlay into two images
+/// ```
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_image::image::Image;
+/// use zune_imageprocs::blend::Blend;
+///
+/// let overlay = Image::fill(255_u8, ColorSpace::RGB, 64, 64);
+/// let op = Blend::new(0.25);
+///
+/// let mut a = Image::fill(0_u8, ColorSpace::RGB, 64, 64);
+/// let mut b = Image::fill(100_u8, ColorSpace::RGB, 64, 64);
+/// op.blend(&overlay, &mut a).unwrap();
+/// op.blend(&overlay, &mut b).unwrap();
+/// ```
 ///
 /// Blend two images with an alpha of 0.5 which divides the source and destination pixel by half and adds them
 /// ```
@@ -41,11 +59,11 @@ use crate::traits::NumOps;
 /// use zune_imageprocs::blend::Blend;
 ///
 /// // create a gradient from luma using addition
-/// let im1 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |x, y, pix| {
+/// let im1 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |y, x, pix| {
 ///     pix[0] = ((x + y) % 256) as u8;
 /// });
 /// // create a reverse gradient
-/// let im2 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |x, y, pix| {
+/// let im2 = Image::from_fn::<u8,_>(100, 100, ColorSpace::Luma, |y, x, pix| {
 ///     pix[0] = (x.wrapping_sub(y) % 256) as u8;
 /// });
 ///
@@ -72,9 +90,76 @@ impl Blend {
     pub fn new(src_alpha: f32) -> Blend {
         Blend { alpha: src_alpha }
     }
+
+    /// Blend `source` into `destination` in place:
+    /// `destination = source * src_alpha + destination * (1 - src_alpha)`.
+    ///
+    /// `source` is only borrowed, so the same image can be blended into many
+    /// destinations without cloning it.
+    ///
+    /// # Errors
+    /// Returns an error if the images differ in dimensions, depth or colorspace,
+    /// if `src_alpha` is NaN, infinite or subnormal, or if the depth is unsupported.
+    pub fn blend(&self, source: &Image, destination: &mut Image) -> Result<(), ImageErrors> {
+        Self::check(source, destination, self.alpha)?;
+
+        match destination.depth().bit_type() {
+            BitType::U8 => {
+                source.par_process_regions_out_of_place::<u8, _>(destination, true, |region| {
+                    blend_region::<u8>(region, self.alpha);
+                })?;
+            }
+            BitType::U16 => {
+                source.par_process_regions_out_of_place::<u16, _>(
+                    destination,
+                    true,
+                    |region| blend_region::<u16>(region, self.alpha),
+                )?;
+            }
+            BitType::F32 => {
+                source.par_process_regions_out_of_place::<f32, _>(
+                    destination,
+                    true,
+                    |region| blend_region::<f32>(region, self.alpha),
+                )?;
+            }
+            d => {
+                return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d));
+            }
+        }
+        Ok(())
+    }
+
+    /// Confirm invariants between the two images and the alpha.
+    fn check(source: &Image, destination: &Image, alpha: f32) -> Result<(), ImageErrors> {
+        if alpha != 0.0 && !alpha.is_normal() {
+            return Err(ImageErrors::GenericStr("Alpha is not normal"));
+        }
+        if destination.dimensions() != source.dimensions() {
+            return Err(ImageErrors::GenericStr(
+                "Image dimensions are incompatible for blend",
+            ));
+        }
+        if destination.depth() != source.depth() {
+            return Err(ImageErrors::GenericStr(
+                "Image depths do not match for blend",
+            ));
+        }
+        if destination.colorspace() != source.colorspace() {
+            return Err(ImageErrors::GenericStr(
+                "Image colorspace does not match for blend",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl OperationsTrait for Blend {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is blended on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Blend"
     }
@@ -99,67 +184,16 @@ impl OperationsTrait for Blend {
                 "Blend requires at least two images in the pipeline",
             ));
         }
-
-        if self.alpha != 0.0 && !self.alpha.is_normal() {
-            return Err(ImageErrors::GenericStr("Alpha is not normal"));
-        }
-
         let img_len = images.len();
-        // Pop the overlay image off the stack
-        let src_image = &images[img_len - 1];
-        // The background image is now the top of the stack
-        let dst_image = &images[img_len - 2];
-
-        // Confirm invariants between the two images
-        if dst_image.dimensions() != src_image.dimensions() {
-            return Err(ImageErrors::GenericStr(
-                "Image dimensions are incompatible for blend",
-            ));
-        }
-        if dst_image.depth() != src_image.depth() {
-            return Err(ImageErrors::GenericStr(
-                "Image depths do not match for blend",
-            ));
-        }
-        if dst_image.colorspace() != src_image.colorspace() {
-            return Err(ImageErrors::GenericStr(
-                "Image colorspace does not match for blend",
-            ));
-        }
+        // Check before popping, so a failed blend leaves the stack untouched
+        Self::check(&images[img_len - 1], &images[img_len - 2], self.alpha)?;
 
         // Pop the overlay image off the stack
         let src_image = images.pop().unwrap();
-
         // The background image is now the top of the stack
         let dst_image = images.last_mut().unwrap();
 
-        let b_type = dst_image.depth().bit_type();
-
-        match b_type {
-            BitType::U8 => {
-                src_image.par_process_regions_out_of_place::<u8, _>(dst_image, true, |region| {
-                    blend_region::<u8>(region, self.alpha)
-                })?;
-            }
-            BitType::U16 => {
-                src_image.par_process_regions_out_of_place::<u16, _>(
-                    dst_image,
-                    true,
-                    |region| blend_region::<u16>(region, self.alpha),
-                )?;
-            }
-            BitType::F32 => {
-                src_image.par_process_regions_out_of_place::<f32, _>(
-                    dst_image,
-                    true,
-                    |region| blend_region::<f32>(region, self.alpha),
-                )?;
-            }
-            d => {
-                return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d));
-            }
-        }
-        Ok(())
+        self.blend(&src_image, dst_image)
     }
 }
 
@@ -188,6 +222,10 @@ where
         }
     }
 }
+/// Blend `src` over `dest` in place: `dest = src * src_alpha + dest * (1 - src_alpha)`.
+///
+/// `src_alpha <= 0` leaves `dest` unchanged and `src_alpha >= 1` copies `src`.
+/// Both slices must be the same length.
 pub fn blend_single_channel<T>(src: &[T], dest: &mut [T], src_alpha: f32)
 where
     f32: std::convert::From<T>,

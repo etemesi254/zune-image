@@ -15,9 +15,10 @@
 )]
 #![allow(
     clippy::needless_return,
+    // pyo3 hands arguments over by value
+    clippy::needless_pass_by_value,
     clippy::similar_names,
     clippy::inline_always,
-    clippy::similar_names,
     clippy::doc_markdown,
     clippy::module_name_repetitions,
     clippy::missing_panics_doc,
@@ -28,7 +29,11 @@ use py_functions::*;
 use py_image::*;
 use pyo3::prelude::*;
 
-use crate::py_enums::{ColorSpace, ImageDepth, ImageFormat, ImageThresholdType, ResizeMethod};
+use crate::py_enums::{
+    ColorProfile, ColorSpace, CompositeMethod, FlipDirection, Gravity, ImageDepth, ImageFormat,
+    ImageThresholdType, JoinDirection, MirrorMode, PadMethod, ResizeFit, ResizeMethod,
+    SpatialOperation, TransferDirection, TransferFunction
+};
 
 mod py_enums;
 mod py_functions;
@@ -53,10 +58,22 @@ fn zune_image(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ImageDepth>()?;
     m.add_class::<ImageThresholdType>()?;
     m.add_class::<ResizeMethod>()?;
+    m.add_class::<ResizeFit>()?;
+    m.add_class::<FlipDirection>()?;
+    m.add_class::<MirrorMode>()?;
+    m.add_class::<CompositeMethod>()?;
+    m.add_class::<Gravity>()?;
+    m.add_class::<PadMethod>()?;
+    m.add_class::<SpatialOperation>()?;
+    m.add_class::<TransferFunction>()?;
+    m.add_class::<TransferDirection>()?;
+    m.add_class::<ColorProfile>()?;
+    m.add_class::<JoinDirection>()?;
     m.add_function(wrap_pyfunction!(init_logger, m)?)?;
 
     m.add_function(wrap_pyfunction!(guess_format, m)?)?;
     m.add_function(wrap_pyfunction!(imread, m)?)?;
+    m.add_function(wrap_pyfunction!(average, m)?)?;
 
     Ok(())
 }

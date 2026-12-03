@@ -1,7 +1,5 @@
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
-#[cfg(target_arch = "aarch64")]
-use rayon::prelude::*;
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
@@ -173,7 +171,7 @@ pub unsafe fn transpose_neon_u8(
     let main_src_h = src_h - (src_h % BLOCK);
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    main_dest.par_chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
+    main_dest.chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
         let dest_y_start = band_idx * BLOCK;
 
         for dest_x in (0..main_src_h).step_by(BLOCK) {
@@ -223,7 +221,7 @@ pub unsafe fn transpose_neon_u16(
     let main_src_h = src_h - (src_h % BLOCK);
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    main_dest.par_chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
+    main_dest.chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
         let dest_y_start = band_idx * BLOCK;
 
         for dest_x in (0..main_src_h).step_by(BLOCK) {
@@ -271,7 +269,7 @@ pub unsafe fn transpose_neon_float(
     let main_src_h = src_h - (src_h % BLOCK);
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    main_dest.par_chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
+    main_dest.chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
         let dest_y_start = band_idx * BLOCK;
 
         for dest_x in (0..main_src_h).step_by(BLOCK) {

@@ -219,6 +219,8 @@ pub(crate) struct SosParamsSnapshot {
 #[derive(Clone)]
 pub(crate) struct ScanHeaderStateSnapshot {
     pub(crate) qt_tables:        [Option<[i32; 64]>; MAX_COMPONENTS],
+    /// The table each component has taken from `qt_tables`, if its first scan has begun.
+    pub(crate) component_tables: [Option<[i32; 64]>; MAX_COMPONENTS],
     pub(crate) entropy_tables:   EntropyTables,
     pub(crate) restart_interval: usize,
     pub(crate) input_colorspace: ColorSpace,
@@ -416,15 +418,12 @@ pub struct JpegDecoder<T> {
     /// Number of output bytes known to be stable after the most recent
     /// `decode_into` attempt.
     pub(crate) pixels_decoded:              usize,
-    /// Persistent coefficient buffers for multi-SOS baseline decoding.
-    ///
-    /// Owned by the decoder so contents survive a recoverable EOF and the
-    /// next `decode_into` retry can resume from where it stopped without
-    /// copying anything. Progressive decoding also uses these as the committed
-    /// coefficient buffers for completed scans. The inner `Vec`s are reused
-    /// across `decode_into` calls; capacity is reclaimed only when the decoder
-    /// is dropped.
+    /// Committed quantized coefficients for completed progressive scans.
     pub(crate) progressive_mcus_buffer: [Vec<i16>; MAX_COMPONENTS],
+    /// Persistent dequantized coefficients for multi-SOS sequential decoding.
+    /// Repeated scans update existing blocks, including across suspended input.
+    pub(crate) baseline_coefficients: [Vec<i32>; MAX_COMPONENTS],
+    pub(crate) baseline_seen_components: [bool; MAX_COMPONENTS],
     /// Active progressive scan scratch buffers.
     ///
     /// Storage is retained across EOF or cancellation so retries can reuse its
@@ -539,12 +538,6 @@ impl McuDecodeOutput<'_, '_> {
         }
     }
 
-    pub(crate) const fn requests_raw_output(&self) -> bool {
-        match self {
-            Self::RawPlanes(_) => true,
-            Self::Pixels(_) | Self::Scanlines(_) | Self::Scaled(_) => false
-        }
-    }
 
     pub(crate) fn mark_source_complete(&mut self) {
         if let Self::RawPlanes(sink) = self {
@@ -1192,7 +1185,8 @@ where
 
     /// Number of components in SOF declaration order.
     ///
-    /// Returns `None` when headers have not been decoded yet.
+    /// Returns `None` when headers have not been decoded yet or the JPEG is
+    /// lossless, because raw sample output is unsupported for lossless JPEG.
     #[must_use]
     pub fn num_components(&self) -> Option<usize> {
         self.decoder.raw_num_components()
@@ -1205,7 +1199,8 @@ where
     /// callers can identify nonstandard component layouts.
     ///
     /// Returns `None` when headers have not been decoded yet or contain no
-    /// components.
+    /// components, or the JPEG is lossless because raw sample output is
+    /// unsupported for lossless JPEG.
     #[must_use]
     pub fn component_ids(&self) -> Option<Vec<u8>> {
         self.decoder.raw_component_ids()
@@ -1216,13 +1211,20 @@ where
     /// Each entry names its component, both by role and by SOF selector, and
     /// carries the DQT destination the component's SOF entry selects and the
     /// table it is reconstructed with: the one that destination held when the
-    /// first scan began, in natural (row-major) coefficient order rather than
-    /// the zig-zag order it is stored in. Together with the raw planes, this
-    /// lets a caller reason about the precision the encoder kept for each
-    /// component.
+    /// component's first scan began, in natural (row-major) coefficient order
+    /// rather than the zig-zag order it is stored in. Together with the raw
+    /// planes, this lets a caller reason about the precision the encoder kept
+    /// for each component.
+    ///
+    /// Until a component's first scan has begun, its entry is the table its
+    /// destination held when the image's first scan began. The two differ only
+    /// when a DQT between scans redefines the destination before the
+    /// component's first scan.
     ///
     /// Returns `None` when headers have not been decoded yet, contain no
-    /// components, or a component selects a table that was never defined.
+    /// components, or a component selects a table that has not been defined.
+    /// Also returns `None` for lossless JPEG, which does not use quantization
+    /// tables and does not support raw sample output.
     #[must_use]
     pub fn quantization_tables(&self) -> Option<Vec<QuantizationTable>> {
         self.decoder.raw_quantization_tables()
@@ -1874,6 +1876,12 @@ where
     pub(crate) fn capture_scan_header_state(&self) -> ScanHeaderStateSnapshot {
         ScanHeaderStateSnapshot {
             qt_tables:        self.qt_tables,
+            component_tables: core::array::from_fn(|index| {
+                self.components
+                    .get(index)
+                    .filter(|component| component.quantization_table_set)
+                    .map(|component| component.quantization_table)
+            }),
             entropy_tables:   self.entropy_tables.clone(),
             restart_interval: self.restart_interval,
             input_colorspace: self.input_colorspace,
@@ -1885,6 +1893,10 @@ where
 
     pub(crate) fn restore_scan_header_state(&mut self, snapshot: &ScanHeaderStateSnapshot) {
         self.qt_tables = snapshot.qt_tables;
+        for (component, table) in self.components.iter_mut().zip(snapshot.component_tables) {
+            component.quantization_table_set = table.is_some();
+            component.quantization_table = table.unwrap_or([0; 64]);
+        }
         self.entropy_tables = snapshot.entropy_tables.clone();
         self.restart_interval = snapshot.restart_interval;
         self.input_colorspace = snapshot.input_colorspace;
@@ -2227,6 +2239,8 @@ where
             incremental_mode:            false,
             scan_decode_attempted:       false,
             progressive_mcus_buffer:     core::array::from_fn(|_| Vec::new()),
+            baseline_coefficients:       core::array::from_fn(|_| Vec::new()),
+            baseline_seen_components:    [false; MAX_COMPONENTS],
             progressive_scan_buffer: core::array::from_fn(|_| Vec::new()),
             upsampler_scratch: Vec::new(),
             progressive_completed_scans: 0,
@@ -2256,6 +2270,7 @@ where
     pub fn decode(&mut self) -> Result<Vec<u8>, DecodeErrors> {
         if self.options.jpeg_get_scale().is_some() {
             self.decode_headers()?;
+            self.ensure_scaled_encoding()?;
             let size = self.output_buffer_size().ok_or(Self::SCALED_OUTPUT_SIZE_ERROR)?;
             let mut out = vec![0; size];
             self.decode_into(&mut out)?;
@@ -2556,7 +2571,10 @@ where
                     .get(index)
                     .map_or(0, |component| component.raw_coeff.capacity())
             }),
-            core::array::from_fn(|index| self.progressive_mcus_buffer[index].capacity())
+            core::array::from_fn(|index| {
+                self.progressive_mcus_buffer[index].capacity()
+                    + self.baseline_coefficients[index].capacity()
+            })
         )
     }
 
@@ -2566,10 +2584,11 @@ where
     ///
     /// # Returns
     /// - `Some(n)`: number of components in the input scan
-    /// - `None`: headers have not been decoded yet
+    /// - `None`: headers have not been decoded yet, or the JPEG is lossless
+    ///   because raw sample output is unsupported for lossless JPEG
     #[must_use]
     fn raw_num_components(&self) -> Option<usize> {
-        if self.headers_decoded {
+        if self.headers_decoded && !self.info.sof.is_lossless() {
             Some(self.components.len())
         } else {
             None
@@ -3378,8 +3397,19 @@ where
 
     fn ensure_supported_encoding(&self) -> Result<(), DecodeErrors> {
         let unsupported = match self.info.sof {
-            SOFMarkers::LosslessHuffman => Some(UnsupportedSchemes::LosslessHuffman),
-            SOFMarkers::LosslessArithmetic => Some(UnsupportedSchemes::LosslessArithmetic),
+            SOFMarkers::LosslessHuffman => {
+                self.validate_lossless_encoding()?;
+                None
+            }
+            SOFMarkers::LosslessArithmetic => {
+                #[cfg(feature = "arith")]
+                {
+                    self.validate_lossless_encoding()?;
+                    None
+                }
+                #[cfg(not(feature = "arith"))]
+                Some(UnsupportedSchemes::LosslessArithmetic)
+            }
             _ => None
         };
         if let Some(unsupported) = unsupported {
@@ -3649,10 +3679,6 @@ where
                     }
                 }
             }
-            // Components take their quantization tables once, from the tables in
-            // effect at the first SOS (`setup_component_params`). A DQT between
-            // later scans must not change them when resuming from a later checkpoint.
-            self.qt_tables = outer_header_snapshot.qt_tables;
             if checkpoint_view.is_none() && !had_progressive_view {
                 // First-SOS replay restarts progressive coefficient assembly;
                 // scan-boundary retries restore `todo` in `parse_entropy_coded_data`.
@@ -3765,6 +3791,17 @@ where
     fn decode_mcu_output(
         &mut self, output: &mut McuDecodeOutput<'_, '_>
     ) -> Result<(), DecodeErrors> {
+        if self.info.sof.is_lossless() {
+            return match output {
+                McuDecodeOutput::Pixels(pixels) => self.decode_lossless(pixels),
+                McuDecodeOutput::Scaled(_) => Err(Self::LOSSLESS_SCALE_ERROR),
+                McuDecodeOutput::RawPlanes(_) | McuDecodeOutput::Scanlines(_) => {
+                    Err(DecodeErrors::FormatStatic(
+                        "Lossless JPEG supports decode and decode_into, not raw or scanline output"
+                    ))
+                }
+            };
+        }
         if self.is_arithmetic {
             #[cfg(feature = "arith")]
             {
@@ -3862,7 +3899,7 @@ where
     }
 
     fn raw_component_ids(&self) -> Option<Vec<u8>> {
-        if !self.headers_decoded || self.components.is_empty() {
+        if !self.headers_decoded || self.components.is_empty() || self.info.sof.is_lossless() {
             return None;
         }
         Some(
@@ -3874,14 +3911,18 @@ where
     }
 
     fn raw_quantization_tables(&self) -> Option<Vec<QuantizationTable>> {
-        if !self.headers_decoded || self.components.is_empty() {
+        if !self.headers_decoded || self.components.is_empty() || self.info.sof.is_lossless() {
             return None;
         }
         let qt_tables = &self.scan_state.as_deref()?.header_snapshot.qt_tables;
         self.components
             .iter()
             .map(|component| {
-                let table = qt_tables[usize::from(component.quantization_table_number)].as_ref()?;
+                let table = if component.quantization_table_set {
+                    &component.quantization_table
+                } else {
+                    qt_tables[usize::from(component.quantization_table_number)].as_ref()?
+                };
                 Some(QuantizationTable {
                     component:    component.component_id,
                     id:           component.id,
@@ -4531,6 +4572,10 @@ mod planar_layout_helpers {
 
         assert!(decoder
             .progressive_mcus_buffer
+            .iter()
+            .all(|buffer| buffer.capacity() == 0));
+        assert!(decoder
+            .baseline_coefficients
             .iter()
             .all(|buffer| buffer.capacity() == 0));
         assert!(decoder.scanline_state.staging.capacity() <= row_bytes * 36);

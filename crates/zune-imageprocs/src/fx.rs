@@ -1,3 +1,6 @@
+//! Per-pixel math expressions.
+//!
+//! Requires the `fx` feature. See [`Fx`].
 #![cfg(feature = "exmex")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 use exmex::prelude::*;
@@ -111,6 +114,11 @@ impl Fx {
 }
 
 impl OperationsTrait for Fx {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // reads any channel, but only writes the channels the mask selects
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "FX Expression"
     }
@@ -216,6 +224,16 @@ impl OperationsTrait for Fx {
         }
         let num_threads = if cfg!(feature = "threads") { 4 } else { 1 };
 
+        // Channels the expression may write: the colour channels, narrowed by the
+        // image's channel mask (which can also add alpha, as with `-channel A`).
+        // Every channel can still be read.
+        let mask_is_set = !image.channel_mask().is_all();
+        let mut writable = vec![false; colorspace.num_components()];
+        for i in image.masked_channel_indices(true) {
+            writable[i] = true;
+        }
+        let writable = &writable;
+
         for frame in image.frames_mut() {
             let channels = frame.channels_mut(colorspace, false);
             let num_channels = channels.len();
@@ -318,14 +336,16 @@ impl OperationsTrait for Fx {
                                         (result.clamp(0.0, 1.0) * max_val).round() as $type
                                     };
 
-                                    if tc < num_channels {
+                                    // an explicit target is honoured unless a mask excludes it
+                                    if tc < num_channels && (!mask_is_set || writable[tc]) {
                                         slices[tc][px_idx] = out_val;
                                     }
                                 } else {
                                     // GLOBAL PER-CHANNEL WRITE
-                                    let target_channels_count = if colorspace.has_alpha() { num_channels - 1 } else { num_channels };
-
-                                    for c in 0..target_channels_count {
+                                    for c in 0..num_channels {
+                                        if !writable[c] {
+                                            continue;
+                                        }
                                         if let Some(idx) = val_idx {
                                             local_args[idx] = f64::from(slices[c][px_idx]) / max_val;
                                         }

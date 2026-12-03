@@ -70,6 +70,11 @@ impl Flip {
 }
 
 impl OperationsTrait for Flip {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Flip"
     }

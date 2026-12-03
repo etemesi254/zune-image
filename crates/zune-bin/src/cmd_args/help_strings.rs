@@ -1,4 +1,5 @@
-pub const AFTER_HELP: &str = "";
+pub const AFTER_HELP: &str =
+    "ImageMagick compatible mode: zune magick input [options] output, see `zune magick -help`";
 
 pub const BRIGHTEN_HELP: &str = "Brighten or darken an image.
 
@@ -23,7 +24,7 @@ by adding an extra alpha channel set to opaque.";
 pub const THRESHOLD_HELP: &str = "Replace pixels in an image depending on intensity of the pixel.
 
 FORMAT:
-  <threshold>:<mode>
+  <threshold> <mode>
 
 MODES:
   binary         => max if src(x,y) > thresh, 0 otherwise
@@ -32,8 +33,8 @@ MODES:
   thresh_to_zero => src(x,y) if src(x,y) > thresh, 0 otherwise
 
 USAGE EXAMPLES:
-  --threshold 128:binary     (Standard black/white thresholding)
-  --threshold 200:binary_inv (Inverted thresholding for bright spots)";
+  --threshold 128 binary     (Standard black/white thresholding)
+  --threshold 200 binary_inv (Inverted thresholding for bright spots)";
 
 pub const CROP_HELP: &str = "Crop an image.
 
@@ -98,7 +99,14 @@ USAGE EXAMPLES:
   --resize \"800x600>\"        (Shrinks large images, leaves small ones alone)
   --resize 800               (Sets width to 800, scales height automatically)
   --resize x600              (Sets height to 600, scales width automatically)
-  --resize 50%               (Shrinks image to half its size)";
+  --resize 50%               (Shrinks image to half its size)
+
+RESIZE METHOD:
+Append :METHOD to pick the resampling filter, the default is bicubic.
+Methods: lanczos, lanczos2, bilinear, bicubic, catmullrom, mitchell, bspline, hermite, sinc
+
+  --resize 800x600:lanczos   (Fit inside 800x600 using Lanczos3)
+  --resize 50%:bilinear --resize 200%:mitchell";
 
 pub const BILATERAL_FILTER_HELP: &str =
     "Applies a bilateral filter to the image, which reduces noise while preserving edges.
@@ -164,13 +172,6 @@ USAGE EXAMPLES:
   --contrast 20.0   (Increase contrast)
   --contrast -15.0  (Decrease contrast)";
 
-pub const RESIZE_METHOD_HELP: &str = "The algorithm to use when resizing the image.
-
-VALID OPTIONS:
-  Lanczos3, Lanczos2, Bicubic, CatmullRom, Mitchell, BSpline, Hermite, Sinc, Bilinear.
-
-Defaults to Bicubic if not specified.";
-
 pub const DEPTH_HELP: &str = "Change the bit depth of the image (e.g., 8 or 16).
 
 USAGE EXAMPLES:
@@ -182,12 +183,17 @@ This will automatically rotate or flip the image so it displays correctly based 
 
 pub const EXPOSURE_HELP: &str = "Adjust the exposure of the image.
 
-Simulates adjusting the f-stop/EV on a camera. Values are capped between -3.0 and 3.0.
-A value of 1.0 doubles the brightness, while -1.0 halves it.
+Each pixel is computed as (pixel - black) * exposure, so the exposure is a linear
+multiplier: 1.0 leaves the image unchanged, 2.0 doubles the brightness (one stop)
+and 0.5 halves it. Results are clamped to the valid range for 8 and 16 bit images.
+
+An optional black level can follow after a comma. It is a value between 0.0 and 1.0,
+scaled to the image depth, which is subtracted before the exposure is applied.
 
 USAGE EXAMPLES:
-  --exposure 1.5    (Significantly increase exposure)
-  --exposure -0.5   (Slightly darken an overexposed image)";
+  --exposure 2.0       (Brighten by one stop)
+  --exposure 0.7       (Darken an overexposed image)
+  --exposure 1.1,0.05  (Lift the black point and brighten slightly)";
 
 pub const HUEROTATE_HELP: &str = "Apply a hue rotation to the image.
 
@@ -291,16 +297,24 @@ pub const SOBEL_HELP: &str = "Apply a 3x3 Sobel operator to find and highlight e
 pub const SCHARR_HELP: &str = "Apply a 3x3 Scharr operator for edge detection.
 Similar to Sobel but more sensitive to subtle gradients.";
 
-pub const CONVOLVE_HELP: &str = "Apply a custom 2D NxN convolution matrix to the image.
+pub const CONVOLVE_HELP: &str = "Apply a 3x3, 5x5 or 7x7 convolution kernel to the image.
 
-N must be 3, 5, or 7. You must provide exactly N*N values sequentially.
+The kernel can be given as:
+  * A preset:  identity, sharpen, edge, emboss, box, gaussian3, gaussian5
+  * A list of 9, 25 or 49 numbers separated by commas, spaces or semicolons,
+    optionally followed by /DIVISOR to normalize the result
+  * @FILE, a file containing the numbers (anything after # on a line is ignored),
+    which is easier for 5x5 and 7x7 kernels
+  * Separate numbers, for backwards compatibility: --convolve 0 -1 0 -1 5 -1 0 -1 0
+
+If the first number is negative, attach the value with '=' so it is not read as a flag:
+  --convolve=-1,-1,-1,-1,8,-1,-1,-1,-1
 
 USAGE EXAMPLES:
-  --convolve 0 -1 0 -1 5 -1 0 -1 0 
-  (Applies a standard 3x3 sharpening matrix)
-  
-  --convolve -1 -1 -1 -1 8 -1 -1 -1 -1
-  (Applies a 3x3 edge-detection matrix)";
+  --convolve sharpen
+  --convolve gaussian5
+  --convolve \"1,2,1; 2,4,2; 1,2,1 / 16\"   (3x3 gaussian, normalized)
+  --convolve @kernel7x7.txt";
 
 pub const MEDIAN_BLUR_HELP: &str = "Perform a median blur on the image.
 
@@ -353,18 +367,32 @@ When --composite is called, it removes the last loaded image from the
 pipeline stack to use as the "Source" (overlay). It then composites this 
 onto the previously loaded image, which acts as the "Destination" (background).
 
-AVAILABLE METHODS:
-  Over    - Standard alpha blending. Places the source over the destination.
-  Src     - Replaces the destination completely with the source image.
-  Dst     - Does nothing (leaves the destination image unchanged).
-  DstIn   - Masks the background using the source's alpha channel.
+AVAILABLE METHODS (case insensitive):
+  Over     - Standard alpha blending. Places the source over the destination.
+  Src      - Replaces the destination completely with the source image.
+  Dst      - Does nothing (leaves the destination image unchanged).
+  SrcIn    - Shows the source only where the destination is opaque.
+  SrcOut   - Shows the source only where the destination is transparent.
+  DstIn    - Masks the background using the source's alpha channel.
+  DstOut   - Cuts the source's shape out of the background.
+  Xor      - Shows the source and destination where they do not overlap.
+  Multiply - Multiplies colors, darkening the result.
+  Screen   - Inverse multiply, lightening the result.
+
+POSITION:
+Append :POSITION to place the source, where POSITION is x,y or one of
+center, top-left, top-right, bottom-left, bottom-right.
+Without a position, the source is placed at the top-left corner (0,0).
 
 EXAMPLES:
 1. Basic overlay (defaults to top-left corner 0,0):
    zune -i background.png -i logo.png --composite Over -o final.png
 
-2. Offset the overlay using --geometry (x,y):
-   zune -i bg.png -i logo.png --composite Over --geometry 150,50 -o final.png
+2. Offset the overlay:
+   zune -i bg.png -i logo.png --composite Over:150,50 -o final.png
+
+3. Put a watermark in the bottom right corner:
+   zune -i photo.png -i mark.png --composite Over:bottom-right -o final.png
 
 Note: Both images must have the same bit depth and colorspace."#;
 
@@ -491,8 +519,102 @@ EXAMPLES:
   Increase Saturation by 50% without affecting Hue or Lightness:
     zune -i photo.jpg --colorspace HSL --fx "s: s * 1.5" --colorspace RGB -o saturated.jpg
 "#;
-pub const SMUSH_HELP:&str = r#"Joins all images in the current stack into a single image. 
-A positive offset creates a gap between images, while a negative offset creates an overlap. 
-        
-Example: --smush -20 (Overlaps images by 20 pixels)"           
-"#;
+pub const SMUSH_HELP: &str = r#"Joins all images in the current stack into a single image.
+A positive offset creates a gap between images, while a negative offset creates an overlap.
+
+Append :h (horizontal, the default) or :v (vertical) to choose the direction.
+
+Examples:
+  --smush -20     (Overlaps images by 20 pixels, side by side)
+  --smush 10:v    (Stacks images vertically with a 10 pixel gap)"#;
+
+pub const PAD_HELP: &str = "Add a border around the image.
+
+FORMAT:
+  SIZE[:METHOD]
+
+SIZE is one of:
+  N         Pad every side by N pixels
+  XxY       Pad left and right by X, and top and bottom by Y
+  L,T,R,B   Pad left, top, right and bottom separately
+
+METHOD is one of:
+  constant  Fill the border with black (or transparent if the image has alpha). (Default)
+  replicate Repeat the pixels at the edge of the image outwards
+  VALUE     A number between 0.0 and 1.0, fill the border with that value
+            (1.0 is white, applied to every channel including alpha)
+
+USAGE EXAMPLES:
+  --pad 10              (10 pixel black border)
+  --pad 20x10:1.0       (White border, 20 pixels left/right and 10 top/bottom)
+  --pad 0,0,0,50        (50 pixels added at the bottom only)
+  --pad 8:replicate     (Extend the edges outwards by 8 pixels)";
+
+pub const COLOR_MATRIX_HELP: &str = "Apply a color matrix to the image.
+
+Each output channel is a weighted sum of the input R, G, B and A channels, plus an offset.
+
+The matrix can be given as:
+  * A preset, some with an optional or required value:
+      identity
+      invert
+      grayscale[:AMOUNT]   AMOUNT 0.0 to 1.0, default 1.0
+      sepia[:AMOUNT]       AMOUNT 0.0 to 1.0, default 1.0
+      saturate:VALUE       0.0 is gray, 1.0 unchanged, above 1.0 more saturated
+      hue-rotate:DEGREES
+  * A list of numbers separated by commas, spaces or semicolons (semicolons can
+    separate rows for readability). The number of values decides the layout:
+      9   3x3 RGB matrix, alpha unchanged
+      12  3x4 RGB matrix, the 4th column is an offset (0.0 to 1.0), alpha unchanged
+      16  4x4 RGBA matrix
+      20  4x5 RGBA matrix, the 5th column is an offset
+  * @FILE, a file containing the numbers (anything after # on a line is ignored)
+
+USAGE EXAMPLES:
+  --color-matrix sepia
+  --color-matrix sepia:0.4
+  --color-matrix hue-rotate:120
+  --color-matrix \"0,0,1; 0,1,0; 1,0,0\"            (swap red and blue)
+  --color-matrix \"-1,0,0,1; 0,-1,0,1; 0,0,-1,1\"   (invert using offsets)
+  --color-matrix @warm.txt";
+
+pub const PREMULTIPLY_HELP: &str = "Multiply the color channels by the alpha channel.
+
+This is a no-op for images without an alpha channel.";
+
+pub const UNPREMULTIPLY_HELP: &str =
+    "Divide the color channels by the alpha channel, undoing --premultiply.
+
+This is lossy for 8 and 16 bit images, since precision was lost when premultiplying.
+It is a no-op for images without an alpha channel.";
+
+pub const LINEARIZE_HELP: &str = "Convert gamma encoded pixels to linear light.
+
+Operations like blurring and resizing are more accurate in linear light. If the image is
+already linear, this does nothing.
+
+The transfer function defaults to srgb. Available functions:
+  srgb, rec709, gamma2.2, gamma2.8, smpte428, log100, log100-sqrt10, bt1361,
+  smpte240, iec61966, linear, pq, hlg
+
+USAGE EXAMPLES:
+  --linearize --resize 50% --delinearize
+  --linearize pq";
+
+pub const DELINEARIZE_HELP: &str = "Convert linear light pixels back to gamma encoding.
+
+If the image is already gamma encoded, this does nothing.
+Takes the same transfer functions as --linearize, defaulting to srgb.";
+
+pub const HSV_ADJUST_HELP: &str = "Adjust hue, saturation and lightness in one step.
+
+FORMAT:
+  HUE,SATURATION,LIGHTNESS
+
+HUE is in degrees (0 to 360), SATURATION and LIGHTNESS are multipliers where 1.0
+leaves the image unchanged. This is the same as combining --huerotate, --saturate and
+--lightness, but done in one pass.
+
+USAGE EXAMPLES:
+  --hsv-adjust 0,1.3,1.0     (More saturated)
+  --hsv-adjust 30,0.8,1.1    (Shift hue, desaturate and brighten slightly)";

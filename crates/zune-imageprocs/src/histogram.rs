@@ -1,3 +1,7 @@
+//! Channel histograms.
+//!
+//! Currently disabled, as the previous implementation was not thread safe; this
+//! module exports nothing.
 // //! Calculate channel histogram statistics
 // //!
 // //! An image histogram is a graph that shows the number of pixels in an image at each intensity value

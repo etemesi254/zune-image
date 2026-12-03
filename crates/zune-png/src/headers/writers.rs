@@ -45,6 +45,16 @@ pub fn write_exif(ctx: &PngEncoder, writer: &mut ZWriter<&mut alloc::vec::Vec<u8
     }
 }
 
+pub fn write_iccp(ctx: &PngEncoder, writer: &mut ZWriter<&mut alloc::vec::Vec<u8>>) {
+    if let Some(icc) = ctx.icc {
+        // profile name, a null separator, compression method 0 (zlib), then the profile
+        writer.write_all(b"ICC Profile\0").unwrap();
+        writer.write_u8(0);
+        let compressed = zune_inflate::DeflateEncoder::new(icc).encode_zlib();
+        writer.write_all(&compressed).unwrap();
+    }
+}
+
 pub fn write_gamma(ctx: &PngEncoder, writer: &mut ZWriter<&mut Vec<u8>>) {
     if let Some(gamma) = ctx.gamma {
         // scale by 100000.0

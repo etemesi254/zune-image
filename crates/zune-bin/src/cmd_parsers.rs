@@ -14,6 +14,7 @@ pub mod global_options;
 
 pub mod filters;
 pub mod operations;
+pub mod spec;
 
 pub fn decoder_options(options: &ArgMatches) -> DecoderOptions {
     let max_width = *options.get_one::<usize>("max-width").unwrap();

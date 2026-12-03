@@ -7,14 +7,14 @@
  */
 //! Simple spatial operations implemented for images
 use std::fmt::Debug;
-use std::ops::{Add, Div, Sub};
+use std::ops::Sub;
 
 use crate::traits::NumOps;
 
 /// Spatial operations implemented for images
 #[derive(Copy, Clone, Debug, PartialOrd, PartialEq)]
 pub enum SpatialOperations {
-    /// (max-min)/(max+min)
+    /// Michelson contrast `(max - min) / (max + min)`, scaled to the full sample range
     Contrast,
     /// max
     Maximum,
@@ -27,6 +27,11 @@ pub enum SpatialOperations {
 }
 
 impl SpatialOperations {
+    /// Parse an operation name: `contrast`, `maximum`/`max`, `gradient`,
+    /// `minimum`/`min` or `mean`/`avg`.
+    ///
+    /// # Errors
+    /// Returns a message listing the accepted names if `input` is not one of them.
     pub fn from_string_result(input: &str) -> Result<Self, String> {
         match input
         {
@@ -70,15 +75,20 @@ where
     find_max(data) - find_min(data)
 }
 
+/// Michelson contrast `(max - min) / (max + min)` of the window, scaled to the
+/// full sample range. Computed in `f32`: in integer types the sum can overflow and
+/// the ratio, always below 1, would truncate to 0.
 pub(crate) fn find_contrast<T>(data: &[T]) -> T
 where
-    T: PartialOrd + Copy + NumOps<T> + Sub<Output = T> + Add<Output = T> + Div<Output = T>,
+    T: PartialOrd + Copy + NumOps<T>,
 {
-    let minimum = find_min(data);
-    let maximum = find_max(data);
-    let num = maximum - minimum;
-    let div = (maximum + minimum).saturating_add(T::one());
-    num / div
+    let minimum = find_min(data).to_f32();
+    let maximum = find_max(data).to_f32();
+    let sum = maximum + minimum;
+    if sum <= 0.0 {
+        return T::from_f32(0.0);
+    }
+    T::from_f32((maximum - minimum) / sum * T::max_val().to_f32())
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -92,5 +102,30 @@ where
     for datum in data {
         sum += u64::from(*datum);
     }
-    T::from_u64(sum / len)
+    // round to the nearest value rather than down
+    T::from_u64((sum + len / 2) / len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_contrast;
+
+    #[test]
+    fn mean_rounds_to_nearest() {
+        use super::find_mean;
+        // 1.5 rounds up, 1.25 rounds down
+        assert_eq!(find_mean::<u8>(&[1, 2]), 2);
+        assert_eq!(find_mean::<u8>(&[1, 1, 1, 2]), 1);
+        assert_eq!(find_mean::<u16>(&[65535, 65534]), 65535);
+    }
+
+    #[test]
+    fn contrast_uses_the_full_range_without_overflowing() {
+        // (200 - 100) / (200 + 100) = 1/3 of 255
+        assert_eq!(find_contrast::<u8>(&[100, 200, 150]), 85);
+        assert_eq!(find_contrast::<u8>(&[0, 255]), 255);
+        assert_eq!(find_contrast::<u8>(&[0, 0]), 0);
+        assert_eq!(find_contrast::<u8>(&[90, 90]), 0);
+        assert_eq!(find_contrast::<u16>(&[30_000, 60_000]), 21_845);
+    }
 }

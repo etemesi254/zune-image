@@ -88,6 +88,8 @@ pub struct MedianBlur {
 }
 
 impl MedianBlur {
+    /// Create a median filter; each pixel becomes the median of the
+    /// `(2 * radius + 1)²` window around it.
     #[must_use]
     pub fn new(radius: usize) -> MedianBlur {
         MedianBlur { radius }
@@ -95,6 +97,11 @@ impl MedianBlur {
 }
 
 impl OperationsTrait for MedianBlur {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Median Filter"
     }

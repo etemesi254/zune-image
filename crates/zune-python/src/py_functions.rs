@@ -24,7 +24,11 @@ use zune_image::codecs::ppm::PPMDecoder;
 use zune_image::codecs::psd::PSDDecoder;
 use zune_image::codecs::qoi::QoiDecoder;
 
+use zune_image::traits::OperationsTrait;
+use zune_imageprocs::average::AverageSequence;
+
 use crate::py_enums::ImageFormat;
+use crate::py_image::Image;
 
 /// Guess an image format from bytes
 ///
@@ -52,23 +56,8 @@ fn to_numpy_from_bytes<'py, T: Copy + Default + 'static + numpy::Element + Send>
 
                 Ok(arr.into_any())
             }
-            2 => {
-                let arr = PyArray3::<T>::new(py, [height, width, color.num_components()], false);
-                //
-                let mut write_array = arr.try_readwrite()?;
-                write_array.as_slice_mut()?.copy_from_slice(data);
-                Ok(arr.into_any())
-            }
-            3 => {
-                let arr = PyArray3::<T>::new(py, [height, width, color.num_components()], false);
-                //
-                let mut write_array = arr.try_readwrite()?;
-                write_array.as_slice_mut()?.copy_from_slice(data);
-                Ok(arr.into_any())
-            }
-            4 => {
-                let arr = PyArray3::<T>::new(py, [height, width, color.num_components()], false);
-
+            n @ 2..=4 => {
+                let arr = PyArray3::<T>::new(py, [height, width, n], false);
                 let mut write_array = arr.try_readwrite()?;
                 write_array.as_slice_mut()?.copy_from_slice(data);
                 Ok(arr.into_any())
@@ -81,7 +70,7 @@ fn to_numpy_from_bytes<'py, T: Copy + Default + 'static + numpy::Element + Send>
 }
 
 fn decode_result(
-    py: Python, result: DecodingResult, width: usize, height: usize, colorspace: ColorSpace
+    py: Python<'_>, result: DecodingResult, width: usize, height: usize, colorspace: ColorSpace
 ) -> PyResult<Bound<'_, PyAny>> {
     return match result {
         DecodingResult::U8(b) => to_numpy_from_bytes(py, &b, width, height, colorspace),
@@ -116,6 +105,7 @@ fn decode_result(
 /// - Qoi: Always supported
 /// - HDR: Always supported
 /// - JXL: Always supported,output is in f32 between, Library for decoding is  https://github.com/tirr-c/jxl-oxide
+/// - WEBP, HEIC and JPEG 2000: Supported, decoded through `Image.open` (first frame only)
 ///
 /// # Animated images
 /// - Animated PNG (APNG): The decoder will only decode the first frame
@@ -367,6 +357,16 @@ pub fn imread(py: Python<'_>, file: String) -> PyResult<Bound<'_, PyAny>> {
                         Ok(arr.into_any())
                     }
                 }
+                ImageFormat::WEBP | ImageFormat::HEIC | ImageFormat::JPEG_2000 => {
+                    // no direct path to numpy: decode the image, keep the first frame
+                    let image = crate::py_image::decode_image(&bytes)?;
+                    let arr = image.to_numpy(py)?;
+                    if image.is_animated() {
+                        arr.get_item(0)
+                    } else {
+                        Ok(arr)
+                    }
+                }
                 d @ ImageFormat::Unknown => Err(PyErr::new::<PyException, _>(format!(
                     " No decoder for format {:?}",
                     d.to_imageformat()
@@ -375,4 +375,23 @@ pub fn imread(py: Python<'_>, file: String) -> PyResult<Bound<'_, PyAny>> {
         }
         Err(e) => Err(PyErr::new::<PyException, _>(format!("{e}")))
     };
+}
+
+/// Average a sequence of images pixel by pixel, e.g. to reduce noise across
+/// several exposures of the same scene
+///
+/// All images must have the same dimensions, depth and colorspace.
+///
+/// # Returns
+/// A new image; the inputs are not changed
+#[pyfunction]
+pub fn average(images: Vec<PyRef<'_, Image>>) -> PyResult<Image> {
+    let op = AverageSequence::new();
+    let mut stack: Vec<_> = images.iter().map(|x| x.image.clone()).collect();
+    op.execute_multiple(&mut stack)
+        .map_err(|e| PyErr::new::<PyException, _>(format!("{}: {e}", op.name())))?;
+    stack
+        .pop()
+        .map(Image::new)
+        .ok_or_else(|| PyErr::new::<PyException, _>("average needs at least one image"))
 }

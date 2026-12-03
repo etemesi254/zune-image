@@ -1,3 +1,6 @@
+//! Box blur: each pixel becomes the mean of a square window around it.
+//!
+//! See [`BoxBlur`]. Its cost does not depend on the radius.
 use std::f32;
 
 use zune_core::bit_depth::BitType;
@@ -53,6 +56,10 @@ pub struct BoxBlur {
 }
 
 impl BoxBlur {
+    /// Create a box blur with the given `radius` in pixels.
+    ///
+    /// The window is `2 * radius + 1` pixels wide; even radii are rounded up to the
+    /// next odd value and radii of `0` or `1` leave the image unchanged.
     #[must_use]
     pub fn new(radius: usize) -> BoxBlur {
         BoxBlur { radius }
@@ -60,6 +67,11 @@ impl BoxBlur {
 }
 
 impl OperationsTrait for BoxBlur {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Box blur"
     }
@@ -151,6 +163,10 @@ impl OperationsTrait for BoxBlur {
     }
 }
 
+/// Box blur a single `width × height` channel of `u16` samples in place.
+///
+/// `scratch_space` must be at least as long as `in_out_image`; it holds the
+/// result of the horizontal pass. See [`BoxBlur::new`] for how `radius` is treated.
 pub fn box_blur_u16(
     in_out_image: &mut [u16], scratch_space: &mut [u16], width: usize, height: usize,
     mut radius: usize,
@@ -168,6 +184,10 @@ pub fn box_blur_u16(
     box_blur_vertical_inner(scratch_space, in_out_image, width, height, radius);
 }
 
+/// Box blur a single `width × height` channel of `u8` samples in place.
+///
+/// `scratch_space` must be at least as long as `in_out_image`; it holds the
+/// result of the horizontal pass. See [`BoxBlur::new`] for how `radius` is treated.
 pub fn box_blur_u8(
     in_out_image: &mut [u8], scratch_space: &mut [u8], width: usize, height: usize,
     mut radius: usize,
@@ -183,6 +203,10 @@ pub fn box_blur_u8(
     box_blur_vertical_inner(scratch_space, in_out_image, width, height, radius);
 }
 
+/// Box blur a single `width × height` channel of `f32` samples in place.
+///
+/// `scratch_space` must be at least as long as `in_out_image`; it holds the
+/// result of the horizontal pass. See [`BoxBlur::new`] for how `radius` is treated.
 pub fn box_blur_f32(
     in_out_image: &mut [f32], scratch_space: &mut [f32], width: usize, height: usize,
     mut radius: usize,

@@ -14,6 +14,8 @@ fn get_kernel_fn_and_radius(method: ResizeMethod) -> (fn(f32) -> f32, i32) {
         ResizeMethod::Hermite => (|x| bicubic_kernel(x, 0.0, 0.0), 2),
         ResizeMethod::Sinc => (sinc_kernel::<3>, 3),
         ResizeMethod::Bilinear => (bilinear_kernel, 1),
+        // nearest is handled separately, a box is the closest kernel
+        ResizeMethod::Box | ResizeMethod::Nearest => (box_kernel, 1),
     }
 }
 
@@ -358,6 +360,7 @@ impl LinearLightLut {
 ///
 /// If `lut` is `Some`, the input is treated as gamma encoded: it is resampled in linear light
 /// at [`LINEAR_BITS`] of precision and re-encoded on output.
+#[allow(clippy::panic)]
 pub fn resample_region_u8(
     region: &mut PlanarRegionMut<'_, u8>, src_channels: &[&[u8]], in_width: usize,
     kernels: &PrecomputedKernels, lut: Option<&LinearLightLut>,
@@ -366,6 +369,7 @@ pub fn resample_region_u8(
     let (Some(h_kernels), Some(v_kernels)) =
         (kernels.horizontal.as_ref(), kernels.vertical.as_ref())
     else {
+        // Invariant: `Resize` always builds both axes for u8 images.
         panic!("resample_region_u8 requires kernels for both axes, use PrecomputedKernels::new_both_axes");
     };
 
@@ -515,6 +519,16 @@ fn sinc_kernel<const A: i32>(x: f32) -> f32 {
     if x < a {
         let pi_x = std::f32::consts::PI * x;
         pi_x.sin() / pi_x
+    } else {
+        0.0
+    }
+}
+
+/// Box kernel, covering half a pixel either side of the center
+#[inline]
+fn box_kernel(x: f32) -> f32 {
+    if (-0.5..0.5).contains(&x) {
+        1.0
     } else {
         0.0
     }

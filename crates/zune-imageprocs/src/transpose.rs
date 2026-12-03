@@ -49,6 +49,7 @@ mod tests;
 pub struct Transpose;
 
 impl Transpose {
+    /// Create a new transpose operation.
     #[must_use]
     pub fn new() -> Transpose {
         Transpose
@@ -56,6 +57,11 @@ impl Transpose {
 }
 
 impl OperationsTrait for Transpose {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Transpose"
     }
@@ -112,6 +118,8 @@ impl OperationsTrait for Transpose {
     }
 }
 
+/// Transpose a `width × height` matrix of `u16` into `out_matrix` (`height × width`),
+/// using SIMD when the CPU supports it.
 pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, height: usize) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "sse41")]
@@ -135,6 +143,8 @@ pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, he
     transpose_scalar(in_matrix, out_matrix, width, height);
 }
 
+/// Transpose a `width × height` matrix of `u8` into `out_matrix` (`height × width`),
+/// using SIMD when the CPU supports it.
 pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, height: usize) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "sse41")]
@@ -158,6 +168,8 @@ pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, heigh
     transpose_scalar(in_matrix, out_matrix, width, height);
 }
 
+/// Transpose a `width × height` matrix of `f32` into `out_matrix` (`height × width`),
+/// using SIMD when the CPU supports it.
 pub fn transpose_float(in_matrix: &[f32], out_matrix: &mut [f32], width: usize, height: usize) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "sse41")]
@@ -181,6 +193,7 @@ pub fn transpose_float(in_matrix: &[f32], out_matrix: &mut [f32], width: usize, 
     transpose_scalar(in_matrix, out_matrix, width, height);
 }
 
+/// Transpose a `width × height` matrix of any `Copy` type into `out_matrix` (`height × width`).
 pub fn transpose_generic<T: Default + Copy + Send + Sync>(
     in_matrix: &[T], out_matrix: &mut [T], width: usize, height: usize,
 ) {

@@ -6,7 +6,6 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-use rayon::prelude::*;
 
 /// The L1 cache-friendly block size.
 const BLOCK_SIZE: usize = 32;
@@ -29,7 +28,7 @@ pub fn transpose_scalar<T: Copy + Send + Sync>(
     let pixels_per_band = dest_width * BLOCK_SIZE;
 
     out_matrix
-        .par_chunks_mut(pixels_per_band)
+        .chunks_mut(pixels_per_band)
         .enumerate()
         .for_each(|(band_idx, dest_band)| {
             let y_dst_start = band_idx * BLOCK_SIZE;

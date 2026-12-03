@@ -60,15 +60,16 @@
 //! 2. **Blending**: The *current* frame is drawn onto the canvas using its blend operation.
 //!
 //! To correctly decode an APNG, you must maintain the state of the main canvas and a backup canvas
-//! across iterations. The `post_process_image_apng` utility function correctly abstracts the math and
-//! state management needed for handling `DisposeOp` and `BlendOp` across both `u8` and `u16` depths.
+//! across iterations. [`ApngContext`] does this for you: it keeps the backup canvas and the
+//! previous frame's disposal rules, and handles `DisposeOp` and `BlendOp` for both `u8` and
+//! `u16` depths.
 //!
 //! ## Example: Decoding an APNG
 //!
 //! ```no_run
 //! use zune_core::bytestream::ZCursor;
 //! use zune_core::result::DecodingResult;
-//! use zune_png::{PngDecoder, FrameInfo, post_process_image_apng};
+//! use zune_png::{ApngContext, PngDecoder};
 //!
 //! let file_data = std::fs::read("animated.png").unwrap();
 //! let mut decoder = PngDecoder::new(ZCursor::new(&file_data));
@@ -78,46 +79,30 @@
 //! if decoder.is_animated() {
 //!     let info = decoder.info().unwrap().clone();
 //!     let colorspace = decoder.colorspace().unwrap();
-//!     let components = colorspace.num_components();
 //!
-//!     // 1. Allocate buffers for the entire canvas size
-//!     let buffer_size = info.width * info.height * components;
-//!     let mut output_canvas = vec![0u8; buffer_size];
-//!     let mut backup_canvas = vec![0u8; buffer_size];
+//!     // 1. Allocate a canvas for the whole animation
+//!     let mut output = vec![0u8; info.width * info.height * colorspace.num_components()];
 //!
-//!     // 2. Track the previous frame's rules for proper disposal
-//!     let mut prev_frame_info: Option<FrameInfo> = None;
+//!     // 2. Create the context once, before the loop. It keeps the backup canvas
+//!     //    and the previous frame's disposal rules between frames
+//!     let mut ctx = ApngContext::<u8>::new(&info, colorspace);
 //!
 //!     // 3. Loop through all frames
 //!     while decoder.more_frames() {
 //!         decoder.decode_headers().unwrap();
-//!
-//!         // Clone the current frame info so we can store it at the end of the loop
 //!         let frame = decoder.frame_info().unwrap().clone();
 //!
 //!         match decoder.decode().unwrap() {
-//!             DecodingResult::U8(frame_pixels) => {
-//!                 // 4. Run the compositing lifecycle
-//!                 post_process_image_apng(
-//!                     &info,
-//!                     colorspace,
-//!                     &frame,
-//!                     prev_frame_info.as_ref(), // Pass previous rules for disposal
-//!                     &frame_pixels,
-//!                     &mut backup_canvas,       // Used internally for DisposeOp::Previous
-//!                     &mut output_canvas,       // The main rendering surface
-//!                     None                      // Optional gamma override
-//!                 ).unwrap();
+//!             DecodingResult::U8(pixels) => {
+//!                 // 4. Dispose of the previous frame, then blend this one onto the canvas
+//!                 ctx.process_frame(&frame, &pixels, &mut output).unwrap();
 //!
-//!                 // `output_canvas` now contains the fully composited current frame!
+//!                 // `output` now contains the fully composited current frame.
 //!                 // You can save it, display it, or push it to a video encoder here.
-//!
-//!                 // 5. Save current frame info to act as disposal instructions for the next loop
-//!                 prev_frame_info = Some(frame);
 //!             }
 //!             DecodingResult::U16(_) => {
-//!                 // post_process_image_apng is generic and supports U16 as well!
-//!                 // (Implementation omitted for brevity)
+//!                 // 16 bit images work the same way, with an `ApngContext::<u16>`
+//!                 // and a `u16` canvas
 //!             }
 //!             _ => {}
 //!         }
@@ -505,10 +490,16 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
     ///
     /// # Example
     /// ```no_run
-    /// // Assuming decoder is initialized and headers are decoded
+    /// use zune_core::bytestream::ZCursor;
+    /// use zune_png::PngDecoder;
+    ///
+    /// let data = std::fs::read("animated.png").unwrap();
+    /// let mut decoder = PngDecoder::new(ZCursor::new(&data));
+    /// decoder.decode_headers().unwrap();
+    ///
     /// while decoder.more_frames() {
     ///     decoder.decode_headers().unwrap();
-    ///     let current_frame_info = decoder.frame_info().unwrap();
+    ///     let current_frame_info = decoder.frame_info().unwrap().clone();
     ///     let pixels = decoder.decode().unwrap();
     /// }
     /// ```

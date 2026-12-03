@@ -36,6 +36,10 @@ pub enum ThresholdMethod {
 }
 
 impl ThresholdMethod {
+    /// Parse a method name: `binary`, `binary_inv`, `thresh_trunc` or `thresh_to_zero`.
+    ///
+    /// # Errors
+    /// Returns a message listing the accepted names if `input` is not one of them.
     pub fn from_string_result(input: &str) -> Result<Self, String> {
         match input
         {
@@ -86,8 +90,8 @@ impl Threshold {
     ///
     /// # Arguments
     /// - threshold: f32 The maximum value, this is type casted to the appropriate bit depth
-    /// for 8 bit images it saturates at u8::MAX, for 16 bit images at u16::MAX, for float images
-    /// the value is treated as is
+    ///   for 8 bit images it saturates at u8::MAX, for 16 bit images at u16::MAX, for float images
+    ///   the value is treated as is
     /// - method: Threshold method to use, matches opencv methods
     #[must_use]
     pub fn new(threshold: f32, method: ThresholdMethod) -> Threshold {
@@ -96,6 +100,11 @@ impl Threshold {
 }
 
 impl OperationsTrait for Threshold {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Threshold"
     }
@@ -138,6 +147,7 @@ impl OperationsTrait for Threshold {
         &[BitType::U8, BitType::U16, BitType::F32]
     }
 }
+/// Threshold a channel in place against `threshold` using `method`.
 #[rustfmt::skip]
 pub fn threshold<T>(in_channel: &mut [T], threshold: T, method: ThresholdMethod)
     where

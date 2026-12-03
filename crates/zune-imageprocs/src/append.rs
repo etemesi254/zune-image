@@ -1,3 +1,6 @@
+//! Stitch the images on the stack together side by side or top to bottom.
+//!
+//! See [`Append`].
 use zune_core::bit_depth::BitType;
 use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
@@ -22,6 +25,8 @@ pub struct Append {
 }
 
 impl Append {
+    /// Create an append operation that stitches the images on the stack
+    /// in the given `direction`.
     #[must_use]
     pub fn new(direction: AppendDirection) -> Self {
         Append { direction }
@@ -29,6 +34,11 @@ impl Append {
 }
 
 impl OperationsTrait for Append {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // joins whole images
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Append"
     }

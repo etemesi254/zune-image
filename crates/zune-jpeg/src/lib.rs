@@ -359,11 +359,16 @@ mod huffman;
 mod idct;
 #[cfg(fuzzing)]
 pub mod idct;
+mod lossless;
+#[cfg(feature = "arith")]
+mod lossless_arith;
 mod marker;
 mod mcu;
 mod mcu_prog;
 mod misc;
 mod pipeline;
+#[cfg(test)]
+mod recovery_tests;
 mod scaled;
 mod unsafe_utils;
 mod unsafe_utils_avx2;

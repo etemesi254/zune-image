@@ -598,12 +598,10 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "exmex"
-version = "0.20.5"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "114e4321fcb0242ffe3092e29a7a41c11fc119f1fa8e61cd21b72a68dd004aaa"
+checksum = "e9a53dccfc387af263e69c1eb53d13a4e9b26a7134ffdd38398a208374cbf851"
 dependencies = [
- "lazy_static",
- "num-traits",
  "regex",
  "smallvec",
 ]
@@ -681,7 +679,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a97828c225c1532b51fd868bfe534ed1322cb8e6507b661b368650a51e0f944"
 dependencies = [
- "moxcms",
+ "moxcms 0.8.1",
  "num-traits",
  "pxfm",
  "quick-xml",
@@ -736,7 +734,7 @@ checksum = "c75ab947623ef4ccaa7acf0579edf7cbb5a73838e3839a7be73335e522f433a1"
 dependencies = [
  "fearless_simd",
  "image",
- "moxcms",
+ "moxcms 0.8.1",
 ]
 
 [[package]]
@@ -792,7 +790,7 @@ dependencies = [
  "bytemuck",
  "byteorder-lite",
  "exr",
- "moxcms",
+ "moxcms 0.8.1",
  "num-traits",
  "ravif",
  "rayon",
@@ -1081,12 +1079,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lazy_static"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
-
-[[package]]
 name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1274,6 +1266,16 @@ name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
+name = "moxcms"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "561875e11b3d8618524f974f85e4bbd05a64a112b8f7541ffcc236b5166c0564"
 dependencies = [
  "num-traits",
  "pxfm",
@@ -2563,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "zune-heic"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "brotli-decompressor 6.3.0",
  "zune-core 0.5.4",
@@ -2574,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "zune-image"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytemuck",
  "gainforge",
@@ -2584,7 +2586,7 @@ dependencies = [
  "jxl-oxide",
  "kamadak-exif",
  "log",
- "moxcms",
+ "moxcms 0.8.1",
  "nanorand",
  "num-complex",
  "rayon",
@@ -2609,9 +2611,8 @@ version = "0.5.1"
 dependencies = [
  "exmex",
  "kamadak-exif",
- "moxcms",
+ "moxcms 0.9.2",
  "nanorand",
- "rayon",
  "zune-core 0.5.4",
  "zune-image",
 ]
@@ -2659,7 +2660,7 @@ dependencies = [
 
 [[package]]
 name = "zune-jpegxl"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "zune-core 0.5.4",
 ]

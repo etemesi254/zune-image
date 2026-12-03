@@ -112,6 +112,11 @@ impl Convolve {
     }
 }
 impl OperationsTrait for Convolve {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "2D convolution"
     }
@@ -217,6 +222,12 @@ fn convolve_region_inner<T, const N: usize>(
     }
 }
 
+/// Convolve one region with a square kernel, multiplying each sum by `scale`.
+///
+/// `weights` must hold 9, 25 or 49 values (a 3×3, 5×5 or 7×7 kernel, row major).
+///
+/// # Errors
+/// Returns an error for any other kernel size.
 pub fn convolve_region<T>(
     region: &mut PlanarRegionOut<'_, T>, weights: &[f32], scale: f32,
 ) -> Result<(), &'static str>

@@ -10,6 +10,7 @@
 //! The andlge can  be any arbitrary angle including normal 90,180 260.. and
 
 use crate::affine::AffineTransform;
+use crate::utils::rgba_to_channels;
 
 use crate::simd_fn;
 use zune_core::bit_depth::BitType;
@@ -21,9 +22,23 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::OperationsTrait;
 
+/// Normalize an angle in degrees to `0.0..360.0`, so that e.g. `-90.0` and
+/// `450.0` are both treated as `270.0` and `90.0`.
+fn normalize_angle(angle: f32) -> f32 {
+    let angle = angle.rem_euclid(360.0);
+    // rem_euclid can round a tiny negative angle up to exactly 360.0
+    if angle >= 360.0 {
+        0.0
+    } else {
+        angle
+    }
+}
+
+/// The `(width, height)` of the bounding box that holds a `width × height`
+/// image after rotating it by `angle` degrees. Multiples of 90° are exact.
 #[must_use]
 pub fn get_rotated_dimensions(width: usize, height: usize, angle: f32) -> (usize, usize) {
-    let angle = angle % 360.0;
+    let angle = normalize_angle(angle);
 
     // Handle special cases for 90-degree rotations
     if (angle - 90.0).abs() < f32::EPSILON || (angle - 270.0).abs() < f32::EPSILON {
@@ -80,20 +95,29 @@ pub fn get_rotated_dimensions(width: usize, height: usize, angle: f32) -> (usize
 /// ```
 pub struct Rotate {
     angle: f32,
-    #[allow(dead_code)]
-    bg_color: f32,
+    background: Background,
+}
+
+/// What the corners uncovered by a rotation are filled with
+#[derive(Copy, Clone, Debug)]
+enum Background {
+    /// The same normalized value for every channel
+    Uniform(f32),
+    /// A normalized RGBA color, mapped to the image colorspace
+    Rgba([f32; 4]),
 }
 
 impl Rotate {
     /// Creates a new rotation operation.
     ///
     /// # Arguments
-    /// * `angle` - The rotation angle in degrees (clockwise).
+    /// * `angle` - The rotation angle in degrees (clockwise). Any value is accepted;
+    ///   negative angles rotate counter-clockwise, so `-90.0` is the same as `270.0`.
     #[must_use]
     pub fn new(angle: f32) -> Rotate {
         Rotate {
-            angle: angle % 360.0,
-            bg_color: 0.0,
+            angle: normalize_angle(angle),
+            background: Background::Uniform(0.0),
         }
     }
     /// Creates a new rotation operation.
@@ -104,13 +128,31 @@ impl Rotate {
     #[must_use]
     pub fn new_with_bg_color(angle: f32, bg_color: f32) -> Rotate {
         Rotate {
-            angle: angle % 360.0,
-            bg_color,
+            angle: normalize_angle(angle),
+            background: Background::Uniform(bg_color),
         }
+    }
+
+    /// Fill the corners uncovered by a rotation with a color.
+    ///
+    /// The color is normalized RGBA (each component `0.0` to `1.0`), mapped to the
+    /// image colorspace: grayscale images get its luminance, and images without alpha
+    /// ignore the alpha component. Only RGB and grayscale images are supported.
+    ///
+    /// This only matters for angles that are not a multiple of 90 degrees.
+    #[must_use]
+    pub fn with_background_rgba(mut self, rgba: [f32; 4]) -> Rotate {
+        self.background = Background::Rgba(rgba);
+        self
     }
 }
 
 impl OperationsTrait for Rotate {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Rotate"
     }
@@ -126,7 +168,12 @@ impl OperationsTrait for Rotate {
 
         if !is_180 && !is_90 && !is_270 {
             trace!("Arbitrary rotate operation, using affine transform");
-            AffineTransform::rotation(self.angle).execute_impl(image)?;
+            let background = match self.background {
+                Background::Uniform(v) => vec![v; image.colorspace().num_components()],
+                Background::Rgba(c) => rgba_to_channels(image.colorspace(), c)?,
+            };
+            AffineTransform::rotation(self.angle)
+                .execute_with_background_channels(image, &background)?;
             return Ok(());
         }
 
@@ -332,5 +379,70 @@ fn rotate_270_region<T: Copy>(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+    use zune_image::traits::OperationsTrait;
+
+    use super::{get_rotated_dimensions, normalize_angle, Rotate};
+
+    fn pattern() -> Image {
+        Image::from_fn::<u8, _>(6, 4, ColorSpace::Luma, |y, x, p| p[0] = (x * 40 + y) as u8)
+    }
+
+    fn rotated(angle: f32) -> Image {
+        let mut img = pattern();
+        Rotate::new(angle).execute(&mut img).unwrap();
+        img
+    }
+
+    #[test]
+    fn normalizes_angles() {
+        assert_eq!(normalize_angle(-90.0), 270.0);
+        assert_eq!(normalize_angle(450.0), 90.0);
+        assert_eq!(normalize_angle(-360.0), 0.0);
+        assert_eq!(normalize_angle(-1e-9), 0.0);
+        assert_eq!(get_rotated_dimensions(6, 4, -90.0), (4, 6));
+        assert_eq!(get_rotated_dimensions(6, 4, -180.0), (6, 4));
+    }
+
+    #[test]
+    fn negative_angles_match_their_positive_equivalents() {
+        for (neg, pos) in [(-90.0, 270.0), (-180.0, 180.0), (-270.0, 90.0), (-360.0, 0.0), (450.0, 90.0)] {
+            let a = rotated(neg);
+            let b = rotated(pos);
+            assert_eq!(a.dimensions(), b.dimensions(), "{neg} vs {pos}");
+            assert_eq!(a.flatten_to_u8(), b.flatten_to_u8(), "{neg} vs {pos}");
+        }
+    }
+
+    #[test]
+    fn rgba_background_fills_corners_per_channel() {
+        let mut img = Image::fill(0_u8, ColorSpace::RGB, 6, 6);
+        Rotate::new(45.0)
+            .with_background_rgba([1.0, 0.0, 0.0, 1.0])
+            .execute(&mut img)
+            .unwrap();
+        assert_eq!(&img.flatten_to_u8()[0][0..3], &[255, 0, 0]);
+
+        // alpha comes from the color, and colors are mapped to luminance for gray
+        let mut img = Image::fill(200_u8, ColorSpace::LumaA, 6, 6);
+        Rotate::new(30.0)
+            .with_background_rgba([1.0, 1.0, 1.0, 0.0])
+            .execute(&mut img)
+            .unwrap();
+        assert_eq!(img.flatten_to_u8()[0][1], 0);
+    }
+
+    #[test]
+    fn rotate_90_then_minus_90_is_identity() {
+        let mut img = pattern();
+        Rotate::new(90.0).execute(&mut img).unwrap();
+        Rotate::new(-90.0).execute(&mut img).unwrap();
+        assert_eq!(img.flatten_to_u8(), pattern().flatten_to_u8());
     }
 }

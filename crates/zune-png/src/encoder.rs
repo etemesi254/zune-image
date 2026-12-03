@@ -15,7 +15,8 @@ use crate::decoder::PngChunk;
 use crate::enums::{FilterMethod, PngChunkType};
 use crate::filters::{choose_compression_filter, filter_scanline};
 use crate::headers::writers::{
-    write_chunk, write_exif, write_gamma, write_header_fn, write_iend, write_ihdr, write_phys,
+    write_chunk, write_exif, write_gamma, write_header_fn, write_iccp, write_iend, write_ihdr,
+    write_phys,
     write_plte, write_trns
 };
 
@@ -28,6 +29,7 @@ pub struct PngEncoder<'a> {
     pub(crate) filter_scanline: Vec<u8>,
     pub(crate) gamma:           Option<f32>,
     pub(crate) exif:            Option<&'a [u8]>,
+    pub(crate) icc:             Option<&'a [u8]>,
     // indexed images (PLTE + tRNS) and physical pixel size (pHYs)
     pub(crate) palette:         Option<&'a [[u8; 3]]>,
     pub(crate) trns:            Option<&'a [u8]>,
@@ -73,6 +75,11 @@ impl<'a> PngEncoder<'a> {
         self.exif = Some(exif);
     }
 
+    /// Add an ICC color profile, which will be compressed and written as an `iCCP` chunk
+    pub fn add_icc_profile(&mut self, icc: &'a [u8]) {
+        self.icc = Some(icc).filter(|x| !x.is_empty());
+    }
+
     pub fn encode_headers<T: ZByteWriterTrait>(
         &self, writer: &mut ZWriter<T>
     ) -> Result<(), ZByteIoError> {
@@ -80,6 +87,11 @@ impl<'a> PngEncoder<'a> {
         writer.write_u64_be(PNG_SIGNATURE);
         // write ihdr
         write_header_fn(self, writer, b"IHDR", write_ihdr)?;
+
+        // iCCP must come before PLTE and IDAT
+        if self.icc.is_some() {
+            write_header_fn(self, writer, b"iCCP", write_iccp)?;
+        }
 
         // extra headers
         // need to check their existence because  write_header_fn will do
@@ -259,4 +271,31 @@ fn test_palette_write() {
     let px = d.decode_raw().unwrap();
     assert_eq!(d.colorspace(), Some(ColorSpace::RGBA));
     assert_eq!(&px[..12], &[255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255, 255]);
+}
+
+#[test]
+fn test_icc_profile_round_trip() {
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::PngDecoder;
+
+    let data = vec![100; 4 * 3 * 3];
+    let icc: Vec<u8> = (0..=255).cycle().take(3000).collect();
+    let options = EncoderOptions::default()
+        .set_colorspace(ColorSpace::RGB)
+        .set_width(4)
+        .set_height(3)
+        .set_depth(BitDepth::Eight);
+
+    let mut encoder = PngEncoder::new(&data, options);
+    encoder.add_icc_profile(&icc);
+    let mut sink = vec![];
+    encoder.encode(&mut sink).unwrap();
+
+    let mut decoder = PngDecoder::new(ZCursor::new(&sink));
+    let pixels = decoder.decode_raw().unwrap();
+    assert_eq!(pixels, data);
+    assert_eq!(decoder.info().unwrap().icc_profile.as_deref(), Some(icc.as_slice()));
 }

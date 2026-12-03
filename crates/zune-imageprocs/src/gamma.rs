@@ -111,6 +111,11 @@ impl Gamma {
 }
 
 impl OperationsTrait for Gamma {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Gamma Correction"
     }
@@ -182,6 +187,10 @@ impl OperationsTrait for Gamma {
     clippy::needless_range_loop,
     clippy::cast_precision_loss
 )]
+/// Apply a gamma lookup table to `pixels` in place.
+///
+/// `lut` maps each possible sample value to its corrected value; samples outside
+/// the table become `T::one()`.
 pub fn gamma<T>(pixels: &mut [T], lut: &[T])
 where
     T: Copy + NumOps<T> + Default,

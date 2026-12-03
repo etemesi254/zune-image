@@ -68,6 +68,11 @@ impl Brighten {
 }
 
 impl OperationsTrait for Brighten {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Brighten"
     }
@@ -136,7 +141,7 @@ impl OperationsTrait for Brighten {
 ///
 /// * `channel`: Input channel pixel, operates in place
 /// * `value`: Value to increase the channel values with, must be between -1 and 1, where 1 stands for maximum brightness
-/// and -1 for darkness
+///   and -1 for darkness
 /// * `_max_value`:  Currently unused
 ///
 /// returns: ()

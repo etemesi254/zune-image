@@ -1,3 +1,6 @@
+//! Recolor an image with a Hald color lookup table (CLUT).
+//!
+//! See [`HaldClut`].
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
@@ -6,6 +9,13 @@ use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
+/// Apply a Hald color lookup table (CLUT) to an image.
+///
+/// This is a multi-image operation: run it with
+/// [`execute_multiple`](OperationsTrait::execute_multiple). The top image of the stack
+/// is the Hald CLUT and is consumed; the image below it is recolored in place.
+/// The CLUT must be square with a side that is a perfect cube (e.g. `512×512` for a
+/// level-8 CLUT). Non-RGB images are converted to RGBA first.
 pub struct HaldClut;
 
 impl Default for HaldClut {
@@ -15,6 +25,7 @@ impl Default for HaldClut {
 }
 
 impl HaldClut {
+    /// Create a new Hald CLUT operation.
     #[must_use]
     pub fn new() -> Self {
         HaldClut
@@ -22,6 +33,11 @@ impl HaldClut {
 }
 
 impl OperationsTrait for HaldClut {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // the lookup needs all three colour channels
+        zune_image::traits::ChannelMaskSupport::Emulated
+    }
+
     fn name(&self) -> &'static str {
         "Hald-CLUT"
     }
@@ -49,6 +65,9 @@ impl OperationsTrait for HaldClut {
 
         let clut_img = images.pop().unwrap();
         let target_img = images.last_mut().unwrap();
+        // the lookup reads all three colour channels; only the channels the
+        // target's mask selects keep the result
+        target_img.apply_with_channel_mask(|target_img| -> Result<(), ImageErrors> {
 
         // Validate CLUT dimensions
         let (clut_w, clut_h) = clut_img.dimensions();
@@ -169,6 +188,7 @@ impl OperationsTrait for HaldClut {
         }
 
         Ok(())
+        })
     }
 }
 /// Applies a Hald-CLUT mapping to target RGB channels.

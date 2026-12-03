@@ -70,12 +70,12 @@ impl HsvAdjust {
     /// # Arguments
     /// - hue: The hue rotation argument. This is usually a value between 0 and 360 degrees
     ///
-    /// -saturation: The saturation scaling factor, a value of 0 produces a grayscale image, 1 has no effect, other values lie withing that spectrum
+    /// - saturation: The saturation scaling factor, a value of 0 produces a grayscale image, 1 has no effect, other values lie withing that spectrum
     ///  > 1 produces vibrant cartoonish color
     ///
     /// - lightness: The lightness scaling factor, a value greater than 0, values less than or equal to zero
-    /// produce a black image, higher values increase the brightness of the image, 1.0 doesn't do anything
-    /// to image lightness
+    ///   produce a black image, higher values increase the brightness of the image, 1.0 doesn't do anything
+    ///   to image lightness
     ///
     #[must_use]
     pub fn new(hue: f32, saturation: f32, lightness: f32) -> HsvAdjust {
@@ -87,6 +87,11 @@ impl HsvAdjust {
     }
 }
 impl OperationsTrait for HsvAdjust {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // needs all three colour channels to compute any one of them
+        zune_image::traits::ChannelMaskSupport::Emulated
+    }
+
     fn name(&self) -> &'static str {
         "modulate"
     }
@@ -148,7 +153,6 @@ impl OperationsTrait for HsvAdjust {
     }
 }
 
-#[allow(clippy::many_single_char_names)]
 #[allow(clippy::many_single_char_names)]
 fn modulate_hsl<T>(r: &mut [T], g: &mut [T], b: &mut [T], h: f32, s: f32, v: f32)
 where

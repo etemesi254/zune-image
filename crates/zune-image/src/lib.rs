@@ -103,6 +103,7 @@
 extern crate core;
 
 pub mod channel;
+pub mod channel_mask;
 pub mod codecs;
 pub mod core_filters;
 mod deinterleave;

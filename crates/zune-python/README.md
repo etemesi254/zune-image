@@ -1,32 +1,71 @@
 ## Zune-Python: Python Bindings to zune-image
 
+The `zil` module exposes [zune-image](https://github.com/etemesi254/zune-image) and its
+image processing operations to Python.
+
 ### Features
-- Decoding from multiple image formats antagonistically while preserving image information (no implicit conversions)
-- Support for some basic image processing functionalities (transformations, sobel, e.t.c)
-- Support for conversion between image modes (RGB->Grayscale)
-- Support for image filters (gaussian blur, sharpening)
-- Support for image transparency
-- Multiple depths and bit types(`f32`,`u16`, `u8`)
-- Support for `numpy` arrays (outputting image to numpy,creating an image from numpy array)
+
+- Decoding and encoding PNG, JPEG, WEBP, QOI, PPM, Farbfeld, HDR and JPEG-XL,
+  plus decoding of BMP, PSD, HEIC and JPEG 2000, without implicit conversions
+- 8 bit, 16 bit and `float32` images, with conversion between depths and colorspaces
+- Animated images (APNG, animated JPEG-XL): every frame is kept and processed
+- Filters: blurs (gaussian, box, median, bilateral), sharpen, convolve, edge detection
+  (sobel, scharr), exposure, gamma, brightness, contrast, HSL, color matrices, `fx`
+  expressions, transfer curves, ICC color management, thresholding and more
+- Geometry: resize (exact, fit, fill, percentage), crop, pad, trim, rotate, flip,
+  mirror, transpose and affine transforms
+- Multi-image operations: blend, composite, Hald CLUT, append, smush, average and SSIM
+- Channel masks, like ImageMagick's `-channel`
+- `numpy` arrays in and out
+- Type stubs (`zil.pyi`) for editors and type checkers
 
 ### Performance
-- The image library is performant with some processes taking advantage of multiple threads (e.g sobel uses multiple threads per channel)
-- The routines are written in a safe and perfomant manner with care being given to ensure optimal assembly is generated for performance sensitive functions
-- The library contains various benchmarks to compare it with other libraries (opencv, vips, image-rs), and internal benchmarks to keep track of operations.
 
+- Many operations use multiple threads, e.g. sobel processes channels in parallel
+- Performance-sensitive routines are written with care for the generated assembly
+- The repository contains benchmarks against other libraries (opencv, vips, image-rs)
 
-### Safety
-- 
+### Usage
+
+```python
+import zil
+from zil import Image, ImageFormat, ResizeFit
+
+# Decode straight to numpy
+pixels = zil.imread("image.png")
+
+# Or work with the image in Rust
+image = Image.open("image.png")
+
+# Filters return a new image by default...
+edges = image.sobel()
+thumb = image.resize(256, 256, fit=ResizeFit.ShrinkToFit)
+
+# ...or change the image itself with in_place=True
+image.gaussian_blur(2.0, in_place=True)
+
+# Limit operations to some channels
+image.set_channel_mask("G")
+image.invert(in_place=True)  # only green changes
+image.set_channel_mask(None)
+
+# Save (the format comes from the extension) or encode to bytes
+image.save("out.webp")
+data = image.to_bytes(ImageFormat.PNG)
+
+# numpy round trip
+array = image.to_numpy()  # (height, width, channels)
+copy = Image.from_numpy(array)
+```
+
 ### Building
 
-- To build the library, you need the following
-
-### Prerequisites
+#### Prerequisites
 
 - `cargo/rust`: See https://www.rust-lang.org/tools/install for install instructions
 - `python/pip`: See https://www.python.org/downloads/ for download and install instructions
 
-# Steps
+#### Steps
 
 1. Clone the repo
 
@@ -34,56 +73,36 @@
 git clone https://github.com/etemesi254/zune-image
 ```
 
-1. cd into the repo and into the zune-python repository
+2. Enter the zune-python crate
 
-```
-shell cd ./zune-image/zune-python
+```shell
+cd ./zune-image/crates/zune-python
 ```
 
-1. Create a virtual environment for the repo
+3. Create a virtual environment
 
 ```shell
 python -m venv .env
-source .env/bin/activate 
+source .env/bin/activate
 ```
 
-1. Install [maturin](https://github.com/PyO3/maturin)
+4. Install [maturin](https://github.com/PyO3/maturin)
 
 ```shell
 pip install maturin
 ```
 
-1. Call `maturin build --release` This will build the project with optimizations turned
+5. Build with optimizations, which writes a wheel to `./target/wheels/`
 
 ```shell
 maturin build --release
 ```
 
-Wait until you see
-
-```text
-📦 Built wheel for CPython 3.11 to ./target/wheels/zune_image-0.4.0-cp311-cp311-manylinux_2_34_x86_64.whl
-```
-
-1. Navigate to `{CRATE_DIR}/target/wheels/`
-2. Call pip install with the local built package
+6. Install the wheel
 
 ```shell
- pip install --force-reinstall ./zune_image-0.4.0-cp311-cp311-manylinux_2_34_x86_64.whl
-
+pip install --force-reinstall ./target/wheels/zune_image-*.whl
 ```
 
-1. call `python` or `ipython` to get an interactive shell.
-2. Import `zil` from there and decode an image
-
-```python
-# Import the package
-import zil
-IMAGE_FILE = "image.png"
-# Returns the image pixels as numpy
-numpy_pix = zil.imread(IMAGE_FILE);
-# or manipulate the image in Rust
-im_rust = zil.Image.open(IMAGE_FILE);
-# eg carry out sobel
-im_rust.sobel()
-```
+Alternatively, `maturin develop --release` builds and installs into the active
+virtual environment in one step.
