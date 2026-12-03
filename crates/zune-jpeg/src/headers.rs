@@ -789,6 +789,8 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
     const EXTENDED_XMP_OFFSET_SIZE: usize = 4;
     const EXTENDED_XMP_HEADER_SIZE: usize =
         EXTENDED_XMP_GUID_SIZE + EXTENDED_XMP_TOTAL_SIZE_SIZE + EXTENDED_XMP_OFFSET_SIZE;
+    const EXTENDED_XMP_SEGMENT_SIZE: usize =
+        core::mem::size_of::<ExtendedXmpSegment>() + EXTENDED_XMP_GUID_SIZE;
 
     enum App1Payload {
         Exif(Vec<u8>),
@@ -840,8 +842,17 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
                     .extended_xmp_bytes_received
                     .checked_add(seg.data.len())
                     .ok_or(DecodeErrors::FormatStatic("Extended XMP size overflow"))?;
-                decoder.extended_xmp_segments.push(seg);
-                decoder.extended_xmp_bytes_received = bytes_received;
+                // A kept segment holds its record and its GUID besides its data, so an
+                // empty segment still counts.
+                let kept = bytes_received
+                    + (decoder.extended_xmp_segments.len() + 1) * EXTENDED_XMP_SEGMENT_SIZE;
+                let limit = decoder.options.jpeg_get_max_metadata_size();
+                if kept > limit || seg.total_size as usize > limit {
+                    warn!("Extended XMP larger than the metadata limit, skipping a segment");
+                } else {
+                    decoder.extended_xmp_segments.push(seg);
+                    decoder.extended_xmp_bytes_received = bytes_received;
+                }
             }
             App1Payload::Unknown => {}
         }
@@ -912,7 +923,19 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
 
         // Commit phase.
         match payload {
-            App2Payload::IccChunk(chunk) => decoder.icc_data.push(chunk),
+            App2Payload::IccChunk(chunk) => {
+                let limit = decoder.options.jpeg_get_max_metadata_size();
+                let fits = || {
+                    let kept: usize = decoder.icc_data.iter().map(|kept| kept.data.len()).sum();
+                    kept + chunk.data.len() <= limit
+                };
+                // `icc_profile` returns `None` for a profile of 255 chunks or more.
+                if decoder.icc_data.len() < 255 && fits() {
+                    decoder.icc_data.push(chunk);
+                } else {
+                    warn!("ICC profile past 254 chunks or the metadata limit, skipping a chunk");
+                }
+            }
             App2Payload::GainMap(info) => decoder.info.gain_map_info.push(info),
             App2Payload::Mpf { offset, data } => {
                 decoder.info.multi_picture_information_offset = Some(offset);

@@ -230,6 +230,37 @@ fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
 }
 
 #[test]
+fn metadata_past_the_limit_is_dropped_and_the_image_decodes() {
+    let base: &[u8] = include_bytes!("../../../test-images/jpeg/sampling_factors.jpg");
+    let mut data = base[..2].to_vec();
+    for seq_no in 1..=2 {
+        data.extend_from_slice(&[0xFF, 0xE2, 0x00, 0x14]);
+        data.extend_from_slice(b"ICC_PROFILE\0");
+        data.extend_from_slice(&[seq_no, 2, b'i', b'c', b'c', b'0' + seq_no]);
+    }
+    data.extend_from_slice(&base[2..]);
+    let expected = JpegDecoder::new(ZCursor::new(base)).decode().unwrap();
+
+    for (limit, profile) in [(8, Some(b"icc1icc2".to_vec())), (7, None)] {
+        let options = DecoderOptions::default().jpeg_set_max_metadata_size(limit);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
+        assert_eq!(decoder.decode().unwrap(), expected, "limit {limit}");
+        assert_eq!(decoder.icc_profile(), profile, "limit {limit}");
+    }
+
+    let xmp: &[u8] = include_bytes!("../../../test-images/jpeg/2029_extended_xmp.jpg");
+    let expected = JpegDecoder::new(ZCursor::new(xmp)).decode().unwrap();
+    let default_limit = DecoderOptions::default().jpeg_get_max_metadata_size();
+    for (limit, length) in [(default_limit, Some(75718)), (75717, None)] {
+        let options = DecoderOptions::default().jpeg_set_max_metadata_size(limit);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(xmp), options);
+        assert_eq!(decoder.decode().unwrap(), expected, "limit {limit}");
+        let xmp_length = decoder.info().unwrap().extended_xmp.map(|xmp| xmp.len());
+        assert_eq!(xmp_length, length, "limit {limit}");
+    }
+}
+
+#[test]
 fn extended_xmp() {
     const EXPECTED_GUID: &[u8] = &[
         50, 67, 69, 57, 54, 51, 49, 68, 57, 48, 69, 52, 57, 67, 52, 50, 67, 70, 48, 54, 49, 52, 52,
