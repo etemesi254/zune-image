@@ -197,6 +197,11 @@ pub struct DecoderOptions {
     /// - Default value:100
     /// - Respected by: `jpeg`
     max_scans:          usize,
+    /// Maximum number of bytes the jpeg decoder keeps of ICC profile
+    /// chunks, and separately of Extended XMP segments
+    ///
+    /// The default value is 16 MiB. Respected by `jpeg`.
+    max_metadata_size:  usize,
     /// Maximum size for deflate.
     /// Respected by all decoders that use inflate/deflate
     deflate_limit:      usize,
@@ -481,6 +486,24 @@ impl DecoderOptions {
         self.max_scans = max_scans;
         self
     }
+
+    /// Get the maximum number of bytes the jpeg decoder keeps of ICC
+    /// profile chunks, and separately of Extended XMP segments
+    pub const fn jpeg_get_max_metadata_size(&self) -> usize {
+        self.max_metadata_size
+    }
+
+    /// Set the maximum number of bytes the jpeg decoder keeps of ICC
+    /// profile chunks, and separately of Extended XMP segments.
+    ///
+    /// An Extended XMP segment also counts the memory of its record and GUID.
+    /// A chunk or segment past the limit is dropped with a warning.
+    /// The image still decodes, without that ICC profile or Extended XMP.
+    pub fn jpeg_set_max_metadata_size(mut self, max_size: usize) -> Self {
+        self.max_metadata_size = max_size;
+        self
+    }
+
     /// Get expected output colorspace set by the user for which the image
     /// is expected to be reconstructed into.
     ///
@@ -781,6 +804,8 @@ impl Default for DecoderOptions {
             max_width:          1 << 14,
             max_height:         1 << 14,
             max_scans:          100,
+            // 16 mb, room for an ICC profile of 254 chunks
+            max_metadata_size:  1 << 24,
             deflate_limit:      1 << 30,
             flags:              decoder_error_tolerance_mode(),
             // 16 mb
