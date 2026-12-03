@@ -74,15 +74,16 @@ pub(crate) unsafe fn convert_rgb_to_grayscale_u8_avx2(r: &[u8], g: &[u8], b: &[u
     }
     // remainders
     if r.len() % CHUNK_SIZE != 0 {
-        // do the remainder
-        let rem = r.len() % CHUNK_SIZE;
-        let start = r.len() - rem;
-        let c_start = r.len() - (rem / 3);
+        // the channels are planar, so the remainder starts at the same
+        // pixel in every one of them
+        let start = r.len() - r.len() % CHUNK_SIZE;
 
-        let c1 = &r[c_start..];
-        let c2 = &g[c_start..];
-        let c3 = &b[c_start..];
-
-        convert_rgb_to_grayscale_scalar(c1, c2, c3, &mut gr[start..], 255);
+        convert_rgb_to_grayscale_scalar(
+            &r[start..],
+            &g[start..],
+            &b[start..],
+            &mut gr[start..],
+            255
+        );
     }
 }

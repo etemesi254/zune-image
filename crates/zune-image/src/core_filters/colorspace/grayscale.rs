@@ -118,3 +118,47 @@ mod benchmarks {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale_scalar;
+
+    /// Planar test channels of `len` pixels
+    fn channels(len: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let r = (0..len).map(|i| (i * 37 % 256) as u8).collect();
+        let g = (0..len).map(|i| (i * 101 % 256) as u8).collect();
+        let b = (0..len).map(|i| (255 - i * 13 % 256) as u8).collect();
+        (r, g, b)
+    }
+
+    /// Every SIMD kernel must match the scalar one, including lengths that leave a
+    /// remainder after the last full chunk
+    #[test]
+    fn simd_matches_scalar_for_every_length() {
+        for len in 0..100 {
+            let (r, g, b) = channels(len);
+            let mut expected = vec![0; len];
+            convert_rgb_to_grayscale_scalar(&r, &g, &b, &mut expected, 255);
+
+            let mut out = vec![0; len];
+            super::rgb_to_grayscale_u8(&r, &g, &b, &mut out, 255);
+            assert_eq!(out, expected, "dispatched kernel, length {len}");
+
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            {
+                #[cfg(feature = "avx2")]
+                if is_x86_feature_detected!("avx2") {
+                    let mut out = vec![0; len];
+                    unsafe { super::avx2::convert_rgb_to_grayscale_u8_avx2(&r, &g, &b, &mut out) };
+                    assert_eq!(out, expected, "avx2, length {len}");
+                }
+                #[cfg(feature = "sse41")]
+                if is_x86_feature_detected!("sse4.1") {
+                    let mut out = vec![0; len];
+                    unsafe { super::sse41::convert_rgb_to_grayscale_u8_sse41(&r, &g, &b, &mut out) };
+                    assert_eq!(out, expected, "sse4.1, length {len}");
+                }
+            }
+        }
+    }
+}
