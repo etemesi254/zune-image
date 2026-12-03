@@ -180,7 +180,15 @@ where
             } else {
                 HuffmanTable::new(&num_symbols, symbols, dc_or_ac == 0, is_progressive)?
             };
-            new_tables.push((dc_or_ac, index, table));
+            // A later table replaces an earlier one in the same slot, so keep one table
+            // per slot. A segment can hold thousands of tables of a few bytes each.
+            match new_tables
+                .iter_mut()
+                .find(|(class, slot, _)| *class == dc_or_ac && *slot == index)
+            {
+                Some(entry) => entry.2 = table,
+                None => new_tables.push((dc_or_ac, index, table))
+            }
         }
         if cursor.remaining() > 0 {
             return Err(DecodeErrors::FormatStatic("Bogus Huffman table definition"));
