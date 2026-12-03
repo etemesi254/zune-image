@@ -43,9 +43,8 @@ pub enum ColorProfiles {
 ///
 /// # Behavior
 ///
-/// * **Metadata Dependency:** If the image does not contain an embedded ICC profile
-///   in its metadata, this operation safely acts as a **no-op**, logging an info message
-///   and leaving the pixel data untouched.
+/// * **Source profile:** The image's embedded ICC profile. If the image has none,
+///   it is treated as sRGB.
 /// * **Supported Colorspaces:** Currently supports `RGB`, `RGBA`, and `Luma` (Grayscale).
 /// * **Multi-frame Support:** Automatically processes all frames in animated or
 ///   multi-frame images using reused buffers for optimal performance.

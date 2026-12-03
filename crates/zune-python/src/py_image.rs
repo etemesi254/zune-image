@@ -13,56 +13,182 @@ use numpy::{
     dtype, Element, PyArray2, PyArray3, PyArrayDescrMethods, PyArrayMethods, PyUntypedArray,
     PyUntypedArrayMethods
 };
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use zune_core::bit_depth::BitType;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace as ZColorSpace;
 use zune_core::log::warn;
 use zune_core::options::DecoderOptions;
+use zune_image::channel_mask::ChannelMask;
 use zune_image::core_filters::colorspace::ColorspaceConv;
 use zune_image::core_filters::depth::Depth;
 use zune_image::image::Image as ZImage;
 use zune_image::traits::OperationsTrait;
+use zune_imageprocs::affine::AffineTransform;
+use zune_imageprocs::append::Append;
 use zune_imageprocs::auto_orient::AutoOrient;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
 use zune_imageprocs::blend::Blend;
 use zune_imageprocs::blur::Blur;
 use zune_imageprocs::box_blur::BoxBlur;
+use zune_imageprocs::brighten::Brighten;
+use zune_imageprocs::color_matrix::ColorMatrix;
+use zune_imageprocs::color_transform::{ColorTransform, IccTransform};
+use zune_imageprocs::composite::Composite;
+use zune_imageprocs::contrast::Contrast;
+use zune_imageprocs::convolve::Convolve;
 use zune_imageprocs::crop::Crop;
 use zune_imageprocs::exposure::Exposure;
-use zune_imageprocs::flip::{Flip, FlipDirection};
+use zune_imageprocs::flip::{Flip, FlipDirection as ZFlipDirection};
+use zune_imageprocs::fx::Fx;
 use zune_imageprocs::gamma::Gamma;
+use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
 use zune_imageprocs::median::MedianBlur;
+use zune_imageprocs::mirror::Mirror;
+use zune_imageprocs::pad::Pad;
+use zune_imageprocs::premul_alpha::PremultiplyAlpha;
 use zune_imageprocs::resize::{Resize, ResizeDimensions};
+use zune_imageprocs::rotate::Rotate;
 use zune_imageprocs::scharr::Scharr;
+use zune_imageprocs::sharpen::Sharpen;
+use zune_imageprocs::smush::Smush;
 use zune_imageprocs::sobel::Sobel;
+use zune_imageprocs::spatial::SpatialOps;
+use zune_imageprocs::ssim::SsimDetection;
 use zune_imageprocs::stretch_contrast::StretchContrast;
 use zune_imageprocs::threshold::Threshold;
+use zune_imageprocs::transfer_curve::TransferCurve;
 use zune_imageprocs::transpose::Transpose;
+use zune_imageprocs::trim::Trim;
 
 use crate::py_enums::{
-    ColorSpace, ImageDepth, ImageFormat, ImageThresholdType, ResizeMethod, ZImageErrors
+    alpha_state, ColorProfile, ColorSpace, CompositeMethod, FlipDirection, Gravity, ImageDepth,
+    ImageFormat, ImageThresholdType, JoinDirection, MirrorMode, PadMethod, ResizeFit,
+    ResizeMethod, SpatialOperation, TransferDirection, TransferFunction, ZImageErrors
 };
+
+/// A color for the areas `pad` and `rotate` add: one normalized value for every
+/// channel, or a normalized `(r, g, b)` / `(r, g, b, a)` tuple
+#[derive(FromPyObject, Copy, Clone)]
+pub enum FillColor {
+    Uniform(f32),
+    Rgb((f32, f32, f32)),
+    Rgba((f32, f32, f32, f32))
+}
+
+impl FillColor {
+    /// The color as RGBA, or `None` for a uniform value
+    fn rgba(self) -> Option<[f32; 4]> {
+        match self {
+            FillColor::Uniform(_) => None,
+            FillColor::Rgb((r, g, b)) => Some([r, g, b, 1.0]),
+            FillColor::Rgba((r, g, b, a)) => Some([r, g, b, a])
+        }
+    }
+}
+
+/// One image, or a sequence of them
+#[derive(FromPyObject)]
+pub enum Images<'py> {
+    One(PyRef<'py, Image>),
+    Many(Vec<PyRef<'py, Image>>)
+}
+
+impl Images<'_> {
+    fn cloned(&self) -> Vec<ZImage> {
+        match self {
+            Images::One(image) => vec![image.image.clone()],
+            Images::Many(images) => images.iter().map(|x| x.image.clone()).collect()
+        }
+    }
+}
+
+/// Convolution weights, flat or as rows
+#[derive(FromPyObject)]
+pub enum Weights {
+    Flat(Vec<f32>),
+    Rows(Vec<Vec<f32>>)
+}
+
+fn op_error(name: &str, error: impl std::fmt::Display) -> PyErr {
+    PyErr::new::<PyException, _>(format!("{name}: {error}"))
+}
+
+/// Run a multi-image operation on `images` and return the single image it leaves
+fn exec_multiple<T: OperationsTrait>(op: &T, mut images: Vec<ZImage>) -> PyResult<ZImage> {
+    op.execute_multiple(&mut images)
+        .map_err(|e| op_error(op.name(), e))?;
+    images
+        .pop()
+        .ok_or_else(|| op_error(op.name(), "the operation left no image"))
+}
+
+/// Run `f` on the image itself (`in_place`) or on a copy that is returned
+fn apply<F>(img: &mut Image, in_place: bool, f: F) -> PyResult<Option<Image>>
+where
+    F: FnOnce(&mut ZImage) -> PyResult<()>
+{
+    if in_place {
+        f(&mut img.image)?;
+        Ok(None)
+    } else {
+        let mut copy = img.image.clone();
+        f(&mut copy)?;
+        Ok(Some(Image::new(copy)))
+    }
+}
+
+/// The mask as a string `ChannelMask::parse` accepts
+fn mask_to_string(mask: ChannelMask) -> String {
+    if mask.is_all() {
+        return "all".to_string();
+    }
+    let named = [
+        (ChannelMask::RED, 'R'),
+        (ChannelMask::GREEN, 'G'),
+        (ChannelMask::BLUE, 'B'),
+        (ChannelMask::BLACK, 'K'),
+        (ChannelMask::ALPHA, 'A')
+    ];
+    let has_extra = (0..27).any(|n| mask.contains(ChannelMask::extra(n)));
+    if has_extra {
+        // extra channels have no letter, so list every channel by number
+        let mut numbers: Vec<String> = named
+            .iter()
+            .enumerate()
+            .filter(|(_, (m, _))| mask.contains(*m))
+            .map(|(i, _)| i.to_string())
+            .collect();
+        numbers.extend(
+            (0..27u8)
+                .filter(|n| mask.contains(ChannelMask::extra(*n)))
+                .map(|n| (u32::from(n) + 5).to_string())
+        );
+        return numbers.join(",");
+    }
+    named
+        .iter()
+        .filter(|(m, _)| mask.contains(*m))
+        .map(|(_, c)| *c)
+        .collect()
+}
 
 /// Execute a single filter on an image
 ///
 /// This executes anything that implements OperationsTrait, returning an error if the
 /// operation returned an error or okay if operation was successful
-
 #[allow(clippy::needless_pass_by_value)]
 fn exec_filter<T: OperationsTrait>(
     img: &mut Image, filter: T, in_place: bool
 ) -> PyResult<Option<Image>> {
     let exec = |image: &mut Image| -> PyResult<()> {
-        if let Err(e) = filter.execute(&mut image.image) {
-            return Err(PyErr::new::<PyException, _>(format!(
-                "Error converting: {e:?}"
-            )));
-        }
-        Ok(())
+        filter
+            .execute(&mut image.image)
+            .map_err(|e| op_error(filter.name(), e))
     };
     if in_place {
         exec(img)?;
@@ -95,10 +221,10 @@ fn exec_filter<T: OperationsTrait>(
 /// The library supports animated images from the following formats
 /// - png: Animated PNG: The images will be decoded and any blending done,
 /// - jpeg-xl: Animated JXL: Decoding is offloaded to the jxl crate, images are rendered to be individual frames
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Clone)]
 pub struct Image {
-    image: ZImage
+    pub(crate) image: ZImage
 }
 
 impl Image {
@@ -202,22 +328,23 @@ impl Image {
     /// Save an image to a format
     ///
     /// Not all image formats have encoders enabled
-    /// so check by calling `PyImageFormat.has_encoder()` which returns a boolean
+    /// so check by calling `ImageFormat.has_encoder()` which returns a boolean
     /// indicating if the image format has an encoder
     ///
     /// # Arguments
     ///  - file: Filename to save the file to
-    ///  - format:  The format to save the file in
+    ///  - format:  The format to save the file in. If left out, it is chosen from
+    ///    the file's extension
     ///
     /// # Returns
     ///  - Nothing on success, or Exception  on error
-    pub fn save(&self, file: String, format: ImageFormat) -> PyResult<()> {
-        if let Err(e) = self.image.save_to(file, format.to_imageformat()) {
-            return Err(PyErr::new::<PyException, _>(format!(
-                "Error encoding: {e:?}"
-            )));
-        }
-        Ok(())
+    #[pyo3(signature = (file, format = None))]
+    pub fn save(&self, file: String, format: Option<ImageFormat>) -> PyResult<()> {
+        let result = match format {
+            Some(format) => self.image.save_to(file, format.to_imageformat()),
+            None => self.image.save(file)
+        };
+        result.map_err(|e| op_error("Error encoding", e))
     }
 
     /// Resize an image
@@ -225,24 +352,40 @@ impl Image {
     /// # Arguments
     /// - new_width: Out width, how wide the new image should be
     /// - new_height: Out height, how tall the new image should be
-    /// - method : Resizing algorithm to use
-    ///
+    /// - method : Resizing algorithm to use, `ResizeMethod.Lanczos3` by default
     ///  - in_place: Whether to carry out the resize in place or create a clone for which to resize
+    /// - fit (keyword only): How the image fits the width and height, `ResizeFit.Exact`
+    ///   by default. With `ResizeFit.Percentage` they are percentages of the current size.
+    ///
+    /// Give only one of `new_width` and `new_height` to scale to that side and keep
+    /// the aspect ratio (`fit` is then ignored).
     ///
     /// # Returns
     ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
     ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
+    #[pyo3(signature = (
+        new_width = None,
+        new_height = None,
+        method = ResizeMethod::Lanczos3,
+        in_place = false,
+        *,
+        fit = ResizeFit::Exact
+    ))]
     pub fn resize(
-        &mut self, new_width: usize, new_height: usize, method: ResizeMethod, in_place: bool
+        &mut self, new_width: Option<usize>, new_height: Option<usize>, method: ResizeMethod,
+        in_place: bool, fit: ResizeFit
     ) -> PyResult<Option<Image>> {
-        exec_filter(
-            self,
-            Resize::new(
-                ResizeDimensions::Exact(new_width, new_height),
-                method.to_resizemethod()
-            ),
-            in_place
-        )
+        let dims = match (new_width, new_height) {
+            (Some(w), Some(h)) => fit.to_dimensions(w, h),
+            (Some(w), None) => ResizeDimensions::WidthOnly(w),
+            (None, Some(h)) => ResizeDimensions::HeightOnly(h),
+            (None, None) => {
+                return Err(PyValueError::new_err(
+                    "resize needs new_width, new_height or both"
+                ))
+            }
+        };
+        exec_filter(self, Resize::new(dims, method.to_resizemethod()), in_place)
     }
     /// Crop an image
     ///
@@ -347,11 +490,15 @@ impl Image {
         exec_filter(self, BoxBlur::new(radius), in_place)
     }
 
-    /// Adjust exposure of image filter
+    /// Adjust the exposure and black level of the image
+    ///
+    /// Each sample becomes `(sample - black_point) * exposure`.
     ///
     ///#  Arguments
-    /// - exposure: Set the exposure correction, allowed range is from -3.0 to 3.0. Default should be zero
-    /// - black: Set black level correction: Allowed range from -1.0 to 1.0. Default is zero.
+    /// - exposure: A linear multiplier. `1.0` leaves the image unchanged, `2.0` doubles
+    ///   the brightness and `0.5` halves it; zero or negative values give black.
+    /// - black_point: Black level to subtract first, from `0.0` to `1.0` of the full
+    ///   range (values outside are clamped). Default is zero.
     ///
     /// For 8 bit and 16 bit images, values are clamped to their limits,
     /// for floating point, no clamping occurs
@@ -383,7 +530,7 @@ impl Image {
     ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
     #[pyo3(signature = (in_place = false))]
     pub fn vertical_flip(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Flip::new(FlipDirection::Vertical), in_place)
+        exec_filter(self, Flip::new(ZFlipDirection::Vertical), in_place)
     }
 
     /// Creates a horizontal mirror image by
@@ -402,15 +549,14 @@ impl Image {
     ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
     #[pyo3(signature = (in_place = false))]
     pub fn horizontal_flip(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Flip::new(FlipDirection::Horizontal), in_place)
+        exec_filter(self, Flip::new(ZFlipDirection::Horizontal), in_place)
     }
     /// Gamma adjust an image
     ///
-    /// This currently only supports 8 and 16 bit depth images since it applies an optimization
-    /// that works for those depths.
+    /// Supports 8 bit, 16 bit and float images.
     ///
     /// # Arguments
-    /// - gamma: Ranges typical range is from 0.8-2.3
+    /// - gamma: The gamma value, typically from 0.8 to 2.3
     ///
     /// # Returns
     ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
@@ -497,8 +643,11 @@ impl Image {
     ///
     /// Arguments:
     ///
-    /// - lower: Lower minimum value for which pixels below this are clamped to the value
-    /// - upper: Upper maximum value for which pixels above are clamped to the value
+    /// - lower: Samples at or below this become black
+    /// - upper: Samples at or above this become white; must be greater than `lower`
+    ///
+    /// Both are in the image's own sample range: `0`-`255` for 8 bit images,
+    /// `0`-`65535` for 16 bit images and `0.0`-`1.0` for float images.
     ///
     ///
     /// Returns:
@@ -515,13 +664,12 @@ impl Image {
     }
     /// Convert the image bytes to a numpy array
     ///
-    /// For grayscale data the array is a 2-D numpy array of
-    ///  `[width,height]`
+    /// For grayscale data the array is a 2-D numpy array of shape
+    ///  `(height, width)`
     ///
-    /// For other image types, the array is a
-    ///  3-D numpy array of
-    /// `[width,height,colorspace_components]` dimensions/
-    /// This means that e.g for a 256x256 rgb image numpy shape will return `(256,256,3)`
+    /// For other image types, the array is a 3-D numpy array of shape
+    /// `(height, width, colorspace_components)`.
+    /// This means that e.g for a 640x480 rgb image numpy shape will return `(480, 640, 3)`
     ///
     /// Colorspace is important in determining output.
     ///
@@ -566,10 +714,7 @@ impl Image {
     fn open(file: String) -> PyResult<Image> {
         match ZImage::open(file) {
             Ok(img) => Ok(Image::new(img)),
-            Err(e) => Err(PyErr::new::<PyException, _>(format!(
-                "Error opening image file: {}",
-                e
-            )))
+            Err(e) => Err(PyErr::new::<PyException, _>(format!("Error opening image file: {e}")))
         }
     }
     #[staticmethod]
@@ -588,6 +733,7 @@ impl Image {
     ///
     /// The array is expected to be contiguous and the array should not be mutably borrowed from the size
     #[staticmethod]
+    #[pyo3(signature = (array, colorspace = None))]
     fn from_numpy(
         array: &Bound<'_, PyUntypedArray>, colorspace: Option<ColorSpace>
     ) -> PyResult<Image> {
@@ -620,16 +766,16 @@ impl Image {
         &mut self, image: &Image, src_alpha: f32, in_place: bool
     ) -> PyResult<Option<Image>> {
         let filter = Blend::new(src_alpha);
-        let mut images = vec![self.image.clone(), image.image.clone()];
-        filter
-            .execute_multiple(&mut images)
-            .map_err(|error| PyErr::new::<PyException, _>(format!("Error blending: {error:?}")))?;
-        let blended = images.pop().expect("blend keeps the destination image");
+        let to_err =
+            |error| PyErr::new::<PyException, _>(format!("Error blending: {error:?}"));
 
+        // the source is only borrowed, so it is never copied
         if in_place {
-            self.image = blended;
+            filter.blend(&image.image, &mut self.image).map_err(to_err)?;
             Ok(None)
         } else {
+            let mut blended = self.image.clone();
+            filter.blend(&image.image, &mut blended).map_err(to_err)?;
             Ok(Some(Image::new(blended)))
         }
     }
@@ -662,25 +808,509 @@ impl Image {
         let filter = MedianBlur::new(radius);
         exec_filter(self, filter, in_place)
     }
+
+    /// Whether the image has more than one frame
+    pub fn is_animated(&self) -> bool {
+        self.image.is_animated()
+    }
+
+    /// The number of frames in the image
+    pub fn frames_len(&self) -> usize {
+        self.image.frames_len()
+    }
+
+    /// Encode the image into a format and return the encoded bytes
+    ///
+    /// The format needs an encoder, see `ImageFormat.has_encoder()`.
+    pub fn to_bytes<'py>(
+        &self, py: Python<'py>, format: ImageFormat
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = self
+            .image
+            .write_to_vec(format.to_imageformat())
+            .map_err(|e| op_error("Error encoding", e))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    /// Create an image where every sample has the same value
+    ///
+    /// # Arguments
+    /// - value: The sample value, in the depth's range: `0`-`255` for `ImageDepth.U8`,
+    ///   `0`-`65535` for `ImageDepth.U16`, and usually `0.0`-`1.0` for `ImageDepth.F32`
+    /// - width, height: The image dimensions
+    /// - colorspace: The image colorspace, `ColorSpace.RGB` by default
+    /// - depth: The image depth, `ImageDepth.U8` by default
+    #[staticmethod]
+    #[pyo3(signature = (value, width, height, colorspace = ColorSpace::RGB, depth = ImageDepth::U8))]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn fill(
+        value: f64, width: usize, height: usize, colorspace: ColorSpace, depth: ImageDepth
+    ) -> PyResult<Image> {
+        let colorspace = colorspace.to_colorspace();
+        if colorspace.num_components() == 0 {
+            return Err(PyValueError::new_err("fill needs a known colorspace"));
+        }
+        let in_range = |max: f64| {
+            if (0.0..=max).contains(&value) {
+                Ok(value)
+            } else {
+                Err(PyValueError::new_err(format!(
+                    "fill value {value} is outside 0-{max} for {depth:?}"
+                )))
+            }
+        };
+        let image = match depth {
+            ImageDepth::U8 => ZImage::fill(in_range(255.0)? as u8, colorspace, width, height),
+            ImageDepth::U16 => ZImage::fill(in_range(65535.0)? as u16, colorspace, width, height),
+            ImageDepth::F32 => ZImage::fill(value as f32, colorspace, width, height),
+            ImageDepth::Unknown => return Err(PyValueError::new_err("fill needs a known depth"))
+        };
+        Ok(Image::new(image))
+    }
+
+    /// Limit later operations to some channels, like ImageMagick's `-channel`
+    ///
+    /// `channels` names the channels: letters in any order (`"R"`, `"GB"`, `"RGBA"`,
+    /// `"CMYK"`), names (`"red"`, `"alpha"`, `"rgb"`, `"all"`, ...), or channel
+    /// numbers separated by commas (`"0,2"`). `None` selects every channel again.
+    ///
+    /// Operations that change the image's shape (resize, rotate, crop, colorspace
+    /// or depth conversion, ...) still apply to every channel; other operations
+    /// leave the channels that are not selected unchanged. Filters that normally
+    /// skip alpha change it too when the mask names alpha.
+    #[pyo3(signature = (channels = None))]
+    pub fn set_channel_mask(&mut self, channels: Option<&str>) -> PyResult<()> {
+        let mask = match channels {
+            Some(channels) => ChannelMask::parse(channels).map_err(PyValueError::new_err)?,
+            None => ChannelMask::ALL
+        };
+        self.image.set_channel_mask(mask);
+        Ok(())
+    }
+
+    /// The channels operations may change, in the form `set_channel_mask` accepts
+    /// (`"all"` when no mask is set)
+    pub fn channel_mask(&self) -> String {
+        mask_to_string(self.image.channel_mask())
+    }
+
+    /// The embedded ICC profile, or `None` if the image has none
+    pub fn icc_profile<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.image
+            .metadata()
+            .icc_chunk()
+            .map(|icc| PyBytes::new(py, icc))
+    }
+
+    /// Embed an ICC profile in the image, or remove it with `None`
+    ///
+    /// This only changes the metadata, not the pixels; use `icc_transform` to
+    /// convert the pixels into a profile.
+    #[pyo3(signature = (icc))]
+    pub fn set_icc_profile(&mut self, icc: Option<Vec<u8>>) {
+        match icc {
+            Some(icc) => self.image.metadata_mut().set_icc_chunk(icc),
+            None => {
+                self.image.metadata_mut().remove_icc_chunk();
+            }
+        }
+    }
+
+    /// Flip the image
+    ///
+    /// # Arguments
+    /// - direction: `FlipDirection.Horizontal` mirrors left to right,
+    ///   `FlipDirection.Vertical` top to bottom, and `FlipDirection.Rotate180` both
+    #[pyo3(signature = (direction, in_place = false))]
+    pub fn flip(&mut self, direction: FlipDirection, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Flip::new(direction.to_flip()), in_place)
+    }
+
+    /// Reflect one half of the image onto the other half
+    ///
+    /// # Arguments
+    /// - mode: The half to keep, e.g. `MirrorMode.West` keeps the left half
+    #[pyo3(signature = (mode, in_place = false))]
+    pub fn mirror(&mut self, mode: MirrorMode, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Mirror::new(mode.to_mirror()), in_place)
+    }
+
+    /// Rotate the image clockwise by an angle in degrees
+    ///
+    /// The canvas grows to hold the whole rotated image.
+    ///
+    /// # Arguments
+    /// - angle: Degrees clockwise; negative values rotate counter-clockwise
+    /// - background: The color of the corners a rotation uncovers (angles that are
+    ///   not a multiple of 90). One normalized value for every channel, or a
+    ///   normalized `(r, g, b)` or `(r, g, b, a)` tuple. Black by default.
+    #[pyo3(signature = (angle, background = None, in_place = false))]
+    pub fn rotate(
+        &mut self, angle: f32, background: Option<FillColor>, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let filter = match background {
+            None => Rotate::new(angle),
+            Some(color) => match color.rgba() {
+                Some(rgba) => Rotate::new(angle).with_background_rgba(rgba),
+                None => match color {
+                    FillColor::Uniform(v) => Rotate::new_with_bg_color(angle, v),
+                    _ => unreachable!()
+                }
+            }
+        };
+        exec_filter(self, filter, in_place)
+    }
+
+    /// Add a border around the image
+    ///
+    /// # Arguments
+    /// - left, top: Pixels to add on the left and on the top
+    /// - right, bottom: Pixels to add on the right and on the bottom; they default
+    ///   to `left` and `top`, so `pad(10, 5)` adds 10 on each side and 5 above and below
+    /// - method: `PadMethod.Constant` fills with `fill`, `PadMethod.Replicate`
+    ///   repeats the edge pixels
+    /// - fill: The border color for `PadMethod.Constant`: one normalized value
+    ///   for every channel, or a normalized `(r, g, b)` or `(r, g, b, a)` tuple.
+    ///   Black by default.
+    #[pyo3(signature = (
+        left,
+        top,
+        right = None,
+        bottom = None,
+        method = PadMethod::Constant,
+        fill = FillColor::Uniform(0.0),
+        in_place = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn pad(
+        &mut self, left: usize, top: usize, right: Option<usize>, bottom: Option<usize>,
+        method: PadMethod, fill: FillColor, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let pad = Pad::new_sides(
+            left,
+            top,
+            right.unwrap_or(left),
+            bottom.unwrap_or(top),
+            method.to_pad()
+        );
+        let pad = match (fill, fill.rgba()) {
+            (_, Some(rgba)) => pad.with_fill_rgba(rgba),
+            (FillColor::Uniform(v), None) => pad.with_fill(v),
+            _ => unreachable!()
+        };
+        exec_filter(self, pad, in_place)
+    }
+
+    /// Cut away a border whose color matches the image corners
+    ///
+    /// # Arguments
+    /// - fuzz: How different a color can be from the corner and still be trimmed,
+    ///   from `0.0` (exact match) to `1.0`
+    #[pyo3(signature = (fuzz = 0.0, in_place = false))]
+    pub fn trim(&mut self, fuzz: f32, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Trim::new(fuzz), in_place)
+    }
+
+    /// Brighten or darken the image
+    ///
+    /// # Arguments
+    /// - value: From `-1.0` (black) to `1.0` (white); the amount added to every
+    ///   sample, as a fraction of the full range
+    #[pyo3(signature = (value, in_place = false))]
+    pub fn brighten(&mut self, value: f32, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Brighten::new(value), in_place)
+    }
+
+    /// Change the contrast of the image
+    ///
+    /// # Arguments
+    /// - contrast: From `-255.0` (flat grey) to `255.0` (maximum contrast);
+    ///   `0.0` leaves the image unchanged
+    #[pyo3(signature = (contrast, in_place = false))]
+    pub fn contrast(&mut self, contrast: f32, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Contrast::new(contrast), in_place)
+    }
+
+    /// Sharpen the image with an unsharp mask
+    ///
+    /// # Arguments
+    /// - sigma: Strength of the gaussian blur the mask is made from
+    /// - threshold: Smallest difference between the image and its blur that is
+    ///   sharpened, in 8 bit or 16 bit units. `0` sharpens everything.
+    /// - percentage: How much of the difference is added back, `100` adds all of it
+    #[pyo3(signature = (sigma, threshold = 0, percentage = 100, in_place = false))]
+    pub fn sharpen(
+        &mut self, sigma: f32, threshold: u16, percentage: u8, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        exec_filter(self, Sharpen::new(sigma, threshold, percentage), in_place)
+    }
+
+    /// Convolve the image with a 3x3, 5x5 or 7x7 kernel
+    ///
+    /// # Arguments
+    /// - weights: The kernel, as 9, 25 or 49 numbers or as 3, 5 or 7 rows
+    ///   (a 2-D numpy array works too)
+    /// - scale: Every result is multiplied by this, e.g. `1/9` for a 3x3 mean
+    #[pyo3(signature = (weights, scale = 1.0, in_place = false))]
+    pub fn convolve(
+        &mut self, weights: Weights, scale: f32, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let weights = match weights {
+            Weights::Flat(w) => w,
+            Weights::Rows(rows) => {
+                if rows.iter().any(|r| r.len() != rows.len()) {
+                    return Err(PyValueError::new_err("convolve weights must be square"));
+                }
+                rows.concat()
+            }
+        };
+        let filter = Convolve::try_new(weights, scale).map_err(|e| op_error("convolve", e))?;
+        exec_filter(self, filter, in_place)
+    }
+
+    /// Transform the colors with a 4x5 matrix
+    ///
+    /// Each output channel is `m[i][0]*r + m[i][1]*g + m[i][2]*b + m[i][3]*a + m[i][4]`,
+    /// with samples normalized to `0.0`-`1.0`. The image is processed as RGBA and
+    /// converted back to its colorspace.
+    ///
+    /// # Arguments
+    /// - matrix: Four rows (r, g, b, a) of five numbers
+    #[pyo3(signature = (matrix, in_place = false))]
+    pub fn color_matrix(
+        &mut self, matrix: Vec<Vec<f32>>, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let rows: Vec<[f32; 5]> = matrix
+            .iter()
+            .map(|row| <[f32; 5]>::try_from(row.as_slice()))
+            .collect::<Result<_, _>>()
+            .map_err(|_| PyValueError::new_err("color_matrix needs rows of five numbers"))?;
+        let matrix: [[f32; 5]; 4] = rows
+            .try_into()
+            .map_err(|_| PyValueError::new_err("color_matrix needs four rows"))?;
+        exec_filter(self, ColorMatrix::new(matrix), in_place)
+    }
+
+    /// Apply an affine transform
+    ///
+    /// Each output point is `(a*x + b*y + tx, c*x + d*y + ty)`. The canvas grows to
+    /// hold the whole result.
+    ///
+    /// # Arguments
+    /// - a, b, c, d: The 2x2 matrix `[[a, b], [c, d]]`; it must be invertible
+    /// - tx, ty: Translation in pixels
+    #[pyo3(signature = (a, b, c, d, tx = 0.0, ty = 0.0, in_place = false))]
+    #[allow(clippy::too_many_arguments, clippy::many_single_char_names)]
+    pub fn affine_transform(
+        &mut self, a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        exec_filter(self, AffineTransform::new(a, b, c, d, tx, ty), in_place)
+    }
+
+    /// Replace each pixel with a statistic of its neighbourhood
+    ///
+    /// # Arguments
+    /// - radius: The neighbourhood is a square `2 * radius + 1` pixels wide
+    /// - operation: What to compute, e.g. `SpatialOperation.Maximum` (dilate) or
+    ///   `SpatialOperation.Minimum` (erode)
+    #[pyo3(signature = (radius, operation, in_place = false))]
+    pub fn spatial(
+        &mut self, radius: usize, operation: SpatialOperation, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        exec_filter(self, SpatialOps::new(radius, operation.to_spatial()), in_place)
+    }
+
+    /// Convert between gamma-encoded and linear-light samples
+    ///
+    /// # Arguments
+    /// - function: The transfer function, e.g. `TransferFunction.Srgb`
+    /// - direction: `TransferDirection.GammaToLinear` or `TransferDirection.LinearToGamma`
+    #[pyo3(signature = (function, direction, in_place = false))]
+    pub fn transfer_curve(
+        &mut self, function: TransferFunction, direction: TransferDirection, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let filter = TransferCurve::new(function.to_transfer(), direction.to_conversion());
+        exec_filter(self, filter, in_place)
+    }
+
+    /// Multiply the color channels by alpha
+    ///
+    /// A no-op for images without alpha.
+    #[pyo3(signature = (in_place = false))]
+    pub fn premultiply_alpha(&mut self, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, PremultiplyAlpha::new(alpha_state(true)), in_place)
+    }
+
+    /// Divide the color channels by alpha, undoing `premultiply_alpha`
+    ///
+    /// Lossy for 8 and 16 bit images. A no-op for images without alpha.
+    #[pyo3(signature = (in_place = false))]
+    pub fn unpremultiply_alpha(&mut self, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, PremultiplyAlpha::new(alpha_state(false)), in_place)
+    }
+
+    /// Convert the pixels into a built-in color profile and embed that profile
+    ///
+    /// The source is the embedded ICC profile, or sRGB if there is none. Supports
+    /// RGB, RGBA and Luma.
+    #[pyo3(signature = (profile, in_place = false))]
+    pub fn color_transform(
+        &mut self, profile: ColorProfile, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        exec_filter(self, ColorTransform::new(profile.to_profile()), in_place)
+    }
+
+    /// Convert the pixels into the ICC profile in `icc` and embed it
+    ///
+    /// The source is the embedded profile, or sRGB if there is none. Supports RGB,
+    /// RGBA and Luma.
+    ///
+    /// # Arguments
+    /// - icc: The destination profile, e.g. the contents of a `.icc` file
+    #[pyo3(signature = (icc, in_place = false))]
+    pub fn icc_transform(&mut self, icc: Vec<u8>, in_place: bool) -> PyResult<Option<Image>> {
+        let filter = IccTransform::new(icc).map_err(|e| op_error("icc_transform", e))?;
+        exec_filter(self, filter, in_place)
+    }
+
+    /// Apply a math expression to every pixel
+    ///
+    /// Variables: `val` (the current sample), the channels by name (`r, g, b, a`,
+    /// `h, s, l`, `c, m, y, k`, `luma`, ...) or number (`c0, c1, ...`), `i, j` (pixel
+    /// x and y), `w, h` (image size), `rand`, `img_min`, `img_max` and `img_mean`.
+    /// Samples are normalized to `0.0`-`1.0`.
+    ///
+    /// Prefix a channel and a colon to change only that channel, e.g. `"r: r * 1.5"`;
+    /// without a prefix every color channel gets the result, e.g. `"val * 0.5"`.
+    #[pyo3(signature = (expression, in_place = false))]
+    pub fn fx(&mut self, expression: &str, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Fx::new(expression), in_place)
+    }
+
+    /// Draw another image on top of this one
+    ///
+    /// The image keeps its size; the parts of `image` that fall outside are clipped.
+    /// Both images must have the same depth and colorspace.
+    ///
+    /// # Arguments
+    /// - image: The image to draw. It is only read, never copied or changed.
+    /// - method: How the two are combined, `CompositeMethod.Over` by default
+    /// - x, y: Where the top left corner of `image` goes
+    /// - gravity: Place `image` by gravity instead of `x` and `y`
+    #[pyo3(signature = (
+        image,
+        method = CompositeMethod::Over,
+        x = 0,
+        y = 0,
+        gravity = None,
+        in_place = false
+    ))]
+    pub fn composite(
+        &mut self, image: &Image, method: CompositeMethod, x: usize, y: usize,
+        gravity: Option<Gravity>, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let filter = match gravity {
+            Some(g) => Composite::new_gravity(method.to_composite(), g.to_gravity()),
+            None => Composite::new(method.to_composite(), (x, y))
+        };
+        apply(self, in_place, |dest| {
+            filter
+                .composite(&image.image, dest)
+                .map_err(|e| op_error("Composite", e))
+        })
+    }
+
+    /// Recolor the image with a Hald color lookup table
+    ///
+    /// # Arguments
+    /// - clut: The Hald CLUT image. It must be square with a side that is a perfect
+    ///   cube, e.g. 512x512 for a level-8 CLUT.
+    #[pyo3(signature = (clut, in_place = false))]
+    pub fn hald_clut(&mut self, clut: &Image, in_place: bool) -> PyResult<Option<Image>> {
+        let target = self.image.clone();
+        let result = exec_multiple(&HaldClut::new(), vec![target, clut.image.clone()])?;
+        apply(self, in_place, |image| {
+            *image = result;
+            Ok(())
+        })
+    }
+
+    /// Join this image and others side by side or top to bottom
+    ///
+    /// All images must have the same depth and colorspace.
+    ///
+    /// # Arguments
+    /// - images: An image, or a list of images, to place after this one
+    /// - direction: `JoinDirection.Horizontal` (default) or `JoinDirection.Vertical`
+    #[pyo3(signature = (images, direction = JoinDirection::Horizontal, in_place = false))]
+    pub fn append(
+        &mut self, images: Images<'_>, direction: JoinDirection, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let mut all = vec![self.image.clone()];
+        all.extend(images.cloned());
+        let result = exec_multiple(&Append::new(direction.to_append()), all)?;
+        apply(self, in_place, |image| {
+            *image = result;
+            Ok(())
+        })
+    }
+
+    /// Like `append`, but with a gap or an overlap between the images
+    ///
+    /// # Arguments
+    /// - images: An image, or a list of images, to place after this one
+    /// - direction: `JoinDirection.Horizontal` (default) or `JoinDirection.Vertical`
+    /// - offset: Pixels between images; negative values overlap them
+    #[pyo3(signature = (images, direction = JoinDirection::Horizontal, offset = 0, in_place = false))]
+    pub fn smush(
+        &mut self, images: Images<'_>, direction: JoinDirection, offset: i32, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let mut all = vec![self.image.clone()];
+        all.extend(images.cloned());
+        let result = exec_multiple(&Smush::new(direction.to_smush(), offset), all)?;
+        apply(self, in_place, |image| {
+            *image = result;
+            Ok(())
+        })
+    }
+
+    /// Structural similarity (SSIM) between this image and another
+    ///
+    /// # Returns
+    /// The mean SSIM over all channels; `1.0` means the images are identical.
+    /// Both images must have the same dimensions.
+    pub fn ssim(&self, other: &Image) -> PyResult<f32> {
+        let op = SsimDetection::new();
+        let scores = op.get_output_ptr();
+        let mut images = vec![self.image.clone(), other.image.clone()];
+        op.execute_multiple(&mut images)
+            .map_err(|e| op_error(op.name(), e))?;
+        let score = scores
+            .lock()
+            .map_err(|_| op_error(op.name(), "the result could not be read"))?
+            .as_ref()
+            .map(|(_, mean)| *mean);
+        score.ok_or_else(|| op_error(op.name(), "no score was computed"))
+    }
 }
 
 #[allow(clippy::cast_possible_truncation)]
 fn convert_2d<T: Element + 'static>(numpy: &Bound<'_, PyArray2<T>>) -> PyResult<ZImage> {
     let dims = numpy.shape();
     if TypeId::of::<T>() == TypeId::of::<u8>() {
-        let downcasted: &Bound<'_, PyArray2<u8>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray2<u8>> = numpy.cast()?;
         let dc = downcasted.try_readonly()?;
         let bytes = dc.as_slice()?;
         return Ok(ZImage::from_u8(bytes, dims[1], dims[0], ZColorSpace::Luma));
     }
     if TypeId::of::<T>() == TypeId::of::<u16>() {
-        let downcasted: &Bound<'_, PyArray2<u16>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray2<u16>> = numpy.cast()?;
         let dc = downcasted.try_readonly()?;
         let bytes = dc.as_slice()?;
         return Ok(ZImage::from_u16(bytes, dims[1], dims[0], ZColorSpace::Luma));
     }
     if TypeId::of::<T>() == TypeId::of::<f32>() {
-        let downcasted: &Bound<'_, PyArray2<f32>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray2<f32>> = numpy.cast()?;
 
         let dc = downcasted.try_readonly()?;
         let bytes = dc.as_slice()?;
@@ -688,7 +1318,7 @@ fn convert_2d<T: Element + 'static>(numpy: &Bound<'_, PyArray2<T>>) -> PyResult<
     }
     if TypeId::of::<T>() == TypeId::of::<f64>() {
         warn!("The library doesn't natively support f64, the data will be converted to f32");
-        let downcasted: &Bound<'_, PyArray2<f64>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray2<f64>> = numpy.cast()?;
 
         let dc = downcasted.try_readonly()?;
         let bytes = dc
@@ -738,7 +1368,7 @@ pub fn convert_3d<T: Element + 'static>(
     }
 
     if TypeId::of::<T>() == TypeId::of::<u8>() {
-        let downcasted: &Bound<'_, PyArray3<u8>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray3<u8>> = numpy.cast()?;
         let dc = downcasted.try_readonly()?;
         let bytes = dc.as_slice()?;
         return Ok(ZImage::from_u8(
@@ -749,7 +1379,7 @@ pub fn convert_3d<T: Element + 'static>(
         ));
     }
     if TypeId::of::<T>() == TypeId::of::<u16>() {
-        let downcasted: &Bound<'_, PyArray3<u16>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray3<u16>> = numpy.cast()?;
         let dc = downcasted.try_readonly()?;
         let bytes = dc.as_slice()?;
         return Ok(ZImage::from_u16(
@@ -760,7 +1390,7 @@ pub fn convert_3d<T: Element + 'static>(
         ));
     }
     if TypeId::of::<T>() == TypeId::of::<f32>() {
-        let downcasted: &Bound<'_, PyArray3<f32>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray3<f32>> = numpy.cast()?;
 
         let dc = downcasted.try_readonly()?;
         let bytes = dc.as_slice()?;
@@ -773,7 +1403,7 @@ pub fn convert_3d<T: Element + 'static>(
     }
     if TypeId::of::<T>() == TypeId::of::<f64>() {
         warn!("The library doesn't natively support f64, the data will be converted to f32");
-        let downcasted: &Bound<'_, PyArray3<f64>> = numpy.downcast()?;
+        let downcasted: &Bound<'_, PyArray3<f64>> = numpy.cast()?;
 
         let dc = downcasted.try_readonly()?;
         let bytes = dc
@@ -819,35 +1449,35 @@ pub fn from_numpy(
         let dims = array.ndim();
         if dims == 2 {
             if d_type.is_equiv_to(&dtype::<u8>(py)) {
-                let c: &Bound<'_, PyArray2<u8>> = array.downcast()?;
+                let c: &Bound<'_, PyArray2<u8>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_2d(c)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<u16>(py)) {
-                let c: &Bound<'_, PyArray2<u16>> = array.downcast()?;
+                let c: &Bound<'_, PyArray2<u16>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_2d(c)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<f32>(py)) {
-                let c: &Bound<'_, PyArray2<f32>> = array.downcast()?;
+                let c: &Bound<'_, PyArray2<f32>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_2d(c)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<f64>(py)) {
-                let c: &Bound<'_, PyArray2<f64>> = array.downcast()?;
+                let c: &Bound<'_, PyArray2<f64>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_2d(c)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<u32>(py)) {
-                let c: &Bound<'_, PyArray2<u32>> = array.downcast()?;
+                let c: &Bound<'_, PyArray2<u32>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_2d(c)?
@@ -857,35 +1487,35 @@ pub fn from_numpy(
 
         if dims == 3 {
             if d_type.is_equiv_to(&dtype::<u8>(py)) {
-                let c: &Bound<'_, PyArray3<u8>> = array.downcast()?;
+                let c: &Bound<'_, PyArray3<u8>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_3d(c, colorspace)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<u16>(py)) {
-                let c: &Bound<'_, PyArray3<u16>> = array.downcast()?;
+                let c: &Bound<'_, PyArray3<u16>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_3d(c, colorspace)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<f32>(py)) {
-                let c: &Bound<'_, PyArray3<f32>> = array.downcast()?;
+                let c: &Bound<'_, PyArray3<f32>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_3d(c, colorspace)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<f64>(py)) {
-                let c: &Bound<'_, PyArray3<f64>> = array.downcast()?;
+                let c: &Bound<'_, PyArray3<f64>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_3d(c, colorspace)?
                 });
             }
             if d_type.is_equiv_to(&dtype::<u32>(py)) {
-                let c: &Bound<'_, PyArray3<u32>> = array.downcast()?;
+                let c: &Bound<'_, PyArray3<u32>> = array.cast()?;
                 // single dimension
                 return Ok(Image {
                     image: convert_3d(c, colorspace)?

@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 pyo3 = "0.28.3"
 zune-image = { path = "../zune-image", default-features = false, features = ["image_formats", "metadata", "threads", "simd", "log"] }
 zune-core = { path = "../zune-core", features = ["log"] }
-zune-imageprocs = { path = "../zune-imageprocs", features = ["threads", "exif"] }
-numpy = "0.28.0"
+zune-imageprocs = { path = "../zune-imageprocs", features = ["threads", "exif", "cms", "fx"] }
+numpy = "0.30.0"
 pyo3-log = "0.13.3"
 

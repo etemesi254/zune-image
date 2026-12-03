@@ -117,14 +117,12 @@ impl SingleFrame {
     }
 }
 
-/// ERROR:
-///
-/// #use  [post_process_image_apng]
+/// Deprecated, use [`ApngContext::process_frame`] instead.
 ///
 /// This function had the wrong signature for post processing an APNG image, but due
-/// to backward compatibility could not be entirely removed
+/// to backward compatibility could not be entirely removed. It always returns an error.
 #[deprecated(
-    note = "This function signature was wrong, but maintained for backwards compatibility, use post_process_image_apng instead"
+    note = "This function signature was wrong, but maintained for backwards compatibility, use ApngContext::process_frame instead"
 )]
 #[allow(unused_variables, unused_mut)]
 pub fn post_process_image(
@@ -132,7 +130,7 @@ pub fn post_process_image(
     prev_frame: Option<&[u8]>, output: &mut [u8], gamma: Option<f32>,
 ) -> Result<(), PngDecodeErrors> {
     Err(PngDecodeErrors::GenericStatic(
-        "Wrong function signature, use post_process_image_apng",
+        "Wrong function signature, use ApngContext::process_frame",
     ))
 }
 
