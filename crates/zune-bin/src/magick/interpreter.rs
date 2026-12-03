@@ -129,6 +129,7 @@ const CHANNEL_OPERATORS: &[&str] = &[
     "convolve",
     "normalize",
     "contrast-stretch",
+    "sepia-tone",
     "evaluate",
     "fx",
     "color-matrix",
@@ -136,12 +137,24 @@ const CHANNEL_OPERATORS: &[&str] = &[
     "hald-clut",
 ];
 
+/// ImageMagick 7's default channels: every channel, alpha included. Naming the
+/// channels (rather than [`ChannelMask::ALL`], which leaves alpha alone in filters
+/// like invert) makes those filters change alpha too, as ImageMagick 7 does.
+fn every_channel() -> ChannelMask {
+    // 5 named channels and 26 extra ones; all 32 bits would read as `ALL`
+    (0..26).fold(ChannelMask::COLOR.union(ChannelMask::ALPHA), |mask, n| {
+        mask.union(ChannelMask::extra(n))
+    })
+}
+
 /// The channel mask `name` runs with
 fn channel_mask_for(name: &str, settings: &Settings) -> ChannelMask {
-    if CHANNEL_OPERATORS.contains(&name) {
-        settings.channel
-    } else {
+    if !CHANNEL_OPERATORS.contains(&name) {
         ChannelMask::ALL
+    } else if settings.channel.is_all() {
+        every_channel()
+    } else {
+        settings.channel
     }
 }
 
@@ -865,6 +878,17 @@ fn convert(image: &mut Image, to: ColorSpace) -> Res {
 }
 
 /// Convert to grayscale using Rec. 709 luma weights, as ImageMagick does
+/// Copy the gray channel of a `LumaA` image over its alpha
+fn copy_gray_to_alpha(image: &mut Image) {
+    if image.colorspace() != ColorSpace::LumaA {
+        return;
+    }
+    for frame in image.frames_mut() {
+        let gray = frame.channels_ref(ColorSpace::LumaA, false)[0].clone();
+        frame.set_channels(vec![gray.clone(), gray]);
+    }
+}
+
 fn to_gray(image: &mut Image) -> Res {
     if image.colorspace().is_grayscale() {
         return Ok(());
@@ -1284,9 +1308,16 @@ fn operator(
                 exec(&Depth::new(BitDepth::Float32), image)?;
             }
             if settings.channel.is_all() {
+                // ImageMagick 7 writes the thresholded intensity to every channel,
+                // alpha included
                 to_gray(image)?;
+                let mask = image.set_channel_mask(ChannelMask::GRAY);
+                exec(&Threshold::new(t as f32, ThresholdMethod::Binary), image)?;
+                image.set_channel_mask(mask);
+                copy_gray_to_alpha(image);
+            } else {
+                exec(&Threshold::new(t as f32, ThresholdMethod::Binary), image)?;
             }
-            exec(&Threshold::new(t as f32, ThresholdMethod::Binary), image)?;
             if image.depth() != depth {
                 exec(&Depth::new(depth), image)?;
             }

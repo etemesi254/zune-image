@@ -102,12 +102,22 @@ where
     for datum in data {
         sum += u64::from(*datum);
     }
-    T::from_u64(sum / len)
+    // round to the nearest value rather than down
+    T::from_u64((sum + len / 2) / len)
 }
 
 #[cfg(test)]
 mod tests {
     use super::find_contrast;
+
+    #[test]
+    fn mean_rounds_to_nearest() {
+        use super::find_mean;
+        // 1.5 rounds up, 1.25 rounds down
+        assert_eq!(find_mean::<u8>(&[1, 2]), 2);
+        assert_eq!(find_mean::<u8>(&[1, 1, 1, 2]), 1);
+        assert_eq!(find_mean::<u16>(&[65535, 65534]), 65535);
+    }
 
     #[test]
     fn contrast_uses_the_full_range_without_overflowing() {

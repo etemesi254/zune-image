@@ -9,8 +9,9 @@
 //! Compatibility tests: run the same command through ImageMagick and `zune magick`
 //! and compare the results.
 //!
-//! These need ImageMagick (`magick` or `convert`) on the PATH and are skipped
-//! otherwise. Set `ZUNE_REQUIRE_IMAGEMAGICK=1` to fail instead of skipping, e.g. in CI.
+//! The reference is ImageMagick 7 (ideally the latest release) as `magick` on the
+//! PATH. Without it, or with an older ImageMagick, the comparison is skipped; set
+//! `ZUNE_REQUIRE_IMAGEMAGICK=1` to fail instead, as CI does.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,23 +21,30 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_image::image::Image;
 
-/// The ImageMagick command to use, if installed
-fn imagemagick() -> Option<Vec<String>> {
-    let works = |cmd: &str| {
-        Command::new(cmd)
-            .arg("-version")
-            .output()
-            .map(|o| {
-                o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ImageMagick")
-            })
-            .unwrap_or(false)
-    };
-    if works("magick") {
-        Some(vec!["magick".into()])
-    } else if works("convert") {
-        Some(vec!["convert".into()])
-    } else {
-        None
+/// The ImageMagick version line of `magick -version`, if ImageMagick is installed,
+/// e.g. "Version: ImageMagick 7.1.2-36 Q16-HDRI x86_64 ..."
+fn imagemagick_version() -> Option<String> {
+    let output = Command::new("magick").arg("-version").output().ok()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().find(|l| l.contains("ImageMagick "))?;
+    output.status.success().then(|| line.trim().to_string())
+}
+
+/// The major version in a version line
+fn major_version(line: &str) -> Option<u32> {
+    let rest = &line[line.find("ImageMagick ")? + "ImageMagick ".len()..];
+    rest.split('.').next()?.parse().ok()
+}
+
+/// The ImageMagick command to compare against: ImageMagick 7 or newer
+fn imagemagick() -> Result<Vec<String>, String> {
+    let version = imagemagick_version().ok_or("ImageMagick 7 (`magick`) is not installed")?;
+    match major_version(&version) {
+        Some(major) if major >= 7 => {
+            eprintln!("comparing against {version}");
+            Ok(vec!["magick".into()])
+        }
+        _ => Err(format!("the comparison needs ImageMagick 7 or newer, found `{version}`")),
     }
 }
 
@@ -89,13 +97,22 @@ const CASES: &[(&[&str], f64)] = &[
     (&["photo.png", "-rotate", "90"], 0.0),
     (&["photo.png", "-rotate", "-90"], 0.0),
     (&["photo.png", "-negate"], 0.0),
+    // ImageMagick 7's operators change alpha too unless -channel leaves it out
     (&["alpha.png", "-negate"], 0.0),
+    (&["alpha.png", "-gamma", "2.2"], 0.5),
+    (&["alpha.png", "-evaluate", "multiply", "0.5"], 0.5),
+    (&["alpha.png", "-fx", "u*0.5"], 0.5),
+    (&["alpha.png", "-normalize"], 0.5),
+    (&["alpha.png", "-sepia-tone", "80%"], 3.0),
+    (&["alpha.png", "-statistic", "Mean", "5x5"], 0.0),
     // -channel
     (&["photo.png", "-channel", "R", "-negate"], 0.0),
     (&["photo.png", "-channel", "0,2", "-negate"], 0.0),
     (&["photo.png", "-channel", "RGB,sync", "-negate"], 0.0),
     (&["alpha.png", "-channel", "A", "-negate"], 0.0),
     (&["alpha.png", "-channel", "RGBA", "-negate"], 0.0),
+    (&["alpha.png", "-channel", "RGB", "-negate"], 0.0),
+    (&["alpha.png", "-channel", "RGB", "-gamma", "2.2"], 0.5),
     (&["photo.png", "-channel", "R", "-negate", "+channel", "-negate"], 0.0),
     (&["photo.png", "-channel", "GB", "-blur", "0x2"], 1.0),
     (&["photo.png", "-channel", "R", "-threshold", "50%"], 1.0),
@@ -104,7 +121,6 @@ const CASES: &[(&[&str], f64)] = &[
     (&["photo.png", "-channel", "G", "-fx", "r"], 0.5),
     (&["photo.png", "-channel", "R", "-statistic", "Maximum", "3x3"], 0.0),
     (&["photo.png", "-channel", "R", "-flip"], 0.0),
-    (&["photo.png", "-channel", "R", "-resize", "50%"], 2.0),
     (&["photo.png", "-alpha", "set", "-channel", "A", "-fx", "i/w", "+channel"], 0.5),
     (&["photo.png", "-alpha", "set", "-channel", "A", "-evaluate", "set", "70%", "+channel"], 0.5),
     (&["photo.png", "-resize", "50%"], 2.0),
@@ -185,13 +201,57 @@ const CASES: &[(&[&str], f64)] = &[
 ];
 
 #[test]
+fn reads_imagemagick_versions() {
+    assert_eq!(major_version("Version: ImageMagick 7.1.2-36 Q16-HDRI x86_64"), Some(7));
+    assert_eq!(major_version("Version: ImageMagick 6.9.12-98 Q16 x86_64"), Some(6));
+    assert_eq!(major_version("Version: something else"), None);
+}
+
+/// Operators that change the image's shape act on every channel, whatever
+/// `-channel` says. (ImageMagick 7's resize leaves the channels outside the mask in
+/// an undefined state, so this is not compared against it.)
+#[test]
+fn shape_operators_ignore_the_channel_mask() {
+    let dir = std::env::temp_dir().join(format!("zune-magick-shape-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("in.png");
+    let image = Image::from_fn::<u8, _>(32, 24, ColorSpace::RGB, |y, x, px| {
+        px[0] = (x * 8) as u8;
+        px[1] = (y * 10) as u8;
+        px[2] = ((x + y) * 4) as u8;
+    });
+    image.save(&src).unwrap();
+    let src = src.to_string_lossy().into_owned();
+    for op in [&["-resize", "50%"][..], &["-rotate", "90"], &["-crop", "10x10+2+3"]] {
+        let run = |name: &str, channel: bool| {
+            let out = dir.join(name).to_string_lossy().into_owned();
+            let mut args = vec![src.clone()];
+            if channel {
+                args.extend(["-channel".to_string(), "R".to_string()]);
+            }
+            args.extend(op.iter().map(|a| a.to_string()));
+            args.push(out.clone());
+            super::run(&args).unwrap();
+            load(Path::new(&out))
+        };
+        let (plain, masked) = (run("plain.png", false), run("masked.png", true));
+        assert_eq!(plain.dimensions(), masked.dimensions(), "{op:?}");
+        assert_eq!(rmse(&plain, &masked), 0.0, "{op:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn matches_imagemagick() {
-    let Some(im) = imagemagick() else {
-        if std::env::var("ZUNE_REQUIRE_IMAGEMAGICK").is_ok() {
-            panic!("ImageMagick is required but was not found");
+    let im = match imagemagick() {
+        Ok(im) => im,
+        Err(reason) => {
+            if std::env::var("ZUNE_REQUIRE_IMAGEMAGICK").is_ok() {
+                panic!("{reason}");
+            }
+            eprintln!("skipping ImageMagick compatibility tests: {reason}");
+            return;
         }
-        eprintln!("skipping ImageMagick compatibility tests, ImageMagick is not installed");
-        return;
     };
 
     let dir: PathBuf =
