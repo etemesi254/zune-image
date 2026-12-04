@@ -49,7 +49,7 @@
 use alloc::format;
 use alloc::string::ToString;
 
-use zune_core::bytestream::{ZByteReaderTrait, ZReader};
+use zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZReader};
 use zune_core::log::warn;
 
 use crate::decoder::EntropyTables;
@@ -456,29 +456,47 @@ impl BitStreamHuffman {
     fn refill_byte<T: ZByteReaderTrait, const SUSPEND: bool>(
         &mut self, reader: &mut ZReader<T>
     ) -> Result<bool, DecodeErrors> {
-        let read_byte = |reader: &mut ZReader<T>| -> Result<u64, DecodeErrors> {
-            if SUSPEND && reader.eof()? {
-                return Err(DecodeErrors::ExhaustedData);
+        let read_byte = |reader: &mut ZReader<T>| -> Result<Option<u64>, DecodeErrors> {
+            match reader.read_u8_err() {
+                Ok(byte) => Ok(Some(u64::from(byte))),
+                Err(ZByteIoError::NotEnoughBytes(_, _)) => {
+                    if SUSPEND {
+                        Err(DecodeErrors::ExhaustedData)
+                    } else {
+                        Ok(None)
+                    }
+                }
+                Err(err) => Err(err.into())
             }
-            Ok(u64::from(reader.read_u8()))
         };
-        let past_end = reader.eof()?;
-        let byte = read_byte(reader)?;
-        self.overread_by += usize::from(reader.eof()?);
-        self.zeros_past_end += 8 * usize::from(past_end);
+        let byte = match read_byte(reader)? {
+            Some(byte) => byte,
+            None => {
+                self.overread_by += 1;
+                self.zeros_past_end += 8;
+                0
+            }
+        };
         self.buffer = (self.buffer << 8) | byte;
         self.bits_left += 8;
         if byte == 0xff {
-            let stuffed_past_end = reader.eof()?;
-            let mut next_byte = read_byte(reader)?;
-            self.stuffed_past_end |= stuffed_past_end;
+            let mut next_byte = match read_byte(reader)? {
+                Some(byte) => byte,
+                None => {
+                    self.stuffed_past_end = true;
+                    self.overread_by += 1;
+                    0
+                }
+            };
             while next_byte == 0xff {
-                let more_past_end = reader.eof()?;
-                next_byte = read_byte(reader)?;
-                self.stuffed_past_end |= more_past_end;
-            }
-            if next_byte == 0 {
-                self.overread_by += usize::from(reader.eof()?);
+                next_byte = match read_byte(reader)? {
+                    Some(byte) => byte,
+                    None => {
+                        self.stuffed_past_end = true;
+                        self.overread_by += 1;
+                        0
+                    }
+                };
             }
             if next_byte != 0 {
                 self.buffer >>= 8;
@@ -494,7 +512,10 @@ impl BitStreamHuffman {
                         "Unknown marker in bit stream".to_string()
                     ));
                 }
-                if next_byte == 0xd9 {
+                if matches!(marker, Some(Marker::EOI)) {
+                    // Special handling for EOI (0xD9): pad 8 zero bits so short
+                    // trailing codes can finish without underflowing; `marker_bits`
+                    // above still tracks the real bits before EOI.
                     self.buffer <<= 8;
                     self.bits_left += 8;
                     self.aligned_buffer = self.buffer << (64 - self.bits_left);
@@ -1336,9 +1357,45 @@ const fn has_byte(b: u32, val: u8) -> bool {
 
 #[cfg(test)]
 mod marker_padding_tests {
-    use zune_core::bytestream::{ZCursor, ZReader};
+    use alloc::vec::Vec;
+
+    use zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZCursor, ZReader, ZSeekFrom};
 
     use super::{BitStream, BitStreamHuffman};
+    use crate::errors::DecodeErrors;
+    use crate::marker::Marker;
+
+    struct NoEofPollReader<'a>(ZCursor<&'a [u8]>);
+
+    impl ZByteReaderTrait for NoEofPollReader<'_> {
+        fn read_byte_no_error(&mut self) -> u8 {
+            self.0.read_byte_no_error()
+        }
+        fn read_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), ZByteIoError> {
+            self.0.read_exact_bytes(buf)
+        }
+        fn read_bytes(&mut self, buf: &mut [u8]) -> Result<usize, ZByteIoError> {
+            self.0.read_bytes(buf)
+        }
+        fn peek_bytes(&mut self, buf: &mut [u8]) -> Result<usize, ZByteIoError> {
+            self.0.peek_bytes(buf)
+        }
+        fn peek_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), ZByteIoError> {
+            self.0.peek_exact_bytes(buf)
+        }
+        fn z_seek(&mut self, from: ZSeekFrom) -> Result<u64, ZByteIoError> {
+            self.0.z_seek(from)
+        }
+        fn is_eof(&mut self) -> Result<bool, ZByteIoError> {
+            panic!("refill_byte must not call reader.eof()");
+        }
+        fn z_position(&mut self) -> Result<u64, ZByteIoError> {
+            self.0.z_position()
+        }
+        fn read_remaining(&mut self, sink: &mut Vec<u8>) -> Result<usize, ZByteIoError> {
+            self.0.read_remaining(sink)
+        }
+    }
 
     #[test]
     fn marker_prefetch_and_consumption_survive_checkpoint_restore() {
@@ -1360,6 +1417,54 @@ mod marker_padding_tests {
         assert!(stream.consumed_marker_padding());
         stream.reset();
         assert!(!stream.consumed_marker_padding());
+    }
+
+    #[test]
+    fn refill_byte_avoids_eof_polling_across_stuffing_eoi_and_truncation() {
+        // Stuffed 0xFF 0x00 followed by EOI (0xFF 0xD9).
+        let with_eoi = [0xFF, 0x00, 0x42, 0xFF, 0xD9];
+        let mut reader = ZReader::new(NoEofPollReader(ZCursor::new(&with_eoi)));
+        let mut stream = BitStreamHuffman::new_progressive(0, 0, 0);
+        stream.refill_progressive_dc(&mut reader).unwrap();
+        assert_eq!(stream.marker, Some(Marker::EOI));
+        assert_eq!(stream.marker_bits, Some(16));
+        assert_eq!(stream.overread_by, 0);
+
+        // Truncated entropy without EOI: SUSPEND returns ExhaustedData, non-suspend records overread.
+        let truncated = [0x42, 0x10];
+        let mut reader = ZReader::new(NoEofPollReader(ZCursor::new(&truncated)));
+        let mut stream = BitStreamHuffman::new_progressive(0, 0, 0);
+        assert!(matches!(
+            stream.refill_progressive_dc(&mut reader),
+            Err(DecodeErrors::ExhaustedData)
+        ));
+
+        let mut reader = ZReader::new(NoEofPollReader(ZCursor::new(&truncated)));
+        let mut stream = BitStreamHuffman::new_progressive(0, 0, 0);
+        stream.refill(&mut reader).unwrap();
+        assert_eq!(stream.overread_by, 2);
+        assert_eq!(stream.zeros_past_end, 16);
+        assert!(!stream.consumed_past_end());
+        stream.drop_bits(16);
+        assert!(!stream.consumed_past_end());
+        stream.drop_bits(1);
+        assert!(stream.consumed_past_end());
+
+        // Trailing 0xFF at EOF sets stuffed_past_end on non-suspend and ExhaustedData on suspend.
+        let trailing_ff = [0xFF];
+        let mut reader = ZReader::new(NoEofPollReader(ZCursor::new(&trailing_ff)));
+        let mut stream = BitStreamHuffman::new_progressive(0, 0, 0);
+        assert!(matches!(
+            stream.refill_progressive_dc(&mut reader),
+            Err(DecodeErrors::ExhaustedData)
+        ));
+
+        let mut reader = ZReader::new(NoEofPollReader(ZCursor::new(&trailing_ff)));
+        let mut stream = BitStreamHuffman::new_progressive(0, 0, 0);
+        stream.refill(&mut reader).unwrap();
+        assert!(stream.stuffed_past_end);
+        assert!(stream.overread_by > 0);
+        assert!(stream.consumed_past_end());
     }
 }
 

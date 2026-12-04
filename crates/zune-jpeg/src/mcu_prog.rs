@@ -30,9 +30,9 @@ const PROGRESSIVE_CHECKPOINT_ROW_INTERVAL: usize = 8;
 const SMOOTHING_COEFFICIENTS: [usize; 10] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24];
 
 fn progressive_input_available<B: BitStream>(stream: &B) -> bool {
-    // Refill records EOF after reading the last real byte, then appends zero
-    // bytes for lookahead. Those buffered real bits still belong to this scan.
-    usize::from(stream.bits_left()) >= stream.overread_by().saturating_sub(1).saturating_mul(8)
+    // Refill appends zero bytes for lookahead once reads pass physical EOF.
+    // Real bits still buffered ahead of those synthetic bytes belong to this scan.
+    usize::from(stream.bits_left()) >= stream.overread_by().saturating_mul(8)
 }
 
 /// Libjpeg's progressive block smoothing, applied only to the IDCT workspace.
