@@ -230,6 +230,40 @@ fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
 }
 
 #[test]
+fn only_the_first_gain_map_segment_is_kept() {
+    fn gain_map_segment(payload: &[u8]) -> Vec<u8> {
+        let mut body = b"urn:iso:std:iso:ts:21496:-1\0".to_vec();
+        body.extend_from_slice(payload);
+        let mut segment = vec![0xFF, 0xE2];
+        segment.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
+        segment.extend_from_slice(&body);
+        segment
+    }
+
+    let base: &[u8] = include_bytes!("../../../test-images/jpeg/sampling_factors.jpg");
+    let eoi = base
+        .windows(2)
+        .rposition(|marker| marker == [0xFF, 0xD9])
+        .unwrap();
+    let mut data = base[..2].to_vec();
+    data.extend_from_slice(&gain_map_segment(b"first gain map"));
+    data.extend_from_slice(&gain_map_segment(b"second gain map"));
+    data.extend_from_slice(&base[2..eoi]);
+    data.extend_from_slice(&gain_map_segment(b"gain map after the scan"));
+    data.extend_from_slice(&base[eoi..]);
+
+    let mut decoder = JpegDecoder::new(ZCursor::new(&data));
+    let pixels = decoder.decode().unwrap();
+    assert_eq!(
+        pixels,
+        JpegDecoder::new(ZCursor::new(base)).decode().unwrap()
+    );
+    let gain_map_info = decoder.info().unwrap().gain_map_info;
+    assert_eq!(gain_map_info.len(), 1);
+    assert_eq!(gain_map_info[0].data, b"first gain map");
+}
+
+#[test]
 fn extended_xmp() {
     const EXPECTED_GUID: &[u8] = &[
         50, 67, 69, 57, 54, 51, 49, 68, 57, 48, 69, 52, 57, 67, 52, 50, 67, 70, 48, 54, 49, 52, 52,

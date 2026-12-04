@@ -913,7 +913,14 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
         // Commit phase.
         match payload {
             App2Payload::IccChunk(chunk) => decoder.icc_data.push(chunk),
-            App2Payload::GainMap(info) => decoder.info.gain_map_info.push(info),
+            App2Payload::GainMap(info) => {
+                // libultrahdr reads the first ISO 21496-1 segment of a JPEG and skips the rest.
+                if decoder.info.gain_map_info.is_empty() {
+                    decoder.info.gain_map_info.push(info);
+                } else {
+                    warn!("Skipping an extra gain map metadata segment");
+                }
+            }
             App2Payload::Mpf { offset, data } => {
                 decoder.info.multi_picture_information_offset = Some(offset);
                 decoder.info.multi_picture_information = Some(data);
