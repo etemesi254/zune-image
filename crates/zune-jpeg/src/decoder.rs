@@ -4186,6 +4186,8 @@ pub struct ImageInfo {
     pub components:                       u8,
     /// Gain Map information, useful for
     /// UHDR images
+    ///
+    /// Holds the first ISO 21496-1 segment of the JPEG.
     pub gain_map_info:                    Vec<GainMapInfo>,
     /// Multi picture information, useful for
     /// UHDR images
