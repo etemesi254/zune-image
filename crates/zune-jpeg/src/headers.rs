@@ -241,8 +241,18 @@ where
                 )));
             }
 
-            if decoder.seen_sof && decoder.info.sof.is_lossless() && dc_or_ac != 0 {
-                return Err(DecodeErrors::FormatStatic("Lossless JPEG only permits DC arithmetic conditioning"));
+            if decoder.seen_sof && decoder.info.sof.is_lossless() {
+                if dc_or_ac != 0 {
+                    return Err(DecodeErrors::FormatStatic(
+                        "Lossless JPEG only permits DC arithmetic conditioning"
+                    ));
+                }
+                if index >= MAX_COMPONENTS {
+                    return Err(DecodeErrors::ArithmeticDecode(format!(
+                        "Invalid lossless DAC index {index}, expected between 0 and {}",
+                        MAX_COMPONENTS - 1
+                    )));
+                }
             }
             match dc_or_ac {
                 0 => {
