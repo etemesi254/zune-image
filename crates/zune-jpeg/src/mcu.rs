@@ -220,8 +220,12 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // First error of the pipelined post-processing workers, if any: it precedes whatever
         // the decoding thread returns, as in the sequential order of events.
         let mut worker_error = None;
+        // Only a whole-image `Pixels` decode can be pipelined. Scanline output calls this once
+        // per MCU row, and opening a thread scope allocates even when no thread is spawned.
         #[cfg(feature = "std")]
-        let result = if self.options.num_threads() > 1 {
+        let result = if self.options.num_threads() > 1
+            && matches!(output, McuDecodeOutput::Pixels(_))
+        {
             std::thread::scope(|scope| {
                 self.decode_mcu_ycbcr_baseline_inner::<B, true>(
                     output,

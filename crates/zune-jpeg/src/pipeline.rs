@@ -66,29 +66,44 @@ mod real {
         }
     }
 
-    /// Snapshots of consecutive MCU rows: `data[row][component]` is the component's `raw_coeff`.
+    /// Snapshots of consecutive MCU rows, back to back in one buffer: each row holds every
+    /// component's `raw_coeff` in component order. `raw_coeff` lengths are fixed before the
+    /// pipeline starts, so every row has the same length.
     #[derive(Default)]
     struct Rows {
-        data:  Vec<Vec<Vec<i16>>>,
+        data:  Vec<i16>,
         /// (MCU row, MCU height passed to post-processing, submission sequence number)
         ids:   Vec<(usize, usize, usize)>,
-        n:     usize,
-        /// `data[0]` is the previous band's last row, only run to recover the carried state.
+        /// Row 0 is the previous band's last row, only run to recover the carried state.
         prime: bool
     }
 
     impl Rows {
-        fn push(&mut self, comps: &[Components], id: (usize, usize, usize)) {
-            if self.data.len() <= self.n {
-                self.data.push(vec![Vec::new(); comps.len()]);
-                self.ids.push(id);
+        fn row_len(&self) -> usize {
+            self.data.len() / self.ids.len().max(1)
+        }
+
+        /// Reserve `max_rows` rows on first use, so the buffer is allocated once and reused
+        /// whenever the batch comes back from a worker.
+        fn reserve(&mut self, row_len: usize, max_rows: usize) {
+            if self.data.capacity() == 0 {
+                self.data.reserve_exact(row_len * max_rows);
+                self.ids.reserve_exact(max_rows);
             }
-            for (snap, comp) in self.data[self.n].iter_mut().zip(comps) {
-                snap.clear();
-                snap.extend_from_slice(&comp.raw_coeff);
+        }
+
+        fn push(&mut self, comps: &[Components], id: (usize, usize, usize), max_rows: usize) {
+            self.reserve(comps.iter().map(|c| c.raw_coeff.len()).sum(), max_rows);
+            for comp in comps {
+                self.data.extend_from_slice(&comp.raw_coeff);
             }
-            self.ids[self.n] = id;
-            self.n += 1;
+            self.ids.push(id);
+        }
+
+        fn clear(&mut self) {
+            self.data.clear();
+            self.ids.clear();
+            self.prime = false;
         }
     }
 
@@ -106,14 +121,17 @@ mod real {
         let mut scratch = vec![0_i16; scratch_len];
         let mut sink: Vec<u8> = Vec::new();
         let mut error: WorkerError = None;
-        for Job { mut rows, out } in jobs {
+        for Job { rows, out } in jobs {
             // after a failure keep draining so the producer never blocks on a full queue
             if error.is_none() {
                 let mut written = 0;
-                for r in 0..rows.n {
-                    let (i, mcu_height, seq) = rows.ids[r];
-                    for (comp, snap) in comps.iter_mut().zip(rows.data[r].iter_mut()) {
-                        core::mem::swap(&mut comp.raw_coeff, snap);
+                let row_len = rows.row_len();
+                for (r, &(i, mcu_height, seq)) in rows.ids.iter().enumerate() {
+                    let mut snap = &rows.data[r * row_len..][..row_len];
+                    for comp in &mut comps {
+                        let (this, tail) = snap.split_at(comp.raw_coeff.len());
+                        comp.raw_coeff.copy_from_slice(this);
+                        snap = tail;
                     }
                     let result = if rows.prime && r == 0 {
                         sink.clear();
@@ -241,13 +259,13 @@ mod real {
         pub(crate) fn submit(
             &mut self, comps: &[Components], i: usize, mcu_height: usize
         ) -> Result<usize, DecodeErrors> {
-            self.cur.push(comps, (i, mcu_height, self.seq));
+            self.cur.push(comps, (i, mcu_height, self.seq), self.max_rows());
             self.seq += 1;
             let avail = self.rest.len() - self.out_len;
             let len = (self.g.lines(i, mcu_height) * self.g.stride)
                 .min(avail / self.g.stride * self.g.stride);
             self.out_len += len;
-            if self.cur.n == self.band_rows + usize::from(self.cur.prime) {
+            if self.cur.ids.len() == self.band_rows + usize::from(self.cur.prime) {
                 self.send();
             }
             if self.failed.load(Ordering::Relaxed) {
@@ -257,19 +275,20 @@ mod real {
             Ok(len)
         }
 
+        /// Rows in a full batch: a band plus its priming row.
+        fn max_rows(&self) -> usize {
+            self.band_rows + usize::from(self.primes())
+        }
+
         fn send(&mut self) {
             let mut next = self.free.try_recv().unwrap_or_default();
-            next.n = 0;
-            next.prime = false;
-            let n = self.cur.n;
+            next.clear();
             if self.primes() {
-                if next.data.is_empty() {
-                    next.data.push(Vec::new());
-                    next.ids.push((0, 0, 0));
-                }
-                next.data[0].clone_from(&self.cur.data[n - 1]);
-                next.ids[0] = self.cur.ids[n - 1];
-                next.n = 1;
+                let n = self.cur.ids.len();
+                let row_len = self.cur.row_len();
+                next.reserve(row_len, self.max_rows());
+                next.data.extend_from_slice(&self.cur.data[(n - 1) * row_len..]);
+                next.ids.push(self.cur.ids[n - 1]);
                 next.prime = true;
             }
             let rows = core::mem::replace(&mut self.cur, next);
@@ -284,7 +303,7 @@ mod real {
         }
 
         fn flush(&mut self) {
-            if self.cur.n > usize::from(self.cur.prime) {
+            if self.cur.ids.len() > usize::from(self.cur.prime) {
                 self.send();
             }
         }
