@@ -594,14 +594,14 @@ mod tests {
     /// the display's maximum and linear below), and the bits following.
     fn tone_mapping(nits: Option<f32>) -> (Option<[u32; 4]>, Option<[u32; 5]>, u32) {
         let data = alloc::vec![100_u8; 12];
-        let options = EncoderOptions::new(2, 2, ColorSpace::RGB, BitDepth::Eight);
+        let mut options = EncoderOptions::new(2, 2, ColorSpace::RGB, BitDepth::Eight);
+        if let Some(nits) = nits {
+            options = options.set_intensity_target(nits);
+        }
         let mut encoder = JxlSimpleEncoder::new(&data, options);
         let bt2100 = [(0.708, 0.292), (0.170, 0.797), (0.131, 0.046)];
         encoder.set_color_characteristics(ColorCharacteristics::PQ);
         encoder.set_color_primaries(primaries(bt2100, (0.3127, 0.3290)));
-        if let Some(nits) = nits {
-            encoder.set_intensity_target(nits);
-        }
         let mut out = Vec::new();
         encoder.encode(&mut out).unwrap();
         let mut bits = Bits { data: &out, at: 0 };

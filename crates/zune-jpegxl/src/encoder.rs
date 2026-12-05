@@ -46,7 +46,6 @@ const K_MAX_NUM_SYMBOLS: usize = if K_NUM_RAW_SYMBOLS + 1 < K_NUM_LZ77 {
 pub(crate) struct FrameState {
     option: EncoderOptions,
     color_encoding: ColorEncoding,
-    intensity_target: f32,
     header: BitWriter,
     group_data: Vec<[BitWriter; 4]>,
     current_bit_writer: usize,
@@ -103,7 +102,6 @@ pub(crate) struct FrameState {
 pub struct JxlSimpleEncoder<'a> {
     color_trc: ColorCharacteristics,
     color_primaries: Option<ColorPrimaries>,
-    intensity_target: f32,
     data: &'a [u8],
     options: EncoderOptions,
 }
@@ -1062,22 +1060,7 @@ impl<'a> JxlSimpleEncoder<'a> {
             options,
             color_trc: ColorCharacteristics::sRGB,
             color_primaries: None,
-            intensity_target: DEFAULT_INTENSITY_TARGET
         }
-    }
-
-    /// Set the image's intensity target, in nits: how bright its
-    /// brightest value, 1.0 of a linear sample, is meant to be shown.
-    /// 255 by default, which the header leaves unwritten; any other
-    /// value is written in its tone mapping fields. A PQ image's is
-    /// 10000, where its code values are absolute, so a decoder tone
-    /// mapping it for a dimmer display knows where its peak is.
-    ///
-    /// The encode fails where the value is not a positive number a
-    /// half float holds (at most 65504).
-    pub fn set_intensity_target(&mut self, nits: f32) -> &mut Self {
-        self.intensity_target = nits;
-        self
     }
 
     /// Whether the image header can name `color_trc`, so that
@@ -1131,7 +1114,7 @@ impl<'a> JxlSimpleEncoder<'a> {
         if self.options.height() <= 1 {
             return Err(JxlEncodeErrors::ZeroDimension("height"));
         }
-        if half_float(self.intensity_target).is_none() {
+        if half_float(intensity_target(&self.options)).is_none() {
             return Err(JxlEncodeErrors::Generic(
                 "the intensity target is not a positive half float"
             ));
@@ -1388,7 +1371,6 @@ impl<'a> JxlSimpleEncoder<'a> {
             Ok(FrameState {
                 option: self.options,
                 color_encoding,
-                intensity_target: self.intensity_target,
                 header: BitWriter::new(),
                 group_data,
                 current_bit_writer: 0,
@@ -1454,7 +1436,6 @@ impl<'a> JxlSimpleEncoder<'a> {
             Ok(FrameState {
                 option: self.options,
                 color_encoding,
-                intensity_target: self.intensity_target,
                 header: BitWriter::new(),
                 group_data,
                 current_bit_writer: 0,
@@ -1595,7 +1576,8 @@ fn prepare_header(frame: &mut FrameState, add_image_header: bool, is_last: bool)
         // hand crafted image metadata
         // The tone mapping fields are among the extra fields, so are
         // written only where they differ from their defaults.
-        let tone_mapped = frame.intensity_target != DEFAULT_INTENSITY_TARGET;
+        let target = intensity_target(&frame.option);
+        let tone_mapped = target != DEFAULT_INTENSITY_TARGET;
         output.put_bits(1, 0); // defaults
         output.put_bits(1, u64::from(tone_mapped)); // extra fields
         if tone_mapped {
@@ -1653,7 +1635,7 @@ fn prepare_header(frame: &mut FrameState, add_image_header: bool, is_last: bool)
         }
         if tone_mapped {
             // Checked by encode.
-            let target = half_float(frame.intensity_target).unwrap_or(0);
+            let target = half_float(target).unwrap_or(0);
             output.put_bits(1, 0); // tone_mapping.all_default false
             output.put_bits(16, u64::from(target)); // intensity_target
             output.put_bits(16, 0); // min_nits 0
@@ -1728,6 +1710,14 @@ fn calculate_expected_input(options: &EncoderOptions) -> Option<usize> {
 /// The intensity target the header's tone mapping fields default to,
 /// in nits.
 const DEFAULT_INTENSITY_TARGET: f32 = 255.0;
+
+/// The intensity target `options` set
+/// ([`EncoderOptions::set_intensity_target`]), or the format's default,
+/// which the header leaves unwritten. The encode fails where it is not a
+/// positive number a half float holds (at most 65504).
+fn intensity_target(options: &EncoderOptions) -> f32 {
+    options.intensity_target().unwrap_or(DEFAULT_INTENSITY_TARGET)
+}
 
 /// `value`'s bits as an IEEE 754 half float, rounded to the nearest,
 /// ties to even: `None` unless it is positive, finite and normal as a
@@ -1908,11 +1898,11 @@ mod tests {
     #[test]
     fn an_intensity_target_must_be_a_positive_half_float() {
         let data = vec![7_u8; 12];
-        let options = EncoderOptions::new(2, 2, ColorSpace::RGB, BitDepth::Eight);
         for nits in [0.0, -255.0, 1e6, f32::NAN] {
+            let options = EncoderOptions::new(2, 2, ColorSpace::RGB, BitDepth::Eight)
+                .set_intensity_target(nits);
             let mut out = Vec::new();
-            let mut encoder = JxlSimpleEncoder::new(&data, options);
-            encoder.set_intensity_target(nits);
+            let encoder = JxlSimpleEncoder::new(&data, options);
             assert!(
                 matches!(encoder.encode(&mut out), Err(JxlEncodeErrors::Generic(_))),
                 "{nits}"
