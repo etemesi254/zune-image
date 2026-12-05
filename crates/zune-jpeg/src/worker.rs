@@ -96,12 +96,9 @@ pub(crate) fn color_convert(
         (ColorSpace::CMYK, ColorSpace::RGBA) => {
             color_convert_cymk_to_rgb::<4>(unprocessed, width, padded_width, output);
         }
-        (ColorSpace::MultiBand(n), _) => {
-            if n.get() != 2 {
-                return Err(DecodeErrors::Format(format!(
-                    "Unknown multiband sample ({n}), please share sample"
-                )));
-            }
+        (ColorSpace::MultiBand(n), output_cs)
+            if n.get() == 2 && output_cs.num_components() == 2 =>
+        {
             copy_removing_padding_generic(
                 unprocessed,
                 width,
@@ -109,6 +106,11 @@ pub(crate) fn color_convert(
                 output,
                 n.get() as usize
             );
+        }
+        (ColorSpace::MultiBand(n), _) if n.get() != 2 => {
+            return Err(DecodeErrors::Format(format!(
+                "Unknown multiband sample ({n}), please share sample"
+            )));
         }
         (ColorSpace::Luma, ColorSpace::RGB) => {
             // duplicate the luma channel  three times to form RGB
