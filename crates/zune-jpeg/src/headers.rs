@@ -289,9 +289,9 @@ where
 #[allow(clippy::cast_possible_truncation, clippy::needless_range_loop)]
 pub(crate) fn parse_dqt<T: ZByteReaderTrait>(img: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     with_marker_body(img, |img, mut cursor| {
-        // Build the new tables into a local Vec so the body either commits
-        // entirely or commits not at all.
-        let mut new_tables: Vec<(usize, [i32; 64])> = Vec::new();
+        // Build the new tables into a fixed local array so the body either
+        // commits entirely or commits not at all, keeping at most one table per slot.
+        let mut new_tables: [Option<[i32; 64]>; MAX_COMPONENTS] = [None; MAX_COMPONENTS];
         while cursor.remaining() > 0 {
             let qt_info = cursor.read_u8()?;
             // 0 = 8 bit otherwise 16 bit dqt
@@ -336,11 +336,13 @@ pub(crate) fn parse_dqt<T: ZByteReaderTrait>(img: &mut JpegDecoder<T>) -> Result
             };
 
             trace!("Assigning qt table {table_position} with precision {precision}");
-            new_tables.push((table_position, dct_table));
+            new_tables[table_position] = Some(dct_table);
         }
         // Commit phase.
-        for (table_position, dct_table) in new_tables {
-            img.qt_tables[table_position] = Some(dct_table);
+        for (slot, dct_table) in img.qt_tables.iter_mut().zip(new_tables) {
+            if let Some(table) = dct_table {
+                *slot = Some(table);
+            }
         }
         Ok(())
     })
