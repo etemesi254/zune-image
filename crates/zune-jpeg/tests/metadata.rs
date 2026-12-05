@@ -325,3 +325,31 @@ fn extended_huffman_8_bit_decode_remains_supported() {
     let actual = decoder.decode().expect("8-bit SOF1 pixels should decode");
     assert_eq!(actual, expected);
 }
+
+#[cfg(not(feature = "arith"))]
+#[test]
+fn unsupported_arithmetic_sof_returns_typed_unsupported_error() {
+    let seq = include_bytes!("../../../test-images/jpeg/arith/seq.jpg");
+    let err = JpegDecoder::new(ZCursor::new(seq.as_slice()))
+        .decode_headers()
+        .expect_err("SOF9 without arith feature must fail");
+    assert!(
+        matches!(
+            err,
+            DecodeErrors::Unsupported(UnsupportedSchemes::ExtendedSequentialDctArithmetic)
+        ),
+        "expected Unsupported(ExtendedSequentialDctArithmetic), got {err:?}"
+    );
+
+    let prog = include_bytes!("../../../test-images/jpeg/arith/prog.jpg");
+    let err = JpegDecoder::new(ZCursor::new(prog.as_slice()))
+        .decode_headers()
+        .expect_err("SOF10 without arith feature must fail");
+    assert!(
+        matches!(
+            err,
+            DecodeErrors::Unsupported(UnsupportedSchemes::ProgressiveDctArithmetic)
+        ),
+        "expected Unsupported(ProgressiveDctArithmetic), got {err:?}"
+    );
+}

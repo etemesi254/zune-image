@@ -3134,7 +3134,7 @@ where
             }
             // Start of Frame Segments not supported
             Marker::SOF(v) => {
-                let feature = UnsupportedSchemes::from_int(v);
+                let feature = UnsupportedSchemes::from_int(0xC0_u8.saturating_add(v));
 
                 if let Some(feature) = feature {
                     return Err(DecodeErrors::Unsupported(feature));
