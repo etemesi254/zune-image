@@ -58,27 +58,29 @@ struct EncoderFlags {
 /// the `zune-` family of image crates
 #[derive(Debug, Copy, Clone)]
 pub struct EncoderOptions {
-    width:       usize,
-    height:      usize,
-    colorspace:  ColorSpace,
-    quality:     u8,
-    depth:       BitDepth,
-    num_threads: u8,
-    effort:      u8,
-    flags:       EncoderFlags
+    width:            usize,
+    height:           usize,
+    colorspace:       ColorSpace,
+    quality:          u8,
+    depth:            BitDepth,
+    num_threads:      u8,
+    effort:           u8,
+    flags:            EncoderFlags,
+    intensity_target: Option<f32>
 }
 
 impl Default for EncoderOptions {
     fn default() -> Self {
         Self {
-            width:       0,
-            height:      0,
-            colorspace:  ColorSpace::RGB,
-            quality:     80,
-            depth:       BitDepth::Eight,
-            num_threads: 4,
-            effort:      4,
-            flags:       EncoderFlags::default()
+            width:            0,
+            height:           0,
+            colorspace:       ColorSpace::RGB,
+            quality:          80,
+            depth:            BitDepth::Eight,
+            num_threads:      4,
+            effort:           4,
+            flags:            EncoderFlags::default(),
+            intensity_target: None
         }
     }
 }
@@ -259,5 +261,42 @@ impl EncoderOptions {
     pub fn set_png_compression_level(mut self, value: PngCompression) -> Self {
         self.flags.png_compression_level = value;
         self
+    }
+}
+
+impl EncoderOptions {
+    /// The image's intensity target, in nits (cd/m²): how bright its
+    /// brightest value, 1.0 of a linear sample, is meant to be shown.
+    ///
+    /// `None`, the default, leaves each encoder to write its format's
+    /// default, if it writes one at all. Encoders whose format can record
+    /// it opt in: currently jpeg-xl, in its tone mapping fields.
+    pub const fn intensity_target(&self) -> Option<f32> {
+        self.intensity_target
+    }
+
+    /// Set the image's intensity target, in nits (cd/m²).
+    ///
+    /// A PQ image's code values are absolute, up to 10000 nits, so its
+    /// intensity target is 10000: a decoder tone mapping it for a dimmer
+    /// display reads the intensity target as the image's peak.
+    ///
+    /// Encoders that write it check that their format can hold the value,
+    /// and fail the encode where it cannot.
+    pub fn set_intensity_target(mut self, nits: f32) -> Self {
+        self.intensity_target = Some(nits);
+        self
+    }
+}
+
+#[cfg(test)]
+mod intensity_target_tests {
+    use crate::options::EncoderOptions;
+
+    #[test]
+    fn the_intensity_target_is_unset_until_set() {
+        assert_eq!(EncoderOptions::default().intensity_target(), None);
+        let o = EncoderOptions::default().set_intensity_target(10000.0);
+        assert_eq!(o.intensity_target(), Some(10000.0));
     }
 }
