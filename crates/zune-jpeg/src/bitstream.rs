@@ -466,7 +466,7 @@ impl BitStream for BitStreamHuffman {
             .ok_or_else(|| {
                 DecodeErrors::Format(format!("No huffman table for DC component: {dc_pos}"))
             })?
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| {
                 DecodeErrors::Format(format!(
                     "DC Huffman table at index {dc_pos} not initialized"
@@ -486,7 +486,7 @@ impl BitStream for BitStreamHuffman {
             .ok_or_else(|| {
                 DecodeErrors::Format(format!("No huffman table for AC component: {ac_pos}"))
             })?
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| {
                 DecodeErrors::Format(format!(
                     "AC Huffman table at index {ac_pos} not initialized"
@@ -505,7 +505,7 @@ impl BitStream for BitStreamHuffman {
             .ok_or_else(|| {
                 DecodeErrors::Format(format!("No huffman table for DC component: {dc_pos}"))
             })?
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| {
                 DecodeErrors::Format(format!(
                     "DC Huffman table at index {dc_pos} not initialized"
@@ -518,7 +518,7 @@ impl BitStream for BitStreamHuffman {
             .ok_or_else(|| {
                 DecodeErrors::Format(format!("No huffman table for AC component: {ac_pos}"))
             })?
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| {
                 DecodeErrors::Format(format!(
                     "AC Huffman table at index {ac_pos} not initialized"

@@ -68,7 +68,7 @@ impl Entropy {
                 let table = tables
                     .dc_huffman
                     .get(selector)
-                    .and_then(Option::as_ref)
+                    .and_then(Option::as_deref)
                     .ok_or(DecodeErrors::FormatStatic(
                         "Missing lossless JPEG Huffman table"
                     ))?;

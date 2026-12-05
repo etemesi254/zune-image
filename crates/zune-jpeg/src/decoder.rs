@@ -304,9 +304,9 @@ pub(crate) struct ICCChunk {
 #[derive(Clone)]
 pub(crate) struct EntropyTables {
     /// DC Huffman Tables with a maximum of 4 tables for each  component
-    pub(crate) dc_huffman:    [Option<HuffmanTable>; MAX_COMPONENTS],
+    pub(crate) dc_huffman:    [Option<Box<HuffmanTable>>; MAX_COMPONENTS],
     /// AC Huffman Tables with a maximum of 4 tables for each component
-    pub(crate) ac_huffman:    [Option<HuffmanTable>; MAX_COMPONENTS],
+    pub(crate) ac_huffman:    [Option<Box<HuffmanTable>>; MAX_COMPONENTS],
     /// Arithmetic coding initial conditioning parameters and statistics (has a default value)
     #[cfg(feature = "arith")]
     pub(crate) dc_arithmetic: [ArithDCTables; MAX_COMPONENTS],
@@ -4586,5 +4586,27 @@ mod planar_layout_helpers {
                     <= (component.width_stride + 8) * component.vertical_sample * 8
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod huffman_table_size_tests {
+    use zune_core::bytestream::ZCursor;
+
+    use super::{EntropyTables, JpegDecoder};
+    use crate::huffman::HuffmanTable;
+
+    #[test]
+    fn boxed_huffman_tables_keep_decoder_small() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<JpegDecoder<ZCursor<&[u8]>>>();
+        assert!(
+            core::mem::size_of::<EntropyTables>()
+                < core::mem::size_of::<HuffmanTable>()
+        );
+        assert!(
+            core::mem::size_of::<JpegDecoder<ZCursor<&[u8]>>>()
+                < 2 * core::mem::size_of::<HuffmanTable>()
+        );
     }
 }

@@ -10,6 +10,7 @@
 //!
 //! This file deals with decoding header information in a jpeg file
 //!
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -137,7 +138,7 @@ where
         // Parse the body in two passes so we never mutate `decoder` if the body
         // turns out to be malformed: first build all tables into a local Vec,
         // then commit them in a tight loop.
-        let mut new_tables: Vec<(u8, usize, HuffmanTable)> = Vec::new();
+        let mut new_tables: Vec<(u8, usize, Box<HuffmanTable>)> = Vec::new();
         while cursor.remaining() > 16 {
             // HT information
             let ht_info = cursor.read_u8()?;
@@ -180,7 +181,7 @@ where
             } else {
                 HuffmanTable::new(&num_symbols, symbols, dc_or_ac == 0, is_progressive)?
             };
-            new_tables.push((dc_or_ac, index, table));
+            new_tables.push((dc_or_ac, index, Box::new(table)));
         }
         if cursor.remaining() > 0 {
             return Err(DecodeErrors::FormatStatic("Bogus Huffman table definition"));
