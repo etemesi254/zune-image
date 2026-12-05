@@ -199,3 +199,68 @@ fn generic_upsampling_preserves_delayed_boundary_rows() {
         "delayed MCU-boundary rows differ by {delayed_max}"
     );
 }
+
+fn two_component_fixture() -> Vec<u8> {
+    let data = include_bytes!("../../../test-images/jpeg/tiny_non_interleaved_444.jpg");
+    // SOF0 at offset 158 has 3 components; keep the first 2 and drop the 3rd scan (at offset 661).
+    let sof = 158;
+    let third_sos = 661;
+    assert_eq!(&data[sof..sof + 4], &[0xFF, 0xC0, 0x00, 0x11]);
+    assert_eq!(data[sof + 9], 3);
+    assert_eq!(&data[third_sos..third_sos + 2], &[0xFF, 0xDA]);
+
+    let mut out = Vec::with_capacity(data.len() - 30);
+    out.extend_from_slice(&data[..sof]);
+    out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0E]);
+    out.extend_from_slice(&data[sof + 4..sof + 9]);
+    out.push(2);
+    out.extend_from_slice(&data[sof + 10..sof + 16]);
+    out.extend_from_slice(&data[sof + 19..third_sos]);
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    out
+}
+
+#[test]
+fn multiband_two_component_rejects_mismatched_output_colorspaces() {
+    let data = two_component_fixture();
+
+    for out_cs in [ColorSpace::RGB, ColorSpace::RGBA, ColorSpace::Luma] {
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(out_cs);
+        let err = JpegDecoder::new_with_options(ZCursor::new(data.as_slice()), options)
+            .decode()
+            .expect_err("MultiBand(2) must reject non-2-channel packed output");
+        match err {
+            DecodeErrors::Format(msg) => {
+                assert_eq!(
+                    msg,
+                    format!("Unimplemented colorspace mapping from MultiBand(2) to {out_cs:?}")
+                );
+            }
+            other => panic!("expected DecodeErrors::Format for {out_cs:?}, got {other:?}")
+        }
+    }
+
+    // 2-channel packed outputs and raw plane decoding keep working.
+    for out_cs in [
+        ColorSpace::LumaA,
+        ColorSpace::MultiBand(core::num::NonZeroU32::new(2).unwrap())
+    ] {
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(out_cs);
+        let pixels = JpegDecoder::new_with_options(ZCursor::new(data.as_slice()), options)
+            .decode()
+            .expect("MultiBand(2) should decode into 2-channel output");
+        assert_eq!(pixels.len(), 16 * 16 * 2);
+        assert!(pixels.iter().any(|&b| b != 0));
+    }
+
+    let mut raw_decoder = JpegDecoder::new(ZCursor::new(data.as_slice()));
+    raw_decoder.decode_headers().expect("decode_headers");
+    let mut raw = raw_decoder.raw_output();
+    let n = raw.num_components().expect("num_components");
+    assert_eq!(n, 2);
+    let layout = raw.layout().expect("raw layout");
+    let mut planes: Vec<Vec<u8>> = (0..n).map(|i| vec![0u8; layout[i].byte_size]).collect();
+    let mut refs: Vec<&mut [u8]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
+    raw.decode_into_planes(&mut refs)
+        .expect("raw_output should still decode MultiBand(2)");
+}
