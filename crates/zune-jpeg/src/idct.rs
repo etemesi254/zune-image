@@ -108,13 +108,10 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
     #[cfg(feature = "neon")]
     {
         if options.use_neon() {
-            debug!("Using vector integer IDCT");
-            // The full NEON IDCT is faster than the scalar 4x4 one. It never writes to
-            // its input, so a block with only the top-left 4x4 filled stays that way
-            // and the contract above holds.
+            debug!("Using vector integer 4x4 IDCT");
             return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
                 // SAFETY: `options.use_neon()` only returns true if neon is supported.
-                unsafe { neon::idct_neon(a, b, c) }
+                unsafe { neon::idct_neon_4x4(a, b, c) }
             };
         }
     }
@@ -122,8 +119,18 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
     scalar::idct4x4
 }
 
-pub fn choose_idct_1x1_func(_: &DecoderOptions) -> IDCTPtr {
-    // These are simple stores, no alternative implementation for now
+#[allow(unused_variables)]
+pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
+    #[cfg(target_arch = "aarch64")]
+    #[cfg(feature = "neon")]
+    {
+        if options.use_neon() {
+            return |a: &mut [i32; 64], b: &mut [i16], c: usize| {
+                // SAFETY: `options.use_neon()` only returns true if neon is supported.
+                unsafe { neon::idct_neon_1x1(a, b, c) }
+            };
+        }
+    }
     idct_int_1x1
 }
 
