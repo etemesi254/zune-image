@@ -366,6 +366,7 @@ mod marker;
 mod mcu;
 mod mcu_prog;
 mod misc;
+mod pipeline;
 #[cfg(test)]
 mod recovery_tests;
 mod scaled;
