@@ -3,12 +3,13 @@ pub const AFTER_HELP: &str =
 
 pub const BRIGHTEN_HELP: &str = "Brighten or darken an image.
 
-Range is between -255 to 255. 
--255 gives a black image, 255 gives a fully white image.
+The value is added to every sample as a fraction of the full range, so it works the
+same for 8 bit, 16 bit and float images. Range is between -1.0 and 1.0:
+-1.0 gives a black image, 1.0 gives a fully white image.
 
 USAGE EXAMPLES:
-  --brighten -32   (Darkens the image slightly)
-  --brighten 100   (Significantly brightens the image)";
+  --brighten -0.1  (Darkens the image slightly)
+  --brighten 0.4   (Significantly brightens the image)";
 
 pub const TRANSPOSE_HELP: &str = "Transpose an image.
 

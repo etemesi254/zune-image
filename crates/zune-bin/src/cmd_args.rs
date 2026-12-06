@@ -55,16 +55,16 @@ pub enum CmdImageFormats {
 }
 impl ValueEnum for CmdImageFormats {
     fn value_variants<'a>() -> &'a [Self] {
+        // formats that can be written; BMP and PSD can only be read
         &[
-            Self::Format(ImageFormat::BMP),
             Self::Format(ImageFormat::JPEG),
             Self::Format(ImageFormat::JPEG_XL),
             Self::Format(ImageFormat::HDR),
             Self::Format(ImageFormat::Farbfeld),
             Self::Format(ImageFormat::PNG),
             Self::Format(ImageFormat::PPM),
-            Self::Format(ImageFormat::PSD),
             Self::Format(ImageFormat::QOI),
+            Self::Format(ImageFormat::WEBP),
         ]
     }
 
@@ -74,12 +74,11 @@ impl ValueEnum for CmdImageFormats {
                 ImageFormat::JPEG => Some(PossibleValue::new("jpeg")),
                 ImageFormat::PNG => Some(PossibleValue::new("png")),
                 ImageFormat::PPM => Some(PossibleValue::new("ppm")),
-                ImageFormat::PSD => Some(PossibleValue::new("psd")),
                 ImageFormat::Farbfeld => Some(PossibleValue::new("farbfeld")),
                 ImageFormat::QOI => Some(PossibleValue::new("qoi")),
                 ImageFormat::JPEG_XL => Some(PossibleValue::new("jxl")),
                 ImageFormat::HDR => Some(PossibleValue::new("hdr")),
-                ImageFormat::BMP => Some(PossibleValue::new("bmp")),
+                ImageFormat::WEBP => Some(PossibleValue::new("webp")),
                 _ => None,
             },
         }

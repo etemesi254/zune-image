@@ -110,7 +110,7 @@ pub const OPTIONS: &[OptionSpec] = &[
     opt("rotate", Some(1), None, Operator, "-rotate degrees[<>]", "rotate clockwise, filling corners with -background", Partial("for angles that are not a multiple of 90, the canvas can be a pixel or two smaller")),
     opt("sample", Some(1), None, Operator, "-sample geometry", "resize by picking the nearest pixels", Full),
     opt("scale", Some(1), None, Operator, "-scale geometry", "resize by averaging (shrink) or repeating (enlarge) pixels", Partial("averages in linear light, ImageMagick averages the stored values")),
-    opt("sepia-tone", Some(1), None, Operator, "-sepia-tone threshold", "sepia toning", Partial("ImageMagick also increases the contrast afterwards, which is skipped")),
+    opt("sepia-tone", Some(1), None, Operator, "-sepia-tone threshold", "sepia toning", Partial("colors can differ from ImageMagick's by a few percent")),
     opt("sharpen", Some(1), None, Operator, "-sharpen radiusxsigma", "sharpen the image", Partial("only sigma is used, radius is derived from it")),
     opt("statistic", Some(2), None, Operator, "-statistic type geometry", "replace each pixel with a neighbourhood statistic", Partial("Median, Mean, Maximum, Minimum and Gradient only")),
     opt("threshold", Some(1), None, Operator, "-threshold value[%]", "black and white threshold", Partial("raw values are 16 bit (0-65535) as in a Q16 ImageMagick")),

@@ -57,7 +57,8 @@ pub fn parse_options(
         if let Some(indices) = args.indices_of(argument) {
             for idx in indices {
                 debug!("Parsed flip operation at {idx}");
-                parsed_ops.push((idx, Box::new(Flip::new(FlipDirection::Rotate180))));
+                // top to bottom, as documented and as in ImageMagick
+                parsed_ops.push((idx, Box::new(Flip::new(FlipDirection::Vertical))));
             }
         }
     } else if argument == "grayscale" {
@@ -337,7 +338,17 @@ pub fn parse_options(
         if let Some(indices) = args.indices_of(argument) {
             for idx in indices {
                 info!("Parsed ssim operation at {idx}");
-                parsed_ops.push((idx, Box::new(SsimDetection::new())));
+                // when the image goes to stdout, the score must not mix with it
+                let image_to_stdout = args
+                    .get_raw("out")
+                    .is_some_and(|mut outs| outs.any(|o| o == "-"));
+                parsed_ops.push((
+                    idx,
+                    Box::new(PrintSsim {
+                        ssim: SsimDetection::new(),
+                        to_stderr: image_to_stdout
+                    })
+                ));
             }
         }
     } else if argument == "average" {
@@ -549,5 +560,59 @@ fn parse_colorspace(s: &str) -> Result<ColorSpace, String> {
 
             Err(format!("Unknown or unsupported colorspace: '{s}'"))
         }
+    }
+}
+
+/// `--ssim`: measures the last two images, then prints the score
+struct PrintSsim {
+    ssim:      SsimDetection,
+    to_stderr: bool
+}
+
+impl OperationsTrait for PrintSsim {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        self.ssim.channel_mask_support()
+    }
+
+    fn name(&self) -> &'static str {
+        self.ssim.name()
+    }
+
+    fn operation_color_values(&self) -> zune_image::traits::OperationColorValues {
+        self.ssim.operation_color_values()
+    }
+
+    fn execute_impl(
+        &self, image: &mut zune_image::image::Image
+    ) -> Result<(), zune_image::errors::ImageErrors> {
+        self.ssim.execute_impl(image)
+    }
+
+    fn supported_colorspaces(&self) -> &'static [ColorSpace] {
+        self.ssim.supported_colorspaces()
+    }
+
+    fn supported_types(&self) -> &'static [zune_core::bit_depth::BitType] {
+        self.ssim.supported_types()
+    }
+
+    fn execute_multiple(
+        &self, images: &mut Vec<zune_image::image::Image>
+    ) -> Result<(), zune_image::errors::ImageErrors> {
+        self.ssim.execute_multiple(images)?;
+        let scores = self.ssim.get_output_ptr();
+        let scores = scores.lock().map_err(|_| {
+            zune_image::errors::ImageErrors::GenericStr("could not read the SSIM score")
+        })?;
+        if let Some((channels, mean)) = scores.as_ref() {
+            let channels: Vec<String> = channels.iter().map(|c| format!("{c:.6}")).collect();
+            let line = format!("SSIM: {mean:.6} (per channel: {})", channels.join(", "));
+            if self.to_stderr {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        }
+        Ok(())
     }
 }
