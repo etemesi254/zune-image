@@ -276,6 +276,13 @@ pub(crate) trait BitStream {
     /// Did we find a marker(RST/EOF) during decoding?
     fn marker(&mut self) -> &mut Option<Marker>;
 
+    /// Latch a marker discovered outside `refill` (e.g. via `get_marker`),
+    /// recording the currently buffered bits as the real-data frontier before
+    /// subsequent zero-padding.
+    fn latch_marker(&mut self, marker: Marker) {
+        *self.marker() = Some(marker);
+    }
+
     fn eob_run(&mut self) -> &mut i32;
 
     /// Tell us the bits left the two buffer
@@ -922,6 +929,13 @@ impl BitStream for BitStreamHuffman {
     #[inline(always)]
     fn marker(&mut self) -> &mut Option<Marker> {
         &mut self.marker
+    }
+    #[inline(always)]
+    fn latch_marker(&mut self, marker: Marker) {
+        self.marker = Some(marker);
+        if self.marker_bits.is_none() {
+            self.marker_bits = Some(self.bits_left);
+        }
     }
     #[inline(always)]
     fn eob_run(&mut self) -> &mut i32 {
