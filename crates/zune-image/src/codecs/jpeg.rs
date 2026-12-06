@@ -274,6 +274,32 @@ mod tests {
         #[cfg(feature = "metadata")]
         assert!(image.metadata.exif().is_some());
     }
+
+    /// EXIF written by the encoder must read back with the same values
+    #[test]
+    #[cfg(feature = "metadata")]
+    fn exif_survives_a_round_trip() {
+        use crate::codecs::ImageFormat;
+        use crate::image::Image;
+
+        let base = include_bytes!("../../../../test-images/jpeg/2029.jpg");
+        let original = Image::read(ZCursor::new(&base[..]), Default::default()).unwrap();
+        let encoded = original.write_to_vec(ImageFormat::JPEG).unwrap();
+        let decoded = Image::read(ZCursor::new(&encoded), Default::default()).unwrap();
+
+        let values = |image: &Image| -> Vec<(String, String)> {
+            image
+                .metadata
+                .exif()
+                .expect("exif")
+                .iter()
+                .map(|f| (f.tag.to_string(), f.display_value().to_string()))
+                .collect()
+        };
+        let before = values(&original);
+        assert!(before.iter().any(|(tag, value)| tag == "Software" && value.contains("GIMP")));
+        assert_eq!(values(&decoded), before);
+    }
 }
 // Okay I just need to really appreciate jpeg-encoder crate
 // it's well written and covers quite a lot of things really
@@ -357,18 +383,20 @@ impl EncoderTrait for JpegEncoder {
                     // explicit :)
                 } else if let Some(metadata) = &image.metadata.exif {
                     let mut writer = Writer::new();
-                    // write first tags for exif
-                    let mut buf = std::io::Cursor::new(b"Exif\x00\x00".to_vec());
-                    // set buffer position to be bytes written, to ensure we don't overwrite anything
-                    buf.set_position(6);
+                    // The writer's offsets count from the start of the stream, so the
+                    // TIFF data must start at position 0; the "Exif\0\0" header goes
+                    // in front of it afterwards.
+                    let mut tiff = std::io::Cursor::new(Vec::new());
 
                     for metadatum in metadata {
                         writer.push_field(metadatum);
                     }
-                    let result = writer.write(&mut buf, false);
+                    let result = writer.write(&mut tiff, false);
                     if result.is_ok() {
                         // add the exif tag to APP1 segment
-                        encoder.add_app_segment(1, buf.into_inner())?;
+                        let mut segment = b"Exif\x00\x00".to_vec();
+                        segment.extend_from_slice(tiff.get_ref());
+                        encoder.add_app_segment(1, segment)?;
                     } else {
                         warn!("Writing exif failed {:?}", result);
                     }
