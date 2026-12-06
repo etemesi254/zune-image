@@ -22,14 +22,18 @@ use crate::metadata::ImageMetadata;
 use crate::traits::{DecoderTrait, EncoderTrait};
 
 #[derive(Copy, Clone, Default)]
+/// PPM family (PPM, PGM, PAM, PFM) encoder, used through [`EncoderTrait`] or [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
 pub struct PPMEncoder {
     options: Option<EncoderOptions>
 }
 
 impl PPMEncoder {
+    /// An encoder with default options
     pub fn new() -> PPMEncoder {
         PPMEncoder { options: None }
     }
+    /// An encoder with the given options; the image's dimensions, depth and
+    /// colorspace are filled in when encoding
     pub fn new_with_options(options: EncoderOptions) -> PPMEncoder {
         PPMEncoder {
             options: Some(options)

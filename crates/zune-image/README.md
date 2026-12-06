@@ -1,133 +1,438 @@
-## Zune-image
+# zune-image
 
-An (opinionated) image library
+An image library that ties the `zune-` family of decoders, encoders and image
+operations together behind one `Image` type.
 
-This is the main library tying most of the `zune-` family of image
-decoders, encoders and image processors and image libraries
+- **One type for every image.** Grayscale or RGB, 8 bit, 16 bit or `f32`, still or
+  animated: all are an [`Image`], so code does not have to be generic over pixel
+  types.
+- **Fast.** The decoders are among the fastest available in Rust, and many
+  operations use SIMD and multiple threads.
+- **Safe.** The decoders are fuzz tested, and the only `unsafe` code is SIMD
+  intrinsics.
+- **Pick what you need.** Every format is a Cargo feature.
 
-## Supported formats
-
-| Format   | Library                                          | Decoding | Encoding          |
-|----------|--------------------------------------------------|----------|-------------------|
-| BMP      | [zune-bmp]                                       | Yes      | -                 |
-| Farbfeld | [zune-farbfeld]                                  | Yes      | Yes               |
-| HDR      | [zune-hdr]                                       | Yes      | Yes               |
-| JPEG     | [zune-jpeg] (decoder) , [jpeg-encoder] (encoder) | Yes      | Yes               |
-| JPEG-XL  | [zune-jpegxl] (encoder), [jxl-oxide]  (decoder)  | Yes      | Lossless only     | 
-| PNG      | [zune-png]                                       | Yes      | Yes               |
-| PPM      | [zune-ppm]                                       | Yes      | Yes               |
-| QOI      | [zune-qoi]                                       | Yes      | Yes               |
-| WEBP     | [image-webp]                                     | Yes      | Lossless VP8 Only |
-
-[zune-bmp]:https://crates.io/crates/zune-bmp
-
-[zune-farbfeld]:https://crates.io/crates/zune-farbfeld
-
-[zune-hdr]: https://crates.io/crates/zune-hdr
-
-[zune-jpeg]: https://crates.io/crates/zune-jpeg
-
-[zune-png]: https://crates.io/crates/zune-png
-
-[zune-ppm]: https://crates.io/crates/zune-ppm
-
-[zune-qoi]: https://crates.io/crates/zune-qoi
-
-[zune-jpegxl]: https://crates.io/crates/zune-jpegxl
-
-[jpeg-encoder]: https://crates.io/crates/jpeg-encoder
-
-[jxl-oxide]: https://crates.io/crates/jxl-oxide
-
-[image-webp]: https://github.com/image-rs/image-webp
-
-## Features
-
-### Image decoders and encoders
-
-Each image decoder and encoder can be disabled or enabled by toggling it's feature, e.g to only include
-jpeg decoding and encoding, one can use
+Image processing operations (resize, blur, crop, color adjustments, ...) live in
+the companion crate [zune-imageprocs], which works on the same `Image` type. The
+command line tool built on both is [zune-bin](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-bin).
 
 ```toml
-zune-image = { version = "0.5", default-features = false, features = ["jpeg"] }
+[dependencies]
+zune-image = "0.5"
+zune-imageprocs = "0.5" # optional, for image processing operations
 ```
 
-### Other features
+## Contents
 
-- `serde`: Enable serde support for serializing image metadata, adds `serde` as a dependency
-- `log`: Enable printing information via `log` crate
-- `simd`: Enable SIMD support for certain image operations,
-- this just enables explicitly written simd code, not compiler autovectorization which may generate simd
-- `threads`: Enables support for running some operations in multiple threads, if this is disabled, the library can run
-  in areas which lack support for threading e.g `wasm`
-- `image-formats`: Blanket feature to include all supported image formats
-- `metadata`: Enable parsing of exif data, adds `kamadak-exif` as a dependency
-- `all`: Enables all the above features
+- [Quick start](#quick-start)
+- [Formats](#formats)
+- [The `Image` type](#the-image-type)
+- [Pixels](#pixels)
+- [Reading and writing](#reading-and-writing)
+- [Metadata](#metadata)
+- [Channel masks](#channel-masks)
+- [Operations and pipelines](#operations-and-pipelines)
+- [Cargo features](#cargo-features)
 
-## `DecoderTrait`, `OperationsTrait` and `EncoderTrait`
-
-These traits encapsulate the main operations expected to be performed by an image library
-
-- `DecoderTrait`: Any item implementing this can decode an image into the library's `Image` representation
-- `OperationsTrait`: Any item implementing this can manipulate an `Image` modifying appropriate fields where necessary
-- `EncoderTrait`: Any item implementing this can take an `Image` and encode it to a desired function
-
-## Representation of images
-
-All images are represented as an `Image` struct, this doesn't matter if the image is Grayscale, RGB, animated or
-represented
-by `f32`, this allows easy interoperability and simpler api at the cost of a slightly complex internal API
-
-You can create images via the `from_` methods or read an image file via `Image.open`
-
-## Examples
-
-- Generating fractals, the same example as `image` crate
+## Quick start
 
 ```rust
 use zune_core::colorspace::ColorSpace;
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
 
-fn main() {
-    let img_x = 800;
-    let img_y = 800;
+fn main() -> Result<(), ImageErrors> {
+    // the format is detected from the file contents
+    let mut image = Image::open("photo.jpg")?;
+    println!("{:?} {:?} {:?}", image.dimensions(), image.colorspace(), image.depth());
 
-    let scale_x = 3.0 / img_x as f32;
-    let scale_y = 3.0 / img_y as f32;
-
-    let mut image = zune_image::image::Image::from_fn(img_x, img_y, ColorSpace::RGB, |y, x, px| {
-        let r = (0.3 * x as f32) as u8;
-        let b = (0.3 * y as f32) as u8;
-
-        // colorspace channels are three, so we must set three pixels
-        px[0] = r;
-        px[1] = 0;
-        px[2] = b;
-    });
-
-    // This may actually be combined with the function `from_fn` above.
-    // But it tries to match the image example given as much as possible
-    //
-    // we have to annotate our image is `u8` so that it works
-    image
-        .modify_pixels_mut::<u8, _>(|y, x, px| {
-            let cx = y as f32 * scale_x - 1.5;
-            let cy = x as f32 * scale_y - 1.5;
-
-            let c = num_complex::Complex::new(-0.4, 0.6);
-            let mut z = num_complex::Complex::new(cx, cy);
-
-            let mut i = 0;
-            while i < 255 && z.norm() <= 2.0 {
-                z = z * z + c;
-                i += 1;
-            }
-            // write it
-            *px[1] = i as u8;
-        })
-        .unwrap();
-
-    image.save("./fractals.jpg").unwrap();
+    // convert to grayscale, then save; the extension picks the format
+    image.convert_color(ColorSpace::Luma)?;
+    image.save("gray.png")?;
+    Ok(())
 }
 ```
 
+With [zune-imageprocs], operations become methods on the image through its
+`FilterExt` trait:
 
+```rust
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_imageprocs::resize::{ResizeDimensions, ResizeMethod};
+use zune_imageprocs::FilterExt;
+
+fn main() -> Result<(), ImageErrors> {
+    Image::open("photo.jpg")?
+        .resize(ResizeDimensions::FitWithin(800, 600), ResizeMethod::Lanczos3)?
+        .gaussian_blur(1.5)?
+        .save("small.jpg")?;
+    Ok(())
+}
+```
+
+## Formats
+
+| Format                  | Decoder          | Encoder                      | Feature     |
+|-------------------------|------------------|------------------------------|-------------|
+| JPEG                    | [zune-jpeg]      | [jpeg-encoder]               | `jpeg`      |
+| PNG                     | [zune-png]       | [zune-png]                   | `png`       |
+| WebP                    | [image-webp]     | [image-webp], lossless only  | `webp`      |
+| JPEG XL                 | [jxl-oxide]      | [zune-jpegxl], lossless only | `jpeg-xl`   |
+| QOI                     | [zune-qoi]       | [zune-qoi]                   | `qoi`       |
+| PPM, PGM, PBM, PAM, PFM | [zune-ppm]       | [zune-ppm]                   | `ppm`       |
+| Farbfeld                | [zune-farbfeld]  | [zune-farbfeld]              | `farbfeld`  |
+| Radiance HDR            | [zune-hdr]       | [zune-hdr]                   | `hdr`       |
+| BMP                     | [zune-bmp]       | -                            | `bmp`       |
+| PSD                     | [zune-psd]       | -                            | `psd`       |
+| HEIC                    | [zune-heic]      | -                            | `heic`      |
+| JPEG 2000               | [hayro-jpeg2000] | -                            | `jpeg_2000` |
+
+All of them are enabled by default. Formats are detected from the data, not the
+file name ([`ImageFormat::guess_format`]), and you can check at runtime what is
+compiled in with [`ImageFormat::has_decoder`] and [`ImageFormat::has_encoder`].
+
+Your own formats can be plugged in with [`register_decoder`] and
+`ImageFormat::Custom`, after which `Image::open` and friends handle them like the
+built-in ones.
+
+## The `Image` type
+
+An [`Image`] has
+
+- a **colorspace** (`RGB`, `RGBA`, `Luma`, `CMYK`, `YCbCr`, `HSL`, ...) that says
+  how many channels it has and what they mean,
+- a **bit depth**: `u8`, `u16` or `f32` samples,
+- one or more **frames**; images with more than one are animated, and
+  operations apply to every frame,
+- **metadata**: EXIF, an ICC profile, the transfer characteristics, and the
+  alpha state.
+
+Pixels are stored **planar**: every channel is its own buffer, so an RGB image
+holds a red, a green and a blue plane rather than interleaved `RGBRGB...`
+triplets. Most image operations are simpler and faster on planes, and
+interleaved data is converted when an image is created or encoded.
+
+Colorspace and depth conversions are built in:
+
+```rust
+use zune_core::bit_depth::BitDepth;
+use zune_core::colorspace::ColorSpace;
+use zune_image::image::Image;
+
+let mut image = Image::fill(128_u8, ColorSpace::RGB, 64, 48);
+
+image.convert_color(ColorSpace::RGBA).unwrap(); // adds an opaque alpha channel
+image.convert_depth(BitDepth::Sixteen).unwrap(); // 0..=255 becomes 0..=65535
+
+assert_eq!(image.colorspace(), ColorSpace::RGBA);
+assert_eq!(image.depth(), BitDepth::Sixteen);
+```
+
+## Pixels
+
+Create an image from interleaved pixels, a function, or a constant:
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::image::Image;
+
+// interleaved data, e.g. from another library: RGBRGB...
+let pixels = vec![0_u8; 32 * 16 * 3];
+let from_pixels = Image::from_u8(&pixels, 32, 16, ColorSpace::RGB);
+
+// a gradient; the closure gets the row (y), the column (x) and the pixel
+let gradient = Image::from_fn::<u8, _>(256, 64, ColorSpace::RGB, |_y, x, px| {
+    px[0] = x as u8; // red increases to the right
+    px[1] = 0;
+    px[2] = 255 - x as u8;
+});
+
+let white = Image::fill(1.0_f32, ColorSpace::Luma, 8, 8);
+```
+
+Read pixels one at a time with [`Image::pixels`], or work on whole channels,
+which is much faster:
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::image::Image;
+
+let mut image = Image::fill(100_u8, ColorSpace::RGB, 4, 4);
+
+// pixel by pixel
+for (y, x, pixel) in image.pixels::<u8>().unwrap() {
+    assert_eq!(&pixel[..3], &[100, 100, 100], "at {x},{y}");
+}
+
+// channel by channel: brighten every color channel (`true` leaves alpha alone)
+for channel in image.channels_mut(true) {
+    for sample in channel.reinterpret_as_mut::<u8>().unwrap() {
+        *sample = sample.saturating_add(50);
+    }
+}
+
+// or get interleaved data back out
+assert!(image.flatten_to_u8()[0].iter().all(|&s| s == 150));
+```
+
+For heavier per-pixel work, [`Image::par_process_regions`] splits the image into
+horizontal strips and processes them on multiple threads.
+
+## Reading and writing
+
+### Reading
+
+The format is always detected from the data, so the same calls read every
+format. Anything that is `BufRead + Seek` can be read from:
+
+```rust
+use std::fs::File;
+use std::io::BufReader;
+
+use zune_core::bytestream::ZCursor;
+use zune_core::options::DecoderOptions;
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+
+fn main() -> Result<(), ImageErrors> {
+    // a file path
+    let from_path = Image::open("photo.jpg")?;
+
+    // bytes in memory: a Vec<u8>, a &[u8] (e.g. from include_bytes!), a download, ...
+    let bytes: Vec<u8> = std::fs::read("photo.png")?;
+    let from_bytes = Image::read(ZCursor::new(&bytes), DecoderOptions::default())?;
+    let slice: &[u8] = &bytes;
+    let from_slice = Image::read(ZCursor::new(slice), DecoderOptions::default())?;
+
+    // an open file, or any other reader that can seek
+    let file = BufReader::new(File::open("photo.webp")?);
+    let from_reader = Image::read(file, DecoderOptions::default())?;
+    let cursor = std::io::Cursor::new(bytes);
+    let from_cursor = Image::read(cursor, DecoderOptions::default())?;
+
+    // standard input cannot seek, so read it into memory first
+    let mut stdin = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::stdin(), &mut stdin)?;
+    let from_stdin = Image::read(ZCursor::new(&stdin), DecoderOptions::default())?;
+    Ok(())
+}
+```
+
+- **Untrusted input:** decoder options set limits, and the `*_with_options`
+  variants take them:
+  `Image::open_with_options(path, DecoderOptions::default().set_max_width(10_000).set_max_height(10_000))`.
+- **Only the dimensions and format:** [`decode_info`] reads the headers without
+  decoding the pixels.
+- **A URL:** with the `web` feature, [`Image::open_web`] downloads and decodes an
+  image.
+
+### Writing
+
+| Method                                                                  | Writes to                                      | Format                                                |
+|-------------------------------------------------------------------------|------------------------------------------------|-------------------------------------------------------|
+| `save(path)` / `save_with_options(path, options)`                       | a file                                         | from the extension (any case)                         |
+| `save_to(path, format)` / `save_to_with_options(path, format, options)` | a file                                         | given                                                 |
+| `write_to_vec(format)` / `write_to_vec_with_options(format, options)`   | a new `Vec<u8>`                                | given                                                 |
+| `encode(format, sink)` / `encode_with_options(format, options, sink)`   | any writer: a file, a `Vec<u8>`, a socket, ... | given                                                 |
+| `write_with_encoder(encoder, sink)`                                     | any writer                                     | the encoder's, configured however that encoder allows |
+
+The `*_with_options` variants take [`EncoderOptions`]: the quality, the effort,
+progressive JPEG, whether to strip metadata, and the number of threads.
+
+```rust
+use zune_core::options::EncoderOptions;
+use zune_image::codecs::ImageFormat;
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+
+fn main() -> Result<(), ImageErrors> {
+    let image = Image::open("photo.png")?;
+
+    // to a file: the extension picks the format, or name it
+    image.save("copy.jpg")?;
+    image.save_to("copy.data", ImageFormat::QOI)?;
+
+    // with options
+    let options = EncoderOptions::default()
+        .set_quality(85)
+        .set_jpeg_encode_progressive(true)
+        .set_strip_metadata(true);
+    image.save_with_options("web.jpg", options)?;
+
+    // to memory
+    let png: Vec<u8> = image.write_to_vec(ImageFormat::PNG)?;
+    let jpeg = image.write_to_vec_with_options(ImageFormat::JPEG, options)?;
+
+    // to anything that can be written to
+    let mut out = std::io::BufWriter::new(std::fs::File::create("copy.webp")?);
+    image.encode(ImageFormat::WEBP, &mut out)?;
+    Ok(())
+}
+```
+
+When a format cannot store the image's depth or colorspace (16 bit to JPEG,
+say), the encoder converts a copy; the image itself is not changed. Saving to a
+format without an encoder fails before the file is created or truncated.
+
+## Metadata
+
+```rust
+use zune_image::image::Image;
+
+let mut image = Image::open("photo.jpg").unwrap();
+let metadata = image.metadata();
+
+// EXIF fields, parsed by kamadak-exif (`metadata` feature)
+if let Some(fields) = metadata.exif() {
+    for field in fields {
+        println!("{}: {}", field.tag, field.display_value());
+    }
+}
+
+// the ICC profile, as raw bytes
+if let Some(icc) = metadata.icc_chunk() {
+    println!("ICC profile of {} bytes", icc.len());
+}
+
+// metadata is written back when encoding; remove what you don't want to keep
+image.metadata_mut().remove_icc_chunk();
+```
+
+## Channel masks
+
+A channel mask limits operations to some channels, like ImageMagick's
+`-channel`. Operations that change the image's shape (resize, crop, rotate, ...)
+still apply to every channel.
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::channel_mask::ChannelMask;
+use zune_image::image::Image;
+
+let mut image = Image::fill(10_u8, ColorSpace::RGB, 4, 4);
+
+// only the green channel
+image.set_channel_mask(ChannelMask::parse("G").unwrap());
+image.apply_with_channel_mask(|image| {
+    // stand-in for an operation that changes every channel
+    for channel in image.channels_mut(false) {
+        channel.reinterpret_as_mut::<u8>().unwrap().fill(200);
+    }
+    Ok::<(), ()>(())
+}).unwrap();
+
+let pixel = image.pixels::<u8>().unwrap().next().unwrap().2;
+assert_eq!(&pixel[..3], &[10, 200, 10]);
+```
+
+Operations from zune-imageprocs honour the mask on their own. `ChannelMask::parse`
+accepts letters (`"RGB"`, `"CMYK"`, `"A"`), names (`"red"`, `"alpha"`, `"all"`)
+and channel numbers (`"0,2"`). Alpha is only changed by filters that normally
+skip it (like invert) when the mask names it explicitly.
+
+## Operations and pipelines
+
+Three traits connect everything:
+
+- [`DecoderTrait`] turns encoded data into an `Image`,
+- [`OperationsTrait`] changes an `Image`; every operation in zune-imageprocs
+  implements it, and so can your own,
+- [`EncoderTrait`] turns an `Image` into encoded data.
+
+An operation is run with `execute`, which returns an error if the operation does
+not support the image's colorspace or depth, and otherwise runs it, honouring the
+channel mask. A [`Pipeline`] queues images (or decoders) and operations, and runs
+every operation on every image:
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_image::pipelines::Pipeline;
+use zune_image::traits::OperationsTrait;
+use zune_imageprocs::blur::Blur;
+use zune_imageprocs::invert::Invert;
+
+fn main() -> Result<(), ImageErrors> {
+    // one operation on one image
+    let mut image = Image::fill(40_u8, ColorSpace::RGB, 64, 64);
+    Blur::new(2.0).execute(&mut image)?;
+
+    // several operations on several images
+    let mut pipeline = Pipeline::new();
+    pipeline.chain_image(image);
+    pipeline.chain_image(Image::fill(200_u8, ColorSpace::Luma, 32, 32));
+    pipeline.chain_operations(Box::new(Invert::new()));
+    pipeline.chain_operations(Box::new(Blur::new(1.0)));
+    pipeline.advance_to_end()?;
+
+    for image in pipeline.images() {
+        println!("{:?}", image.dimensions());
+    }
+    Ok(())
+}
+```
+
+Images of the same size, depth and colorspace can also be added and subtracted
+with `+` and `-`.
+
+## Cargo features
+
+All features are enabled by default (`all`). To keep only what you use:
+
+```toml
+zune-image = { version = "0.5", default-features = false, features = ["jpeg", "png", "threads", "simd"] }
+```
+
+| Feature                                                                                              | What it adds                                                                            |
+|------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `jpeg`, `png`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000` | The format (see [Formats](#formats))                                                    |
+| `common_formats`                                                                                     | `jpeg`, `png`, `webp` and `bmp`                                                         |
+| `extra_formats`                                                                                      | All the other formats                                                                   |
+| `image_formats`                                                                                      | All formats                                                                             |
+| `threads`                                                                                            | Multi-threaded JPEG XL decoding and encoding, and multi-threaded copies of large images |
+| `simd`                                                                                               | Explicit SIMD code paths (AVX2 and SSE4.1 on x86, chosen at runtime)                    |
+| `metadata`                                                                                           | EXIF parsing and writing, via [kamadak-exif]                                            |
+| `uhdr`                                                                                               | Ultra HDR JPEGs (with a gain map) are decoded with the gain map applied, as 8 bit RGB   |
+| `serde-support`                                                                                      | `serde` serialization of image metadata                                                 |
+| `log`                                                                                                | Diagnostics via the [log] crate                                                         |
+| `web`                                                                                                | [`Image::open_web`], via [ureq]                                                         |
+| `all`                                                                                                | Everything above except `web` (the default)                                             |
+
+## License
+
+Licensed under any of MIT, Apache 2.0 or Zlib, at your option.
+
+[`Image`]: https://docs.rs/zune-image/latest/zune_image/image/struct.Image.html
+[`Image::pixels`]: https://docs.rs/zune-image/latest/zune_image/image/struct.Image.html#method.pixels
+[`Image::par_process_regions`]: https://docs.rs/zune-image/latest/zune_image/image/struct.Image.html#method.par_process_regions
+[`Image::open_web`]: https://docs.rs/zune-image/latest/zune_image/image/struct.Image.html#method.open_web
+[`decode_info`]: https://docs.rs/zune-image/latest/zune_image/utils/fn.decode_info.html
+[`EncoderOptions`]: https://docs.rs/zune-core/latest/zune_core/options/struct.EncoderOptions.html
+[`ImageFormat::guess_format`]: https://docs.rs/zune-image/latest/zune_image/codecs/enum.ImageFormat.html#method.guess_format
+[`ImageFormat::has_decoder`]: https://docs.rs/zune-image/latest/zune_image/codecs/enum.ImageFormat.html#method.has_decoder
+[`ImageFormat::has_encoder`]: https://docs.rs/zune-image/latest/zune_image/codecs/enum.ImageFormat.html#method.has_encoder
+[`register_decoder`]: https://docs.rs/zune-image/latest/zune_image/codecs/fn.register_decoder.html
+[`DecoderTrait`]: https://docs.rs/zune-image/latest/zune_image/traits/trait.DecoderTrait.html
+[`OperationsTrait`]: https://docs.rs/zune-image/latest/zune_image/traits/trait.OperationsTrait.html
+[`EncoderTrait`]: https://docs.rs/zune-image/latest/zune_image/traits/trait.EncoderTrait.html
+[`Pipeline`]: https://docs.rs/zune-image/latest/zune_image/pipelines/struct.Pipeline.html
+[zune-imageprocs]: https://crates.io/crates/zune-imageprocs
+[zune-jpeg]: https://crates.io/crates/zune-jpeg
+[zune-png]: https://crates.io/crates/zune-png
+[zune-qoi]: https://crates.io/crates/zune-qoi
+[zune-ppm]: https://crates.io/crates/zune-ppm
+[zune-farbfeld]: https://crates.io/crates/zune-farbfeld
+[zune-hdr]: https://crates.io/crates/zune-hdr
+[zune-bmp]: https://crates.io/crates/zune-bmp
+[zune-psd]: https://crates.io/crates/zune-psd
+[zune-heic]: https://crates.io/crates/zune-heic
+[zune-jpegxl]: https://crates.io/crates/zune-jpegxl
+[jpeg-encoder]: https://crates.io/crates/jpeg-encoder
+[jxl-oxide]: https://crates.io/crates/jxl-oxide
+[image-webp]: https://crates.io/crates/image-webp
+[hayro-jpeg2000]: https://crates.io/crates/hayro-jpeg2000
+[kamadak-exif]: https://crates.io/crates/kamadak-exif
+[log]: https://crates.io/crates/log
+[ureq]: https://crates.io/crates/ureq

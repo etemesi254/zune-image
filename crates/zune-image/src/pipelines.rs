@@ -133,6 +133,7 @@ impl Pipeline {
         self.operations.push(operations);
         self
     }
+    /// Return all images in the workflow
     pub fn images(&self) -> &[Image] {
         self.image.as_ref()
     }

@@ -246,14 +246,18 @@ impl From<zune_png::error::PngDecodeErrors> for ImageErrors {
 }
 
 #[derive(Default)]
+/// PNG encoder, used through [`EncoderTrait`] or [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
 pub struct PngEncoder {
     options: Option<EncoderOptions>,
 }
 
 impl PngEncoder {
+    /// An encoder with default options
     pub fn new() -> PngEncoder {
         PngEncoder::default()
     }
+    /// An encoder with the given options; the image's dimensions, depth and
+    /// colorspace are filled in when encoding
     pub fn new_with_options(options: EncoderOptions) -> PngEncoder {
         PngEncoder {
             options: Some(options),

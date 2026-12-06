@@ -212,6 +212,11 @@ pub fn swizzle_channels<T: Copy + Default + 'static>(
     }
 }
 
+/// Read the headers of an encoded image without decoding its pixels.
+///
+/// Returns the dimensions, colorspace, depth, format and other metadata, or `None`
+/// if the format is unknown, its decoder is not compiled in, or the headers
+/// cannot be read.
 pub fn decode_info<T: ZByteReaderTrait + BufRead + Seek>(bytes: T) -> Option<ImageMetadata> {
     match crate::codecs::guess_format(bytes) {
         None => None,

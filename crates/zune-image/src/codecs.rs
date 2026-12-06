@@ -68,6 +68,11 @@ type DecoderFactory = for<'a> fn(
     DecoderOptions,
 ) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors>;
 
+/// A reader that a decoder can take ownership of, boxed.
+///
+/// Implemented for every type that implements [`ZByteReaderTrait`], [`BufRead`]
+/// and [`Seek`], such as [`ZCursor`] and [`std::io::Cursor`]. Decoder factories
+/// passed to [`register_decoder`] receive their input as one.
 pub trait BoxableReader: ZByteReaderTrait + BufRead + Seek {}
 impl<T: ZByteReaderTrait + BufRead + Seek> BoxableReader for T {}
 static REGISTRY: LazyLock<RwLock<HashMap<ImageFormat, DecoderFactory>>> = LazyLock::new(|| {
@@ -200,6 +205,8 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
+    /// Whether a decoder for this format is available: compiled in through its
+    /// Cargo feature, or registered with [`register_decoder`]
     pub fn has_decoder(self) -> bool {
         #[cfg(feature = "jpeg-xl")]
         {
@@ -220,6 +227,15 @@ impl ImageFormat {
         }
         return self.decoder(Cursor::new(&[])).is_ok();
     }
+    /// A decoder for this format reading from `data`, with default options.
+    ///
+    /// The data is not checked: use [`guess_format`](Self::guess_format) to find
+    /// the format first. [`Image::read`] does both in one call.
+    ///
+    /// # Errors
+    /// [`ImageErrors::ImageDecoderNotIncluded`] if the format's feature is not
+    /// enabled, [`ImageErrors::ImageDecoderNotImplemented`] for
+    /// [`ImageFormat::Unknown`], or an error from the decoder itself.
     pub fn decoder<'a, T>(&self, data: T) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors>
     where
         T: ZByteReaderTrait + 'a + BufRead + Seek,
@@ -227,6 +243,7 @@ impl ImageFormat {
         self.decoder_with_options(data, DecoderOptions::default())
     }
 
+    /// Like [`decoder`](Self::decoder), with decoder options such as size limits
     pub fn decoder_with_options<'a, T>(
         &self, data: T, options: DecoderOptions,
     ) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors>
@@ -271,6 +288,34 @@ impl ImageFormat {
             _ => false,
         }
     }
+    /// Encode `image` in this format into `sink` (a `Vec<u8>`, a file, ...).
+    ///
+    /// `encoder_options` sets things like the quality and effort; the image's
+    /// dimensions, depth and colorspace are filled in from the image. If the
+    /// format cannot store the image's depth or colorspace, a converted copy is
+    /// encoded and the image itself is left unchanged.
+    ///
+    /// # Returns
+    /// The number of bytes written.
+    ///
+    /// # Errors
+    /// [`ImgEncodeErrors::NoEncoderForFormat`] if the format has no encoder or
+    /// its feature is not enabled, or an error from the encoder.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_core::options::EncoderOptions;
+    /// use zune_image::codecs::ImageFormat;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 64, 64);
+    /// let mut jpeg = Vec::new();
+    /// ImageFormat::JPEG
+    ///     .encode(&image, EncoderOptions::default().set_quality(90), &mut jpeg)
+    ///     .unwrap();
+    /// assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+    /// ```
     pub fn encode<T: ZByteWriterTrait>(
         &self, image: &Image, encoder_options: EncoderOptions, sink: T,
     ) -> Result<usize, ImageErrors> {
@@ -340,6 +385,23 @@ impl ImageFormat {
         ))
     }
 
+    /// Detect the format of encoded data from its first bytes.
+    ///
+    /// The same as the free function [`guess_format`](crate::codecs::guess_format).
+    ///
+    /// # Returns
+    /// The format and the reader, positioned back at the start, or `None` if the
+    /// data is not in a known format.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::bytestream::ZCursor;
+    /// use zune_image::codecs::ImageFormat;
+    ///
+    /// let png_signature = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    /// let (format, _) = ImageFormat::guess_format(ZCursor::new(&png_signature)).unwrap();
+    /// assert_eq!(format, ImageFormat::PNG);
+    /// ```
     pub fn guess_format<T>(bytes: T) -> Option<(ImageFormat, T)>
     where
         T: ZByteReaderTrait,
@@ -347,6 +409,20 @@ impl ImageFormat {
         guess_format(bytes)
     }
 
+    /// The format to encode to for a file extension, without the dot (`"png"`,
+    /// `"jpg"`, `"jxl"`, ...), as used by [`Image::save`].
+    ///
+    /// Returns `None` for unknown extensions and for formats whose encoder is
+    /// not compiled in. Extensions are matched as given, so pass them in lower
+    /// case.
+    ///
+    /// ```
+    /// use zune_image::codecs::ImageFormat;
+    ///
+    /// assert_eq!(ImageFormat::encoder_for_extension("jpg"), Some(ImageFormat::JPEG));
+    /// assert_eq!(ImageFormat::encoder_for_extension("pgm"), Some(ImageFormat::PPM));
+    /// assert_eq!(ImageFormat::encoder_for_extension("bmp"), None); // decode only
+    /// ```
     #[allow(unreachable_code)]
     pub fn encoder_for_extension<P: AsRef<str>>(extension: P) -> Option<ImageFormat> {
         match extension.as_ref() {
@@ -437,9 +513,39 @@ impl Image {
     /// image.save("hello.jpg").unwrap();
     /// ```
     pub fn save<P: AsRef<Path>>(&self, file: P) -> Result<(), ImageErrors> {
+        self.save_with_options(file, EncoderOptions::default())
+    }
+
+    /// Save the image to a file with encoder options, using the extension to
+    /// determine the format.
+    ///
+    /// The options set things like the quality, effort or whether to keep
+    /// metadata; see [`EncoderOptions`]. The extension is matched without regard
+    /// to case, so `photo.JPG` is a JPEG.
+    ///
+    /// # Errors
+    /// If the path has no extension, the extension has no encoder, or encoding or
+    /// writing fails.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_core::options::EncoderOptions;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 640, 480);
+    /// let options = EncoderOptions::default()
+    ///     .set_quality(90)
+    ///     .set_strip_metadata(true);
+    /// image.save_with_options("photo.jpg", options).unwrap();
+    /// ```
+    pub fn save_with_options<P: AsRef<Path>>(
+        &self, file: P, options: EncoderOptions,
+    ) -> Result<(), ImageErrors> {
         if let Some(ext) = file.as_ref().extension() {
-            if let Some(format) = ImageFormat::encoder_for_extension(ext.to_string_lossy()) {
-                self.save_to(file, format)
+            let ext = ext.to_string_lossy().to_ascii_lowercase();
+            if let Some(format) = ImageFormat::encoder_for_extension(&ext) {
+                self.save_to_with_options(file, format, options)
             } else {
                 let msg = format!("No encoder for extension {ext:?}");
 
@@ -487,6 +593,26 @@ impl Image {
     /// }
     /// ```
     pub fn save_to<P: AsRef<Path>>(&self, file: P, format: ImageFormat) -> Result<(), ImageErrors> {
+        self.save_to_with_options(file, format, EncoderOptions::default())
+    }
+
+    /// Save the image to a file in the given format, with encoder options.
+    ///
+    /// See [`save_with_options`](Self::save_with_options) for the options, and
+    /// [`save_to`](Self::save_to) for how depth and colorspace are handled.
+    ///
+    /// # Errors
+    /// If the format has no encoder (nothing is written then), or encoding or
+    /// writing fails.
+    pub fn save_to_with_options<P: AsRef<Path>>(
+        &self, file: P, format: ImageFormat, options: EncoderOptions,
+    ) -> Result<(), ImageErrors> {
+        // check first, so an existing file is not truncated for nothing
+        if !format.has_encoder() {
+            return Err(ImageErrors::EncodeErrors(
+                ImgEncodeErrors::NoEncoderForFormat(format),
+            ));
+        }
         // open a file for which we will write directly to
         let mut file = std::io::BufWriter::new(
             std::fs::OpenOptions::new()
@@ -495,7 +621,9 @@ impl Image {
                 .truncate(true)
                 .open(file)?,
         );
-        self.encode(format, &mut file)?;
+        self.encode_with_options(format, options, &mut file)?;
+        // surface write errors instead of losing them when the writer is dropped
+        std::io::Write::flush(&mut file)?;
         Ok(())
     }
 
@@ -518,7 +646,7 @@ impl Image {
     /// use zune_image::codecs::ImageFormat;
     /// use zune_image::image::Image;
     /// // create an image using from fn, to generate a gradient image
-    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|x,y,px|{
+    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|y,x,px|{
     ///         let r = (0.3 * x as f32) as u8;
     ///         let b = (0.3 * y as f32) as u8;
     ///         px[0] = r;
@@ -528,9 +656,34 @@ impl Image {
     /// let contents = image.write_to_vec(ImageFormat::QOI).unwrap();
     /// ```
     pub fn write_to_vec(&self, format: ImageFormat) -> Result<Vec<u8>, ImageErrors> {
+        self.write_to_vec_with_options(format, EncoderOptions::default())
+    }
+
+    /// Encode the image in memory with encoder options, returning the encoded
+    /// bytes.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_core::options::EncoderOptions;
+    /// use zune_image::codecs::ImageFormat;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 64, 64);
+    /// let small = image
+    ///     .write_to_vec_with_options(ImageFormat::JPEG, EncoderOptions::default().set_quality(30))
+    ///     .unwrap();
+    /// let large = image
+    ///     .write_to_vec_with_options(ImageFormat::JPEG, EncoderOptions::default().set_quality(95))
+    ///     .unwrap();
+    /// assert!(small.len() < large.len());
+    /// ```
+    pub fn write_to_vec_with_options(
+        &self, format: ImageFormat, options: EncoderOptions,
+    ) -> Result<Vec<u8>, ImageErrors> {
         if format.has_encoder() {
             let mut sink = vec![];
-            self.encode(format, &mut sink)?;
+            self.encode_with_options(format, options, &mut sink)?;
             Ok(sink)
             // encode
         } else {
@@ -561,7 +714,7 @@ impl Image {
     /// let encoder = JpegEncoder::new();
     ///
     /// // create an image using from fn, to generate a gradient image
-    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|x,y,px|{
+    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|y,x,px|{
     ///         let r = (0.3 * x as f32) as u8;
     ///         let b = (0.3 * y as f32) as u8;
     ///         px[0] = r;
@@ -666,17 +819,18 @@ impl Image {
     ) -> Result<usize, ImageErrors> {
         self.encode_with_options(format, EncoderOptions::default(), sink)
     }
-    /// Encode to a generic sink an image of a specific format
+    /// Encode the image into any sink (a `Vec<u8>`, a file, a socket, ...) with
+    /// encoder options
     ///
     /// # Arguments
     ///
     ///  - format: The image format to write to sink
-    ///  - sink: An encapsulation of where we will be sending data to
-    ///  - encoder_options: Custom options used for encoding
-    /// # Returns
-    ///  - The size of bytes written to sink or an error if it occurs
+    ///  - encoder_options: Options such as the quality, see [`EncoderOptions`]
+    ///  - sink: Where the encoded data goes
     ///
-    fn encode_with_options<T: ZByteWriterTrait>(
+    /// # Returns
+    ///  - The number of bytes written to sink
+    pub fn encode_with_options<T: ZByteWriterTrait>(
         &self, format: ImageFormat, encoder_options: EncoderOptions, sink: T,
     ) -> Result<usize, ImageErrors> {
         format.encode(self, encoder_options, sink)
@@ -797,6 +951,7 @@ where
     None
 }
 
+/// Whether `data` starts like a WebP file (a `RIFF` container of type `WEBP`)
 pub fn is_webp(data: &[u8]) -> bool {
     // WebP files are at least 12 bytes long
     if data.len() < 12 {

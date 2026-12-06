@@ -1,3 +1,6 @@
+//! JPEG 2000 decoding support, via [hayro-jpeg2000](hayro_jpeg2000)
+//!
+//! Both JP2 files and raw codestreams are read. There is no encoder.
 #![cfg(feature = "jpeg_2000")]
 
 use crate::errors::ImageErrors;
@@ -10,6 +13,7 @@ use zune_core::bytestream::{ZByteReaderTrait, ZReader};
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 
+/// JPEG 2000 decoder, used through [`DecoderTrait`]
 pub struct Jpeg2000Decoder<T: ZByteReaderTrait> {
     decoder: ZReader<T>,
     options: DecoderOptions,
@@ -18,9 +22,11 @@ pub struct Jpeg2000Decoder<T: ZByteReaderTrait> {
     colorspace: ColorSpace,
 }
 impl<T: ZByteReaderTrait> Jpeg2000Decoder<T> {
+    /// A decoder reading from `data`, with default options
     pub fn new(data: T) -> Self {
         Jpeg2000Decoder::new_with_options(data, DecoderOptions::default())
     }
+    /// A decoder reading from `data`, with options such as size limits
     pub fn new_with_options(data: T, decoder_options: DecoderOptions) -> Self {
         Jpeg2000Decoder {
             decoder: ZReader::new(data),

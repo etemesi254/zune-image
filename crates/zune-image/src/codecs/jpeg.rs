@@ -493,6 +493,11 @@ where
     }
 }
 
+/// Ultra HDR support (the `uhdr` feature).
+///
+/// An Ultra HDR JPEG holds a normal image plus a gain map that brightens it on HDR
+/// displays. With the feature enabled, decoding such a JPEG applies the gain map
+/// and returns the tone mapped result as an 8 bit RGB image.
 #[cfg(feature = "uhdr")]
 pub mod uhdr {
     use crate::codecs::ImageFormat;

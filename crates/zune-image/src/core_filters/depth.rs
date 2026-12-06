@@ -100,6 +100,7 @@ pub struct Depth {
 }
 
 impl Depth {
+    /// An operation converting images to the bit depth `depth`
     pub fn new(depth: BitDepth) -> Depth {
         Depth { depth }
     }

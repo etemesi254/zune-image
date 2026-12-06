@@ -23,10 +23,15 @@ mod exif;
 /// or it's not
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum AlphaState {
+    /// The color channels have been multiplied by alpha
     PreMultiplied,
+    /// The color channels are independent of alpha (straight alpha), as most
+    /// formats store them
     NonPreMultiplied,
 }
 
+/// The gain map of an Ultra HDR image, kept in the metadata when decoding.
+/// Its contents are not public yet.
 #[derive(Debug, Clone)]
 pub struct GainMapImage {
     pub(crate) width: usize,
@@ -195,17 +200,24 @@ impl ImageMetadata {
         self.format
     }
 
+    /// Whether the color channels are premultiplied by alpha
     pub const fn alpha(&self) -> AlphaState {
         self.alpha
     }
+    /// Whether [`alpha`](Self::alpha) is [`AlphaState::PreMultiplied`]
     pub fn is_premultiplied_alpha(&self) -> bool {
         self.alpha.eq(&AlphaState::PreMultiplied)
     }
 
+    /// Record whether the color channels are premultiplied by alpha. This only
+    /// changes the metadata; to convert the pixels, use the `PremultiplyAlpha`
+    /// operation in zune-imageprocs
     pub fn set_alpha(&mut self, alpha_state: AlphaState) {
         self.alpha = alpha_state;
     }
 
+    /// Set the ICC profile, as raw bytes. Encoders that support ICC profiles write
+    /// it; the pixels are not converted
     pub fn set_icc_chunk(&mut self, icc_chunk: Vec<u8>) {
         self.icc_chunk = Some(icc_chunk);
     }

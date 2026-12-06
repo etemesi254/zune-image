@@ -81,15 +81,19 @@ where
 }
 
 #[derive(Copy, Clone, Default)]
+/// QOI encoder, used through [`EncoderTrait`] or [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
 pub struct QoiEncoder {
     options: Option<EncoderOptions>
 }
 
 impl QoiEncoder {
+    /// An encoder with default options
     pub fn new() -> QoiEncoder {
         QoiEncoder::default()
     }
 
+    /// An encoder with the given options; the image's dimensions, depth and
+    /// colorspace are filled in when encoding
     pub fn new_with_options(options: EncoderOptions) -> QoiEncoder {
         QoiEncoder {
             options: Some(options)

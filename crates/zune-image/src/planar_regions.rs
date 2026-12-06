@@ -1,3 +1,28 @@
+//! Processing images in parallel, in horizontal strips.
+//!
+//! [`Image::par_process_regions`] hands each thread a [`PlanarRegionMut`]: a strip
+//! of rows of every selected channel, to change in place.
+//! [`Image::par_process_regions_out_of_place`] hands out a [`PlanarRegionOut`], with
+//! the whole source image to read and a strip of a destination image to write, for
+//! operations like blurs that read neighbouring rows.
+//!
+//! ```
+//! use zune_core::colorspace::ColorSpace;
+//! use zune_image::image::Image;
+//!
+//! let mut image = Image::fill(100_u8, ColorSpace::RGB, 640, 480);
+//! // halve every color channel, `true` leaves alpha alone
+//! image
+//!     .par_process_regions::<u8, _>(true, |region| {
+//!         for channel in region.channels.iter_mut() {
+//!             for sample in channel.iter_mut() {
+//!                 *sample /= 2;
+//!             }
+//!         }
+//!     })
+//!     .unwrap();
+//! assert!(image.flatten_to_u8()[0].iter().all(|&s| s == 50));
+//! ```
 use crate::channel::{Channel, ChannelErrors};
 use crate::frame::Frame;
 use crate::image::Image;
@@ -19,6 +44,7 @@ pub struct PlanarRegionMut<'a, T> {
 }
 
 impl<'a, T> PlanarRegionMut<'a, T> {
+    /// Run `op` on this region
     pub fn process_region<F>(&mut self, mut op: F)
     where
         F: FnMut(&mut PlanarRegionMut<'_, T>),
@@ -152,6 +178,9 @@ impl Image {
     }
 }
 
+/// A horizontal strip of an image, for
+/// [`Image::par_process_regions_out_of_place`]: the whole source image to read
+/// from, and the strip of the destination to write
 pub struct PlanarRegionOut<'a, T> {
     /// The start from the top region for which this region is in
     pub y_offset: usize,

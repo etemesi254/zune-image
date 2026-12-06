@@ -46,3 +46,86 @@ fn test_fractal() {
         .unwrap();
     image.write_to_vec(ImageFormat::PPM).unwrap();
 }
+
+/// A fresh, empty directory for a test
+fn test_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("zune-image-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn save_with_options_uses_the_options() {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::EncoderOptions;
+
+    use crate::image::Image;
+
+    let dir = test_dir("save-options");
+    let image = Image::from_fn::<u8, _>(128, 128, ColorSpace::RGB, |y, x, px| {
+        px[0] = (x * 2) as u8;
+        px[1] = (y * 2) as u8;
+        px[2] = ((x * y) % 256) as u8;
+    });
+    let low = dir.join("low.jpg");
+    let high = dir.join("high.jpg");
+    image
+        .save_with_options(&low, EncoderOptions::default().set_quality(20))
+        .unwrap();
+    image
+        .save_with_options(&high, EncoderOptions::default().set_quality(95))
+        .unwrap();
+    let (low, high) = (std::fs::read(low).unwrap(), std::fs::read(high).unwrap());
+    assert_eq!(&low[..2], &[0xFF, 0xD8]);
+    assert!(low.len() < high.len(), "{} >= {}", low.len(), high.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_matches_extensions_without_regard_to_case() {
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::image::Image;
+
+    let dir = test_dir("save-case");
+    let path = dir.join("PHOTO.PNG");
+    Image::fill(7_u8, ColorSpace::Luma, 8, 8).save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[1..4], b"PNG");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saving_to_a_format_without_encoder_keeps_the_existing_file() {
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::image::Image;
+
+    let dir = test_dir("save-no-encoder");
+    let path = dir.join("existing.bmp");
+    std::fs::write(&path, b"keep me").unwrap();
+    let result = Image::fill(7_u8, ColorSpace::Luma, 8, 8).save_to(&path, ImageFormat::BMP);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn encode_with_options_matches_write_to_vec_with_options() {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::EncoderOptions;
+
+    use crate::image::Image;
+
+    let image = Image::fill(90_u8, ColorSpace::RGB, 32, 32);
+    let options = EncoderOptions::default().set_quality(40);
+    let mut sink = Vec::new();
+    image
+        .encode_with_options(ImageFormat::JPEG, options, &mut sink)
+        .unwrap();
+    let vec = image
+        .write_to_vec_with_options(ImageFormat::JPEG, options)
+        .unwrap();
+    assert_eq!(sink, vec);
+}

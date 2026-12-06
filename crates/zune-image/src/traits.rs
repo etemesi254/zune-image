@@ -30,6 +30,8 @@ use crate::metadata::AlphaState::NonPreMultiplied;
 use crate::metadata::{AlphaState, ImageMetadata};
 use crate::pipelines::EncodeResult;
 
+/// Whether an operation expects gamma encoded or linear light samples, see
+/// [`OperationsTrait::operation_color_values`]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum OperationColorValues {
     /// This operation works purely in gamma light
@@ -226,15 +228,18 @@ pub trait OperationsTrait {
 
         Ok(())
     }
-    /// Alpha state for which the image operation works in
+    /// The alpha state the operation expects the image to be in.
     ///
-    /// Most image expect a premultiplied alpha state to work correctly
-    /// this allows one to override the alpha state the image will
-    /// be converted into before carrying out an operation
+    /// This is a declaration for callers; [`execute`](Self::execute) does not
+    /// convert the image to it.
     fn alpha_state(&self) -> AlphaState {
         AlphaState::PreMultiplied
     }
 
+    /// Whether the operation expects gamma encoded or linear light samples.
+    ///
+    /// This is a declaration for callers, e.g. to linearize an image before a
+    /// resize; [`execute`](Self::execute) does not convert the image.
     fn operation_color_values(&self) -> OperationColorValues {
         OperationColorValues::Any
     }
@@ -512,6 +517,7 @@ pub trait EncoderTrait {
 /// Trait that encapsulates supported
 /// integers which work with the image crates
 pub trait ZuneInts<T> {
+    /// The bit depth of images that store this type
     fn depth() -> BitDepth;
 
     ///Maximum value for this type
@@ -558,6 +564,7 @@ impl ZuneInts<f32> for f32 {
 /// can write data as raw native endian into
 /// a buffer of u8
 pub trait DecodeInto {
+    /// The sample type the decoder writes, e.g. `u8` or `u16`
     type BufferType: Sized;
 
     /// Decode raw image bytes into a buffer that can

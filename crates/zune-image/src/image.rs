@@ -4,11 +4,12 @@
  * This software is free software; You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-//! This module represents a single image, an image can consists of one or more
+//! The [`Image`] type.
 //!
-//! And that's how we represent images.
-//! Fully supported bit depths are 8 and 16 and float 32 which are expected to be in the range between 0.0 and 1.0,
-//! see [channel](crate::channel) documentation for how that happens
+//! An image is one or more [frames](crate::frame::Frame) (more than one means it is
+//! animated), each holding one [channel](crate::channel::Channel) per color
+//! component, plus [metadata](crate::metadata::ImageMetadata). Samples are `u8`,
+//! `u16` or `f32`; `f32` samples are expected to be between `0.0` and `1.0`.
 //!
 use std::fmt::Debug;
 use std::mem::size_of;
@@ -31,7 +32,15 @@ use crate::traits::{OperationsTrait, ZuneInts};
 /// Maximum supported color channels
 pub const MAX_CHANNELS: usize = 4;
 
-/// Represents a single image
+/// An image: still or animated, any colorspace, 8 bit, 16 bit or `f32`.
+///
+/// Pixels are stored planar, one buffer per channel, see the
+/// [module documentation](self). Create images by decoding
+/// ([`Image::open`], [`Image::read`]), from pixels ([`Image::from_u8`],
+/// [`Image::from_fn`], [`Image::fill`]), or from channels ([`Image::new`]).
+///
+/// Two images are equal (`==`) when their pixels are equal; metadata is not
+/// compared.
 #[derive(Clone)]
 pub struct Image {
     // background color to use for operations, set as white
@@ -201,9 +210,22 @@ impl Image {
     pub const fn colorspace(&self) -> ColorSpace {
         self.metadata.colorspace
     }
-    /// Flatten channels in this image.
+    /// Interleave the channels of every frame: one `Vec` per frame, laid out
+    /// `RGBRGB...` (in the order of the colorspace's channels).
     ///
-    /// Flatten can be used to interleave all channels into one vector
+    /// # Panics
+    /// If `T` does not match the image depth (`u8`, `u16` or `f32`). Use
+    /// [`flatten_to_u8`](Self::flatten_to_u8) or
+    /// [`flatten_to_u16`](Self::flatten_to_u16) to convert while flattening.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::from_u8(&[1, 2, 3, 4, 5, 6], 2, 1, ColorSpace::RGB);
+    /// assert_eq!(image.flatten_frames::<u8>(), vec![vec![1, 2, 3, 4, 5, 6]]);
+    /// ```
     pub fn flatten_frames<T: Default + Copy + 'static + Pod>(&self) -> Vec<Vec<T>> {
         //
         assert_eq!(self.metadata.depth().size_of(), size_of::<T>());
@@ -230,10 +252,8 @@ impl Image {
             todo!("Unimplemented")
         }
     }
-    /// Flatten every channel of every frame into a `Vec<Vec<u8>>`.
-    ///
-    /// Each inner `Vec<u8>` corresponds to one channel (in channel order),
-    /// and contains every pixel in that channel laid out in row-major order.
+    /// Interleave every frame into 8 bit samples: one `Vec` per frame, laid out
+    /// `RGBRGB...` as in [`flatten_frames`](Self::flatten_frames).
     ///
     /// If the image is already 8-bit the channel data is copied directly.
     /// Otherwise the image is cloned and converted to 8-bit before flattening;
@@ -262,10 +282,8 @@ impl Image {
             im_clone.flatten_frames::<u8>()
         }
     }
-    /// Flatten every channel of every frame into a `Vec<Vec<u16>>`.
-    ///
-    /// Each inner `Vec<u16>` corresponds to one channel (in channel order),
-    /// and contains every pixel in that channel laid out in row-major order.
+    /// Interleave every frame into 16 bit samples: one `Vec` per frame, laid out
+    /// `RGBRGB...` as in [`flatten_frames`](Self::flatten_frames).
     ///
     /// If the image is already 16-bit the channel data is copied directly.
     /// Otherwise the image is cloned and converted to 16-bit before flattening;
@@ -369,15 +387,16 @@ impl Image {
     ///
     /// The image width , height and colorspace need to be specified
     ///
-    /// The function will receive two parameters, the first is the current x offset and y offset
-    /// and for each it's expected to return  an array with `MAX_CHANNELS`
+    /// `func` is called once per pixel with the row (`y`), the column (`x`) and a
+    /// pixel array to fill in; only the first `colorspace.num_components()` entries
+    /// of the array are used.
     ///
     /// # Arguments
     ///  - width : The width of the new image
     ///  - height: The height of the new image
     ///  - colorspace: The new colorspace of the image
     ///  - func: A function which will be called for every pixel position
-    ///    the function is supposed to return pixels for that position
+    ///    and writes the pixel for that position
     ///      - y: The position in the y-axis, starts at 0, ends at image height
     ///      - x: The position in the x-axis, starts at 0, ends at image width
     ///      - pixels: A mutable region where you can write pixels to. The results
@@ -405,7 +424,7 @@ impl Image {
     /// }
     /// let img  = Image::from_fn(30,20,ColorSpace::Luma,linear_gradient);
     /// ```
-    /// We only set one element in our array but need to return an array with
+    /// We only set one element of the array, which has
     /// [MAX_CHANNELS] elements
     ///
     /// [MAX_CHANNELS]:MAX_CHANNELS
@@ -556,9 +575,14 @@ impl Image {
         Ok(())
     }
 
+    /// The image's background color, white unless changed.
+    ///
+    /// This is stored with the image for code that fills new areas; the codecs and
+    /// operations in this crate do not use it.
     pub fn background_color(&self) -> Color {
         self.background_color
     }
+    /// Set the image's background color, see [`background_color`](Self::background_color)
     pub fn set_background_color(&mut self, color: Color) {
         self.background_color = color;
     }
@@ -659,6 +683,7 @@ impl Image {
 
         Image::new(pixels, BitDepth::Float32, width, height, colorspace)
     }
+    /// The number of frames; more than one means the image is animated
     pub fn frames_len(&self) -> usize {
         self.frames.len()
     }

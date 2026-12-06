@@ -1,3 +1,6 @@
+//! WebP decoding and encoding support, via [image-webp](image_webp)
+//!
+//! Lossy and lossless WebP images are decoded; the encoder writes lossless WebP.
 #![cfg(feature = "webp")]
 
 use std::io::{BufRead, Seek, Write};
@@ -14,15 +17,18 @@ use crate::image::Image;
 use crate::metadata::{AlphaState, ImageMetadata};
 use crate::traits::{DecodeInto, DecoderTrait, EncoderTrait};
 
+/// WebP decoder, used through [`DecoderTrait`]
 pub struct ZuneWebpDecoder<T: BufRead + Seek> {
     inner: image_webp::WebPDecoder<T>
 }
 impl<T: BufRead + Seek> ZuneWebpDecoder<T> {
+    /// Read the headers from `r` and prepare to decode
+    ///
+    /// # Errors
+    /// If the data is not a valid WebP image.
     pub fn new(r: T) -> Result<Self, ImageErrors> {
-        let decoder = image_webp::WebPDecoder::new(r).map_err(|e| {
-            println!("{:?}", e);
-            ImageErrors::ImageDecodeErrors(e.to_string())
-        })?;
+        let decoder = image_webp::WebPDecoder::new(r)
+            .map_err(|e| ImageErrors::ImageDecodeErrors(e.to_string()))?;
         Ok(ZuneWebpDecoder { inner: decoder })
     }
 }
@@ -76,6 +82,8 @@ impl<T: BufRead + Seek> DecoderTrait for ZuneWebpDecoder<T> {
     }
 }
 
+/// Lossless WebP encoder, used through [`EncoderTrait`] or
+/// [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
 pub struct ZuneWebpImageEncoder {}
 impl Default for ZuneWebpImageEncoder {
     fn default() -> Self {
@@ -84,6 +92,7 @@ impl Default for ZuneWebpImageEncoder {
 }
 
 impl ZuneWebpImageEncoder {
+    /// A new encoder
     pub fn new() -> Self {
         Self {}
     }

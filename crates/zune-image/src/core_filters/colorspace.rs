@@ -53,6 +53,7 @@ pub struct ColorspaceConv {
 }
 
 impl ColorspaceConv {
+    /// An operation converting images to the colorspace `to`
     pub fn new(to: ColorSpace) -> ColorspaceConv {
         ColorspaceConv { to }
     }

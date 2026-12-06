@@ -50,10 +50,14 @@ pub enum ChannelErrors {
     /// Indicating that we are trying to align the channel data to something
     /// that does not evenly divide it
     UnevenLength(usize, usize),
+    /// The channel was read as a different type than it stores:
+    /// `(stored, requested)` or `(found, expected)`
     DifferentType(TypeId, TypeId),
-    /// The buffer aligned will not fit the interleave
+    /// The output buffer is too small for the data
     BufferTooSmall {
+        /// The bytes needed
         expected: usize,
+        /// The bytes available
         actual: usize,
     },
 }
@@ -235,7 +239,7 @@ impl Channel {
     ///
     /// # Safety
     ///
-    /// See [`GlobalAlloc::realloc`].
+    /// See [`GlobalAlloc::realloc`](std::alloc::GlobalAlloc::realloc).
     ///
     /// From above these are the only concerns
     ///

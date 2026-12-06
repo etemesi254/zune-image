@@ -68,14 +68,18 @@ impl From<HdrDecodeErrors> for ImageErrors {
 }
 
 #[derive(Default)]
+/// Radiance HDR encoder, used through [`EncoderTrait`] or [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
 pub struct HdrEncoder {
     options: Option<EncoderOptions>
 }
 
 impl HdrEncoder {
+    /// An encoder with default options
     pub fn new() -> HdrEncoder {
         Self::default()
     }
+    /// An encoder with the given options; the image's dimensions, depth and
+    /// colorspace are filled in when encoding
     pub fn new_with_options(options: EncoderOptions) -> HdrEncoder {
         HdrEncoder {
             options: Some(options)

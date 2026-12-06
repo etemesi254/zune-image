@@ -50,6 +50,10 @@ docs = []
 
 all = ["image_formats", "serde-support", "metadata", "threads", "simd", "log", "uhdr"]
 
+[package.metadata.docs.rs]
+# document the optional URL support too
+features = ["all", "web"]
+
 [dependencies]
 # Core primitives
 zune-core = { path = "../zune-core", version = "^0.5.4", features = ["std"] }

@@ -1,9 +1,10 @@
+//! Pixel by pixel iteration, see [`Image::pixels`]
 use crate::channel::ChannelErrors;
 use crate::image::{Image, MAX_CHANNELS};
 use crate::traits::ZuneInts;
 use bytemuck::Pod;
 
-/// An iterator over the pixels of a [`zune_image::image::Image`].
+/// An iterator over the pixels of a [`crate::image::Image`].
 ///
 /// This iterator converts planar image data (stored as separate channel arrays)
 /// into an interleaved format (arrays of pixels) on the fly.
