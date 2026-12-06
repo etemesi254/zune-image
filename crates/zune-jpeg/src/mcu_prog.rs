@@ -1165,7 +1165,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 Ok(marker) => {
                     let _end = self.stream.position()?;
                     handled_restart = matches!(marker, Marker::RST(_));
-                    *stream.marker() = Some(marker);
+                    stream.latch_marker(marker);
                     // NB some warnings may be false positives.
                     warn!(
                         "{} Extraneous bytes before marker {:?}",

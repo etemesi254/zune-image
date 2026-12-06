@@ -561,3 +561,64 @@ fn test_panic_on_slice() {
     let  _ = JpegDecoder::new(ZCursor::new(JPEG_DATA)).decode();
 }
 
+#[test]
+fn strict_mode_rejects_premature_eoi_at_dri_boundary() {
+    let base = include_bytes!("../../../test-images/jpeg/fancy_narrow_420_4x67.jpg");
+    let sos = base
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xda])
+        .unwrap();
+
+    for cut in [296usize, 297, 298, 299, 300] {
+        let mut data = Vec::with_capacity(sos + 6 + cut + 2);
+        data.extend_from_slice(&base[..sos]);
+        // DRI = 4 MCUs on a 5-MCU scan without any RST markers.
+        data.extend_from_slice(&[0xff, 0xdd, 0x00, 0x04, 0x00, 0x04]);
+        data.extend_from_slice(&base[sos..sos + cut]);
+        data.extend_from_slice(&[0xff, 0xd9]);
+
+        let strict_err = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().set_strict_mode(true)
+        )
+        .decode()
+        .unwrap_err();
+        assert!(
+            matches!(strict_err, DecodeErrors::ExhaustedData),
+            "cut={cut}: expected ExhaustedData in strict mode, got {strict_err:?}"
+        );
+
+        let lenient_pixels = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().set_strict_mode(false)
+        )
+        .decode()
+        .unwrap();
+        assert_eq!(lenient_pixels.len(), 4 * 67 * 3);
+    }
+
+    // With trailing bytes after the premature EOI, strict mode still rejects
+    // once decoding consumes zero-padding past the latched marker frontier.
+    let mut with_trailing = Vec::with_capacity(sos + 6 + 298 + 4);
+    with_trailing.extend_from_slice(&base[..sos]);
+    with_trailing.extend_from_slice(&[0xff, 0xdd, 0x00, 0x04, 0x00, 0x04]);
+    with_trailing.extend_from_slice(&base[sos..sos + 298]);
+    with_trailing.extend_from_slice(&[0xff, 0xd9, 0x00, 0x00]);
+
+    let strict_err = JpegDecoder::new_with_options(
+        ZCursor::new(&with_trailing),
+        DecoderOptions::default().set_strict_mode(true)
+    )
+    .decode()
+    .unwrap_err();
+    assert!(
+        matches!(strict_err, DecodeErrors::FormatStatic(m) if m.contains("Premature marker")),
+        "expected premature marker error in strict mode, got {strict_err:?}"
+    );
+    assert!(JpegDecoder::new_with_options(
+        ZCursor::new(&with_trailing),
+        DecoderOptions::default().set_strict_mode(false)
+    )
+    .decode()
+    .is_ok());
+}
