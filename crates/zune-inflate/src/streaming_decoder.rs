@@ -52,11 +52,67 @@ pub(crate) enum DeflateState {
     /// Block is completely done
     Done,
 }
-/// A streaming deflate decoder instance.
+/// A deflate decoder that takes its input in pieces.
 ///
-/// The decoder allows one to incrementally increase both input and output buffers
-/// as more data comes in, useful for streaming scenarios like PNG IDAT decoding
-#[derive(Default)]
+/// [`DeflateDecoder`](crate::DeflateDecoder) needs the whole compressed stream up
+/// front. `StreamingDecoder` is for data that arrives in pieces, such as a network
+/// stream, or a PNG image whose compressed data is split across `IDAT` chunks.
+///
+/// The decoder reads raw deflate data. It does not read zlib or gzip headers or
+/// verify their checksums, so for zlib data skip the 2 byte header first (and the
+/// 4 byte Adler-32 checksum after the stream is not read).
+///
+/// You give it the compressed data one chunk at a time through
+/// [`decode_chunk`](Self::decode_chunk), and it writes the decompressed bytes to an
+/// output buffer that you own. Chunks can have any size from one byte up, and do not
+/// need to line up with anything in the stream: the decoder keeps its state between
+/// calls, including in the middle of a code, a match or a block header.
+///
+/// # Example
+///
+/// ```
+/// use zune_inflate::{DecodeStatus, StreamingDecoder};
+///
+/// # fn example(compressed: &[u8]) -> Result<Vec<u8>, zune_inflate::errors::InflateDecodeErrors> {
+/// let mut decoder = StreamingDecoder::new();
+/// // refuse to produce more than 64 MiB
+/// decoder.set_limit(64 << 20);
+///
+/// let mut output = vec![0_u8; 4096];
+/// let mut chunks = compressed.chunks(1000).peekable();
+///
+/// while let Some(chunk) = chunks.next() {
+///     let is_final = chunks.peek().is_none();
+///     loop {
+///         match decoder.decode_chunk(chunk, is_final, &mut output) {
+///             // this chunk is used up, go to the next one
+///             DecodeStatus::NeedsMoreInput => break,
+///             // the output is full: grow it and pass the same chunk again
+///             DecodeStatus::NeedsMoreOutput { at_least } => {
+///                 output.resize(output.len() + at_least.max(4096), 0);
+///             }
+///             DecodeStatus::Finished => {
+///                 output.truncate(decoder.current_dest_offset());
+///                 return Ok(output);
+///             }
+///             DecodeStatus::Error(e) => return Err(e),
+///             // only after `slide_window`, or for a corrupt stream
+///             DecodeStatus::InputBackReferenceTooSmall { .. } => panic!("corrupt stream"),
+///         }
+///     }
+/// }
+/// # Ok(output)
+/// # }
+/// # let compressed = miniz_oxide::deflate::compress_to_vec(&[7_u8; 10_000], 6);
+/// # assert_eq!(example(&compressed).unwrap(), vec![7_u8; 10_000]);
+/// ```
+///
+/// # Keeping memory bounded
+///
+/// The output buffer otherwise grows to the full decompressed size. If you consume
+/// the output as it is produced, move the bytes you no longer need out of the buffer
+/// and tell the decoder with [`slide_window`](Self::slide_window). Keep at least the
+/// last 32 KiB, since later matches can copy from that far back.
 pub struct StreamingDecoder {
     is_last_block: bool,
     static_codes_loaded: bool,
@@ -74,31 +130,70 @@ pub struct StreamingDecoder {
     // bytes are not decoded, and the stream ends in an `OutputLimitExceeded` error
     stored_clamped: bool,
 }
+impl Default for StreamingDecoder {
+    /// The same as [`StreamingDecoder::new`].
+    fn default() -> Self {
+        StreamingDecoder::new()
+    }
+}
+
 impl StreamingDecoder {
+    /// Create a decoder for a new stream, with no limit on the output size.
     #[must_use]
     pub fn new() -> Self {
         StreamingDecoder {
+            is_last_block: false,
+            static_codes_loaded: false,
+            deflate_header_tables: DeflateHeaderTables::default(),
+            state: DeflateState::default(),
+            stream: StreamingBitStreamReader::default(),
+            dest_offset: 0,
+            is_final_chunk: false,
             max_bytes: usize::MAX,
-            ..Default::default()
+            window_slid_bytes: 0,
+            stored_clamped: false,
         }
     }
-    /// Set maximum bytes the decoder should decode
+    /// Set the most bytes the stream may decompress to, counted over the whole
+    /// stream (bytes moved out with [`slide_window`](Self::slide_window) count too).
+    ///
+    /// A stream that would produce more ends with an
+    /// [`OutputLimitExceeded`](crate::errors::DecodeErrorStatus::OutputLimitExceeded)
+    /// error. This protects against small inputs that expand to huge outputs.
     pub fn set_limit(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes;
     }
 }
 
+/// What [`StreamingDecoder::decode_chunk`] stopped for.
 #[derive(Debug)]
 pub enum DecodeStatus {
-    /// Input back reference was too small , increase it
-    InputBackReferenceTooSmall { expected: usize, actual: usize },
-    /// The decoder ran out of output bytes and the caller should provide a new chunk
-    NeedsMoreOutput { at_least: usize },
-    /// The decoder ran out of input bytes and needs the next chunk
+    /// A match copies from `expected` bytes back, but the output buffer only holds
+    /// `actual` bytes before the current position.
+    ///
+    /// Either too much was removed with
+    /// [`slide_window`](StreamingDecoder::slide_window), or the stream is corrupt
+    /// and refers to data from before its start. The decoder cannot continue.
+    InputBackReferenceTooSmall {
+        /// How far back the match copies from
+        expected: usize,
+        /// How many bytes the output buffer has before the current position
+        actual: usize,
+    },
+    /// The output buffer is full. Make it at least `at_least` bytes larger (or
+    /// move data out with [`slide_window`](StreamingDecoder::slide_window)), then
+    /// call `decode_chunk` again with the same chunk.
+    NeedsMoreOutput {
+        /// The fewest extra bytes of output space needed to continue
+        at_least: usize,
+    },
+    /// The whole chunk was used. Call `decode_chunk` with the next chunk.
     NeedsMoreInput,
-    /// The decoder successfully finished the entire Deflate stream
+    /// The end of the deflate stream was reached. The output is
+    /// `output[..decoder.current_dest_offset()]`.
     Finished,
-    /// An error occurred during decoding
+    /// The stream is corrupt, truncated, or larger than the limit. The decoder
+    /// cannot continue.
     Error(InflateDecodeErrors),
 }
 impl StreamingDecoder {
@@ -303,110 +398,51 @@ impl StreamingDecoder {
     }
 }
 impl StreamingDecoder {
-    /// Current offset in the deflate buffer the dest is pointing to
+    /// The position in the output buffer where the next decompressed byte goes.
+    ///
+    /// `output[..current_dest_offset()]` holds decompressed data. It starts at 0 and
+    /// goes down when [`slide_window`](Self::slide_window) is called.
     pub fn current_dest_offset(&self) -> usize {
         self.dest_offset
     }
-    /// Return the total decoded bytes in this context
+    /// The total bytes decompressed so far, including the bytes moved out with
+    /// [`slide_window`](Self::slide_window).
     pub fn decoded_bytes(&self) -> usize {
         self.window_slid_bytes + self.dest_offset
     }
-    /// A streaming Deflate decoder that processes compressed data in arbitrary-sized chunks.
+    /// Decompress as much of `chunk` as possible into `out_block`.
     ///
-    /// # Overview
+    /// See the [type documentation](StreamingDecoder) for a full example.
     ///
-    /// Unlike a one-shot decoder, `DeflateDecoder` does not require the entire compressed
-    /// stream to be available upfront. Instead, the caller feeds compressed data piece by
-    /// piece via [`decode_chunk`], growing the output buffer on demand and supplying more
-    /// input as requested. The decoder suspends and resumes transparently across chunk
-    /// boundaries — including mid-codeword, mid-match, and mid-block-header boundaries.
+    /// # Arguments
     ///
-    /// # State machine
-    ///
-    /// Internally the decoder is a state machine that advances through these phases:
-    ///
-    /// ```text
-    /// ReadingBlockHeader
-    ///     │
-    ///     ├─ store  ──► ReadingUncompressedHeader ──► CopyingUncompressedData ──┐
-    ///     ├─ static ──► DecodingData                                            │
-    ///     └─ dynamic ─► ReadingDynamicTree ──────────► DecodingData             │
-    ///                       │                               │                   │
-    ///                       │        (more blocks)          ▼                   │
-    ///                       └───────────────────── ReadingBlockHeader ◄─────────┘
-    ///                                                       │
-    ///                                                     Done
-    /// ```
-    ///
-    /// The state is preserved across calls, so the caller never needs to track it.
-    ///
-    /// # Usage
-    ///
-    /// ```rust
-    /// let options = DeflateOptions::default().set_limit(decompressed_size_limit);
-    /// let mut decoder = DeflateDecoder::new_with_options(&[], options);
-    /// let mut output = vec![0u8; initial_capacity];
-    /// let mut input_pos = 0;
-    ///
-    /// loop {
-    ///     let end = (input_pos + chunk_size).min(compressed.len());
-    ///     let chunk = &compressed[input_pos..end];
-    ///     let is_final = end == compressed.len();
-    ///
-    ///     match decoder.decode_chunk(chunk, is_final, &mut output) {
-    ///         DecodeStatus::NeedsMoreInput => {
-    ///             // Current chunk fully consumed. Advance and feed the next one.
-    ///             // Only returned when `is_final` is false.
-    ///             input_pos = end;
-    ///         }
-    ///         DecodeStatus::NeedsMoreOutput { at_least } => {
-    ///             // Output buffer is full. Grow it, then call decode_chunk again
-    ///             // with the SAME chunk and the SAME input position — the decoder
-    ///             // has already rolled back its bitstream state and will re-process
-    ///             // the current chunk from where it left off.
-    ///             output.resize(output.len() + at_least, 0);
-    ///             // do NOT advance input_pos here
-    ///         }
-    ///         DecodeStatus::Finished => {
-    ///             // Stream fully decoded. `decoder.decode_dest()` bytes are valid
-    ///             // in `output[..decoder.decode_dest()]`.
-    ///             break;
-    ///         }
-    ///         DecodeStatus::Error(e) => {
-    ///             // Unrecoverable error. The decoder must be discarded.
-    ///             return Err(e);
-    ///         }
-    ///         _ => unreachable!(),
-    ///     }
-    /// }
-    /// ```
-    ///
-    /// # Chunk sizing
-    ///
-    /// Any chunk size from 1 byte upward is valid. Smaller chunks increase the number
-    /// of [`NeedsMoreInput`] round-trips but do not affect correctness. There is no
-    /// requirement for chunks to align to block or byte boundaries in the compressed
-    /// stream.
+    /// - `chunk`: the next piece of the compressed stream. Pass the same chunk again
+    ///   after [`NeedsMoreOutput`](DecodeStatus::NeedsMoreOutput), and the next one
+    ///   after [`NeedsMoreInput`](DecodeStatus::NeedsMoreInput).
+    /// - `is_final_chunk`: `true` if `chunk` is the last piece of the stream.
+    /// - `out_block`: the output buffer. Pass the same buffer, with the same contents,
+    ///   on every call; it can grow between calls.
     ///
     /// # Output buffer
     ///
-    /// `out_block` is a flat `&mut [u8]` that the decoder writes into sequentially
-    /// starting at offset [`decode_dest`]. The caller is responsible for allocation;
-    /// the decoder never reallocates. On [`NeedsMoreOutput`], the caller must grow the
-    /// buffer (e.g. with `Vec::resize`) before retrying — the decoder guarantees it will
-    /// not advance past the end of the slice.
+    /// The decoder writes to `out_block` from
+    /// [`current_dest_offset`](Self::current_dest_offset) onwards and never past its
+    /// end; it reads earlier bytes back to copy matches. On
+    /// [`NeedsMoreOutput`](DecodeStatus::NeedsMoreOutput), grow the buffer (for
+    /// example with `Vec::resize`) before calling again.
     ///
-    /// Bytes in `out_block[..decode_dest()]` are always valid decompressed data, even
-    /// if decoding is not yet complete.
+    /// `out_block[..current_dest_offset()]` is always decompressed data, even before
+    /// the stream is finished.
     ///
     /// # Resumption contract
     ///
-    /// | Return value        | Advance input? | Grow output? | Notes                          |
-    /// |---------------------|---------------|--------------|--------------------------------|
-    /// | `NeedsMoreInput`    | Yes           | No           | Current chunk fully consumed   |
-    /// | `NeedsMoreOutput`   | No            | Yes          | Retry with same chunk          |
-    /// | `Finished`          | —             | —            | Decoder is done                |
-    /// | `Error`             | —             | —            | Decoder must be discarded      |
+    /// | Return value                  | Next chunk? | Grow output? | Notes                        |
+    /// |-------------------------------|-------------|--------------|------------------------------|
+    /// | `NeedsMoreInput`              | Yes         | No           | The chunk is used up         |
+    /// | `NeedsMoreOutput`             | No          | Yes          | Pass the same chunk again    |
+    /// | `Finished`                    | —           | —            | The decoder is done          |
+    /// | `Error`                       | —           | —            | The decoder cannot continue  |
+    /// | `InputBackReferenceTooSmall`  | —           | —            | The decoder cannot continue  |
     ///
     /// # `is_final_chunk`
     ///
@@ -414,28 +450,51 @@ impl StreamingDecoder {
     /// decoder uses this flag to distinguish "not enough input yet" (a normal condition
     /// mid-stream) from a truncated or corrupt stream. Passing `is_final_chunk = true`
     /// on a non-final chunk will cause the decoder to treat missing input as corruption
-    /// and return [`DecodeStatus::Error`]. Passing `is_final_chunk = false` on the
-    /// genuinely final chunk will cause the decoder to return [`NeedsMoreInput`] instead
-    /// of [`Finished`] after consuming all input.
+    /// and return [`DecodeStatus::Error`]. With `is_final_chunk = false` on the real
+    /// last chunk, the decoder may return [`NeedsMoreInput`](DecodeStatus::NeedsMoreInput)
+    /// before the end, because it waits for more bits than the stream has left. If
+    /// you only find out that the stream ended afterwards, pass an empty slice with
+    /// `is_final_chunk = true` to finish it.
     ///
     /// # Output limit
     ///
-    /// The decoder enforces the limit set in [`DeflateOptions`]. If the decompressed
-    /// output would exceed it, [`DecodeStatus::Error`] is returned immediately. This
-    /// is a defence against zip-bomb inputs where a small compressed stream expands to
-    /// an enormous output.
+    /// If the stream would decompress to more than the limit set with
+    /// [`set_limit`](Self::set_limit), decoding stops with [`DecodeStatus::Error`].
     ///
     /// # Errors
     ///
-    /// | Condition                                      | Error variant                  |
-    /// |------------------------------------------------|-------------------------------|
-    /// | Reserved Deflate block type (`0b11`)           | `Generic`                      |
-    /// | LEN/NLEN mismatch in uncompressed block        | `Generic`                      |
-    /// | Back-reference distance exceeds output so far  | `InputBackReferenceTooSmall`   |
-    /// | Output would exceed configured limit           | `OutputLimitExceeded`          |
-    /// | Overread of zero-padded stream (corrupt data)  | `CorruptData`                  |
-    /// | Invalid Huffman code lengths                   | propagated from table builder  |
+    /// [`DecodeStatus::Error`] is returned for a corrupt stream (an invalid block
+    /// type or Huffman table, a stored block whose length check fails), for a
+    /// stream that ends before its last block does
+    /// ([`InsufficientData`](DecodeErrorStatus::InsufficientData), once
+    /// `is_final_chunk` is set), and for output over the limit. The error holds
+    /// the bytes decoded before it. A match that copies from before the start of the
+    /// output buffer gives [`DecodeStatus::InputBackReferenceTooSmall`] instead.
     pub fn decode_chunk(
+        &mut self, chunk: &[u8], is_final_chunk: bool, out_block: &mut [u8],
+    ) -> DecodeStatus {
+        let status = self.decode_chunk_inner(chunk, is_final_chunk, out_block);
+        if let DecodeStatus::NeedsMoreInput = status {
+            if is_final_chunk {
+                // There is no more input, so the stream is truncated. Report it
+                // instead of asking again, since a caller that keeps passing the
+                // final chunk would otherwise loop or decode the zero padding.
+                let decoded = &out_block[..self.dest_offset.min(out_block.len())];
+                return DecodeStatus::Error(InflateDecodeErrors::from_slice(
+                    DecodeErrorStatus::InsufficientData,
+                    decoded,
+                ));
+            }
+            debug_assert!(self.stream.position >= chunk.len());
+            // Every byte of `chunk` is now in the bit buffer or decoded, and the
+            // caller passes the next chunk on the following call, which is read
+            // from its start.
+            self.stream.reset_position();
+        }
+        status
+    }
+
+    fn decode_chunk_inner(
         &mut self, chunk: &[u8], is_final_chunk: bool, out_block: &mut [u8],
     ) -> DecodeStatus {
         // Update the bit reader with the new slice
@@ -465,7 +524,7 @@ impl StreamingDecoder {
                         DEFLATE_BLOCKTYPE_STATIC => {
                             // build_decode_table for static is fast/synchronous
                             if let Err(e) = self.build_decode_table(block_type, chunk) {
-                                return DecodeStatus::Error(InflateDecodeErrors::new(e, out_block));
+                                return DecodeStatus::Error(InflateDecodeErrors::from_slice(e, &out_block[..self.dest_offset.min(out_block.len())]));
                             }
                             DeflateState::DecodingData
                         }
@@ -475,9 +534,9 @@ impl StreamingDecoder {
                         }
 
                         _ => {
-                            return DecodeStatus::Error(InflateDecodeErrors::new(
+                            return DecodeStatus::Error(InflateDecodeErrors::from_slice(
                                 DecodeErrorStatus::Generic("Reserved block type 0b11 encountered"),
-                                out_block,
+                                &out_block[..self.dest_offset.min(out_block.len())],
                             ))
                         }
                     };
@@ -498,9 +557,9 @@ impl StreamingDecoder {
                     let nlen = self.stream.get_bits(16) as u16;
 
                     if len != !nlen {
-                        return DecodeStatus::Error(InflateDecodeErrors::new(
+                        return DecodeStatus::Error(InflateDecodeErrors::from_slice(
                             DecodeErrorStatus::Generic("Len and nlen do not match"),
-                            out_block,
+                            &out_block[..self.dest_offset.min(out_block.len())],
                         ));
                     }
 
@@ -559,10 +618,12 @@ impl StreamingDecoder {
                         return DecodeStatus::NeedsMoreOutput { at_least: 1 };
                     }
 
-                    // Step 1: Drain any bytes trapped in the bit reader's `buffer`
+                    // Step 1: Drain any bytes trapped in the bit reader's `buffer`.
+                    // Only bytes from the input: on the final chunk the buffer also
+                    // holds zero padding, which is not part of the stored block.
                     assert_eq!(self.stream.get_bits_left() % 8, 0);
                     while *bytes_left > 0
-                        && self.stream.get_bits_left() >= 8
+                        && self.stream.input_bytes_in_buffer() > 0
                         && self.dest_offset < out_block.len()
                     {
                         let byte = self.stream.get_bits(8) as u8;
@@ -691,7 +752,7 @@ impl StreamingDecoder {
                                 DEFLATE_NUM_PRECODE_SYMS,
                                 DEFLATE_MAX_CODEWORD_LENGTH,
                             ) {
-                                return DecodeStatus::Error(InflateDecodeErrors::new(e, out_block));
+                                return DecodeStatus::Error(InflateDecodeErrors::from_slice(e, &out_block[..self.dest_offset.min(out_block.len())]));
                             }
 
                             self.state =
@@ -737,9 +798,9 @@ impl StreamingDecoder {
                                     index += 1;
                                 } else if presym == 16 {
                                     if index == 0 {
-                                        return DecodeStatus::Error(InflateDecodeErrors::new(
+                                        return DecodeStatus::Error(InflateDecodeErrors::from_slice(
                                             DecodeErrorStatus::CorruptData,
-                                            out_block,
+                                            &out_block[..self.dest_offset.min(out_block.len())],
                                         ));
                                     }
                                     let rep_val = self.deflate_header_tables.lens[index - 1];
@@ -770,7 +831,7 @@ impl StreamingDecoder {
                                 num_offset,
                                 DEFLATE_MAX_OFFSET_CODEWORD_LENGTH,
                             ) {
-                                return DecodeStatus::Error(InflateDecodeErrors::new(e, out_block));
+                                return DecodeStatus::Error(InflateDecodeErrors::from_slice(e, &out_block[..self.dest_offset.min(out_block.len())]));
                             }
 
                             if let Err(e) = build_decode_table_inner(
@@ -781,7 +842,7 @@ impl StreamingDecoder {
                                 num_litlen,
                                 DEFLATE_MAX_LITLEN_CODEWORD_LENGTH,
                             ) {
-                                return DecodeStatus::Error(InflateDecodeErrors::new(e, out_block));
+                                return DecodeStatus::Error(InflateDecodeErrors::from_slice(e, &out_block[..self.dest_offset.min(out_block.len())]));
                             }
 
                             // Tables built successfully! Move to decoding actual data.
@@ -807,8 +868,15 @@ impl StreamingDecoder {
 }
 
 impl StreamingDecoder {
-    /// Tells the decoder that the first `amount` bytes of the output buffer
-    /// were discarded, and the remaining data was shifted to index 0.
+    /// Tell the decoder that the first `amount` bytes of the output buffer were
+    /// removed and the rest moved to the start.
+    ///
+    /// Move the data first, for example with
+    /// `output.copy_within(amount..decoder.current_dest_offset(), 0)`, then call this.
+    /// Keep at least the last 32 KiB of output in the buffer: a later match can
+    /// copy from up to 32768 bytes back, and one that reaches past the start of the
+    /// buffer stops decoding with
+    /// [`InputBackReferenceTooSmall`](DecodeStatus::InputBackReferenceTooSmall).
     pub fn slide_window(&mut self, amount: usize) {
         self.dest_offset = self.dest_offset.saturating_sub(amount);
         self.window_slid_bytes += amount;
@@ -1002,8 +1070,16 @@ impl StreamingDecoder {
 
             // --- THE SLOW LOOP (Safe boundary parsing) ---
             loop {
-                if self.stream.over_read > 10 {
-                    return Err(DecodeStatus::Error(InflateDecodeErrors::new_with_error(DecodeErrorStatus::Generic("Stream filled with more than accepted number of fill bytes, this is a corrupt block"))));
+                // On the final chunk the bit reader pads the input with zeros so codes
+                // can be looked up near the end. Once a code has used any of them, the
+                // input ended inside the block: stop before the zeros are decoded as
+                // output. Checked here, after each literal/length code and after each
+                // offset code below.
+                if self.stream.used_padding() {
+                    return Err(DecodeStatus::Error(InflateDecodeErrors::from_slice(
+                        DecodeErrorStatus::InsufficientData,
+                        &out_block[..self.dest_offset.min(out_block.len())],
+                    )));
                 }
                 let total_decompressed = self.window_slid_bytes + self.dest_offset;
                 if total_decompressed > self.max_bytes {
@@ -1041,6 +1117,13 @@ impl StreamingDecoder {
                 }
 
                 length = (entry >> 16) as usize;
+
+                if self.stream.used_padding() && (entry & HUFFDEC_END_OF_BLOCK) == 0 {
+                    return Err(DecodeStatus::Error(InflateDecodeErrors::from_slice(
+                        DecodeErrorStatus::InsufficientData,
+                        &out_block[..self.dest_offset.min(out_block.len())],
+                    )));
+                }
 
                 if (entry & HUFFDEC_LITERAL) != 0 {
                     // Check slice bounds
@@ -1080,6 +1163,14 @@ impl StreamingDecoder {
                 offset = (entry >> 16) as usize;
                 offset += (saved_bitbuf & mask) as usize >> ((entry >> 8) as u8);
 
+                self.stream.drop_bits(entry as u8);
+                if self.stream.used_padding() {
+                    return Err(DecodeStatus::Error(InflateDecodeErrors::from_slice(
+                        DecodeErrorStatus::InsufficientData,
+                        &out_block[..self.dest_offset.min(out_block.len())],
+                    )));
+                }
+
                 if offset > self.dest_offset {
                     return Err(DecodeStatus::InputBackReferenceTooSmall {
                         expected: offset,
@@ -1088,7 +1179,6 @@ impl StreamingDecoder {
                 }
 
                 let src_offset = self.dest_offset - offset;
-                self.stream.drop_bits(entry as u8);
 
                 if self.dest_offset + length > out_block.len() {
                     // ROLLBACK: We don't have space, un-drop the match bits!
@@ -1122,7 +1212,7 @@ impl StreamingDecoder {
          */
         if self.stream.over_read > usize::from(self.stream.bits_left >> 3) {
             let err_msg = DecodeErrorStatus::CorruptData;
-            let error = InflateDecodeErrors::new(err_msg, out_block);
+            let error = InflateDecodeErrors::from_slice(err_msg, &out_block[..self.dest_offset.min(out_block.len())]);
 
             return Err(DecodeStatus::Error(error));
         }
@@ -1134,8 +1224,5 @@ impl StreamingDecoder {
         };
 
         Ok(())
-    }
-    pub fn reset_position(&mut self) {
-        self.stream.reset_position();
     }
 }

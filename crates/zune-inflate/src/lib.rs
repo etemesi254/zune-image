@@ -4,95 +4,145 @@
  * This software is free software; You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-//! An incredibly spiffy deflate decoder.
+//! A fast deflate, zlib and gzip compressor and decompressor in safe Rust.
 //!
-//! This crate features a deflate/zlib decoder inspired by
-//! Eric Bigger's [libdeflate].
+//! Both are based on Eric Biggers' [libdeflate] and have similar speed and
+//! compression. The crate has no `unsafe` code and works without the standard
+//! library.
 //!
-//! This libary has a smaller set of features hence you should use it
-//! if it aligns with your end goals.
+//! The crate has two decoders and an encoder:
 //!
-//! Use it if
-//! - You want a smaller library footprint when compared to flate/miniz-oxide
-//! - You want faster speeds than zlib-ng/zlib/miniz-oxide.
-//! - You do full buffer decompression and not streaming decompression.
-//! - You don't need compression support for now, it will come soon enough.
-//! - You want a 100% safe, pure rust implementation with above.
+//! - [`DeflateDecoder`] decompresses a whole buffer at once: raw deflate, zlib or
+//!   gzip. Use it when you have all the compressed data in memory.
+//! - [`StreamingDecoder`] decompresses raw deflate data that arrives in pieces, for
+//!   example from a network stream or a PNG image's `IDAT` chunks.
+//! - [`DeflateEncoder`] compresses a whole buffer to raw deflate, zlib or gzip, at
+//!   levels 0 (store) to 9.
 //!
-//!Do not use it if
-//!  - You want compression support, not yet there
-//!  - You stream your data, not compatible with this library
+//! # Decompressing a whole buffer
 //!
-//! ## Alternatives
-//!- For the fastest speeds, check out [libdeflate] (C), if using Rust there is [libdeflater] which
-//!  provides bindings to [libdeflate]
+//! Pick the method for your format:
+//! [`decode_deflate`](DeflateDecoder::decode_deflate),
+//! [`decode_zlib`](DeflateDecoder::decode_zlib) or
+//! [`decode_gzip`](DeflateDecoder::decode_gzip).
 //!
-//!- For streaming support use [flate2-rs] with an appropriate backend(zlib-ng is recommended for speed)
-//!  
-//! # Features
-//! You can disable features depending on what you need. the following are
-//! features present
-//! - gzip: Enable gzip decoding
-//! - zlib: Enable zlib decoding
-//!
-//! These features are enabled by default
-//!
-//! To disable a feature , modify Cargo.toml to disable default features
-//! and add the needed feature , e.g below will include zlib decoding and disable gzip decoding
-//! ```toml
-//! zune-inflate={ version="0.2",default-features=false,feature=["zlib"]}
 //! ```
+//! use zune_inflate::DeflateDecoder;
+//!
+//! # let compressed = zune_inflate::DeflateEncoder::new(b"hello hello hello").encode_zlib();
+//! // `compressed` is zlib data, e.g. read from a file
+//! let mut decoder = DeflateDecoder::new(&compressed);
+//! let decompressed = decoder.decode_zlib().unwrap();
+//! # assert_eq!(decompressed, b"hello hello hello");
+//! ```
+//!
+//! [`DeflateOptions`] change how the decoder works, for example to limit the
+//! output size of untrusted input, or to skip checksum verification:
+//!
+//! ```
+//! use zune_inflate::{DeflateDecoder, DeflateOptions};
+//!
+//! # let compressed = zune_inflate::DeflateEncoder::new(b"hello hello hello").encode_zlib();
+//! let options = DeflateOptions::default()
+//!     // fail instead of producing more than 10 MiB
+//!     .set_limit(10 << 20)
+//!     // don't verify the Adler-32 checksum
+//!     .set_confirm_checksum(false);
+//! let mut decoder = DeflateDecoder::new_with_options(&compressed, options);
+//! let decompressed = decoder.decode_zlib().unwrap();
+//! # assert_eq!(decompressed, b"hello hello hello");
+//! ```
+//!
+//! # Decompressing a stream
+//!
+//! [`StreamingDecoder`] takes the compressed data one chunk at a time and writes to
+//! an output buffer that you own and grow. See its documentation for a complete
+//! example; in short:
+//!
+//! ```
+//! use zune_inflate::{DecodeStatus, StreamingDecoder};
+//!
+//! # let compressed = miniz_oxide::deflate::compress_to_vec(&[1_u8; 5000], 6);
+//! let mut decoder = StreamingDecoder::new();
+//! let mut output = vec![0_u8; 1024];
+//! let mut chunks = compressed.chunks(100).peekable();
+//!
+//! 'stream: while let Some(chunk) = chunks.next() {
+//!     let is_final = chunks.peek().is_none();
+//!     loop {
+//!         match decoder.decode_chunk(chunk, is_final, &mut output) {
+//!             DecodeStatus::NeedsMoreInput => break,
+//!             DecodeStatus::NeedsMoreOutput { at_least } => {
+//!                 output.resize(output.len() + at_least.max(1024), 0)
+//!             }
+//!             DecodeStatus::Finished => break 'stream,
+//!             status => panic!("{status:?}"),
+//!         }
+//!     }
+//! }
+//! output.truncate(decoder.current_dest_offset());
+//! # assert_eq!(output, [1_u8; 5000]);
+//! ```
+//!
+//! # Compressing
+//!
+//! ```
+//! use zune_inflate::{DeflateDecoder, DeflateEncoder, DeflateEncodingOptions};
+//!
+//! let data = b"to be or not to be, that is the question".repeat(100);
+//! let options = DeflateEncodingOptions::default().set_level(9);
+//! let zlib = DeflateEncoder::new_with_options(&data, options).encode_zlib();
+//! assert!(zlib.len() < data.len() / 10);
+//! # assert_eq!(DeflateDecoder::new(&zlib).decode_zlib().unwrap(), data);
+//! ```
+//!
+//! The level trades speed for size. Levels 1 to 3 use a fast match finder after
+//! zstd's fast strategy, which looks each position up once; levels 4 to 9 use
+//! hash chains with greedy (4) or lazy (5 to 9) parsing, with libdeflate's
+//! settings and compression. Level 6 is the default. Either match finder can be
+//! used at any level with [`DeflateEncodingOptions::set_match_finder`].
 //!
 //! # Errors
-//! In case of an error, the library returns the error and the decoded
-//! data up to when the error was encountered hence that data can be recovered
-//! but no data further than that can be recovered
 //!
+//! On failure, [`errors::InflateDecodeErrors`] holds both the reason and the data
+//! decoded before the error, so part of a damaged stream can be recovered.
 //!
-//! # Usage
+//! # Features
 //!
-//! Decoding delfate data
-//
-//! ```no_run
-//! use zune_inflate::DeflateDecoder;
-//! let totally_valid_data = [0;23];
-//! let mut decoder = DeflateDecoder::new(&totally_valid_data);
+//! - `zlib`: zlib decoding and encoding (Adler-32 checksums).
+//! - `gzip`: gzip decoding and encoding (CRC-32 checksums).
+//! - `std`: use the standard library. Without it the crate is `no_std` and needs
+//!   only `alloc`.
 //!
-//! let decompressed =decoder.decode_deflate().unwrap();
+//! All are enabled by default. To use only zlib, for example:
+//!
+//! ```toml
+//! zune-inflate = { version = "0.2", default-features = false, features = ["zlib"] }
 //! ```
 //!
-//! Decoding zlib data
-//! ```no_run
-//! use zune_inflate::DeflateDecoder;
-//! // yea this isn't valid
-//! let totally_valid_data = [0;23];
-//! let mut decoder = DeflateDecoder::new(&totally_valid_data);
+//! # Alternatives
 //!
-//! let decompressed =decoder.decode_zlib().unwrap();
-//! ```
-//!
-//! Decoding zlib data without confirming the adler32 checksum
-//! ```no_run
-//! use zune_inflate::DeflateDecoder;
-//! use zune_inflate::DeflateOptions;
-//! let totally_valid_data=[0;23];
-//! let mut options = DeflateOptions::default()
-//!                     .set_confirm_checksum(false);
-//! let decoder =  DeflateDecoder::new_with_options(&totally_valid_data,options);
-//!
-//! ```
+//! - [libdeflate] (C), which this crate follows, has a near-optimal parser for
+//!   levels 10 to 12; [libdeflater] provides Rust bindings for it.
+//! - [flate2-rs] supports streaming compression and the `Read`/`Write` traits,
+//!   with [miniz_oxide] or zlib-ng as backends.
+//! - [fdeflate] is safe Rust tuned for PNG images. Its compressor trades ratio for
+//!   speed: one block per stream, a fixed Huffman code trained on PNG data, and
+//!   matches only for runs of zeros. Its decompressor reads any zlib stream.
 //!
 //! [libdeflate]: https://github.com/ebiggers/libdeflate
 //! [libdeflater]: https://github.com/adamkewley/libdeflater
 //! [flate2-rs]: https://github.com/rust-lang/flate2-rs
-//!
+//! [miniz_oxide]: https://github.com/Frommi/miniz_oxide
+//! [fdeflate]: https://github.com/image-rs/fdeflate
 #![cfg_attr(not(feature = "std"), no_std)]
+#![forbid(unsafe_code)]
 extern crate alloc;
 extern crate core;
 
 pub use crate::decoder::{DeflateDecoder, DeflateOptions};
-pub use crate::encoder::DeflateEncoder;
-pub use crate::streaming_decoder::{StreamingDecoder,DecodeStatus};
+pub use crate::encoder::{DeflateEncoder, DeflateEncodingOptions, MatchFinder};
+pub use crate::streaming_decoder::{DecodeStatus, StreamingDecoder};
 
 mod bitstream;
 mod constants;

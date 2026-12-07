@@ -178,7 +178,7 @@ mod tests {
     fn test_output_one_byte_short() {
         let data = b"one byte short output buffer";
         let compressed = compress_deflate(data, 6);
-        let short = if data.len() > 0 { data.len() - 1 } else { 0 };
+        let short = if !data.is_empty() { data.len() - 1 } else { 0 };
         run_streaming_test(data, &compressed, compressed.len(), short);
     }
 
@@ -234,8 +234,7 @@ mod tests {
 
     /// Store blocks followed by more blocks, with chunks large enough that the bulk copy
     /// runs while the bit reader has already loaded bytes past the block: those loaded
-    /// bytes must not leak into the next block header. Driven like zune-png drives the
-    /// decoder: `reset_position()` before each new chunk.
+    /// bytes must not leak into the next block header.
     #[test]
     fn test_store_block_then_next_block_in_one_chunk() {
         // miniz splits level 0 output into store blocks of 31745 bytes
@@ -248,7 +247,6 @@ mod tests {
             let decoded = loop {
                 let end = (start + chunk_size).min(compressed.len());
                 let is_final = end == compressed.len();
-                decoder.reset_position();
                 match decoder.decode_chunk(&compressed[start..end], is_final, &mut out) {
                     DecodeStatus::NeedsMoreInput if !is_final => start = end,
                     DecodeStatus::Finished => break decoder.current_dest_offset(),
@@ -321,7 +319,6 @@ mod tests {
             let error = loop {
                 let end = (start + chunk_size).min(compressed.len());
                 let is_final = end == compressed.len();
-                decoder.reset_position();
                 match decoder.decode_chunk(&compressed[start..end], is_final, &mut out) {
                     DecodeStatus::NeedsMoreInput if !is_final => start = end,
                     DecodeStatus::Error(e) => break e.error,
@@ -358,9 +355,7 @@ mod tests {
         for i in 0..100_000u32 {
             data.push((i % 251) as u8); // prime modulus avoids boring period
         }
-        for _ in 0..100_000 {
-            data.push(0xCC);
-        }
+        data.resize(data.len() + 100_000, 0xCC);
         let compressed = compress_deflate(&data, 6);
         run_streaming_test(&data, &compressed, 64, data.len());
     }
@@ -382,7 +377,7 @@ mod tests {
         // Small prefix (may emit static block)
         data.extend_from_slice(b"hello");
         // Large suffix (forces dynamic block)
-        data.extend(std::iter::repeat(0xABu8).take(50_000));
+        data.extend(std::iter::repeat_n(0xABu8, 50_000));
         let compressed = compress_deflate(&data, 6);
         run_streaming_test(&data, &compressed, 11, data.len());
     }
@@ -635,8 +630,8 @@ mod tests {
         let mut data = vec![0u8; 5000];
         rng.fill(&mut data);
         // Partially compressible: mix random with repetitive.
-        for i in 0..1000 {
-            data[i] = (i % 7) as u8;
+        for (i, byte) in data.iter_mut().enumerate().take(1000) {
+            *byte = (i % 7) as u8;
         }
         let compressed = compress_deflate(&data, 6);
 
@@ -683,7 +678,7 @@ mod tests {
         let mut data = Vec::new();
         let pattern: Vec<u8> = (0u8..=255).collect();
         data.extend_from_slice(&pattern);
-        data.extend(std::iter::repeat(0x00u8).take(32_768 - pattern.len()));
+        data.extend(std::iter::repeat_n(0x00u8, 32_768 - pattern.len()));
         data.extend_from_slice(&pattern); // Should produce a back-ref at distance 32768
 
         let compressed = compress_deflate(&data, 9);
@@ -1011,5 +1006,235 @@ mod one_shot_store_limit {
                 .unwrap(),
             data
         );
+    }
+}
+
+
+/// Tests of the documented `StreamingDecoder` contract: feed the next chunk after
+/// `NeedsMoreInput`, the same chunk after `NeedsMoreOutput`, nothing else.
+#[cfg(test)]
+mod streaming_contract {
+    use crate::{DecodeStatus, DeflateDecoder, StreamingDecoder};
+    use nanorand::{Rng, WyRand};
+
+    fn decode_in_chunks(
+        compressed: &[u8], chunk_size: usize, first_out: usize, rng: &mut WyRand,
+    ) -> Result<Vec<u8>, String> {
+        let mut decoder = StreamingDecoder::new();
+        let mut out = vec![0_u8; first_out];
+        let mut pos = 0;
+        loop {
+            let end = (pos + chunk_size).min(compressed.len());
+            let is_final = end == compressed.len();
+            match decoder.decode_chunk(&compressed[pos..end], is_final, &mut out) {
+                DecodeStatus::NeedsMoreInput => {
+                    if is_final {
+                        return Err("NeedsMoreInput on the final chunk".into());
+                    }
+                    pos = end;
+                }
+                DecodeStatus::NeedsMoreOutput { at_least } => {
+                    let grow = at_least + rng.generate_range(0_usize..3000);
+                    out.resize(out.len() + grow, 0);
+                }
+                DecodeStatus::Finished => {
+                    out.truncate(decoder.current_dest_offset());
+                    return Ok(out);
+                }
+                other => return Err(format!("{other:?}")),
+            }
+        }
+    }
+
+    /// Random data shapes, every compression level, chunk sizes from one byte up,
+    /// and output buffers that start small and grow by random amounts.
+    #[test]
+    fn any_chunk_size_decodes_like_the_whole_stream() {
+        let mut rng = WyRand::new_seed(7);
+        for round in 0..60_u32 {
+            let len = rng.generate_range(0_usize..120_000);
+            let data: Vec<u8> = (0..len)
+                .map(|i| match round % 4 {
+                    0 => rng.generate::<u8>(),
+                    1 => (i % 7) as u8,
+                    2 if rng.generate_range(0_u8..10) == 0 => rng.generate(),
+                    2 => b'a',
+                    _ => ((i / 300) % 256) as u8 ^ rng.generate_range(0_u8..3),
+                })
+                .collect();
+            let level = (round % 11) as u8;
+            let compressed = miniz_oxide::deflate::compress_to_vec(&data, level);
+            for chunk_size in [1, 2, 3, 5, 8, 9, 63, 4096, usize::MAX] {
+                let first_out = rng.generate_range(0_usize..1000);
+                let decoded = decode_in_chunks(&compressed, chunk_size, first_out, &mut rng)
+                    .unwrap_or_else(|e| panic!("round {round} chunk {chunk_size}: {e}"));
+                assert!(decoded == data, "round {round} chunk {chunk_size}: output differs");
+            }
+        }
+    }
+
+    /// Corrupted streams must not panic or loop, and when the one shot decoder
+    /// accepts one, the streaming decoder gives the same bytes.
+    #[test]
+    fn corrupt_streams_fail_cleanly() {
+        let mut rng = WyRand::new_seed(11);
+        let data: Vec<u8> = (0..20_000_u32).map(|i| ((i * 7) ^ (i >> 5)) as u8).collect();
+        for round in 0..400_u32 {
+            let mut compressed = miniz_oxide::deflate::compress_to_vec(&data, (round % 10) as u8);
+            for _ in 0..rng.generate_range(1_usize..4) {
+                let at = rng.generate_range(0..compressed.len());
+                compressed[at] ^= 1 << rng.generate_range(0_u8..8);
+            }
+            if round % 5 == 0 {
+                let keep = rng.generate_range(0..compressed.len());
+                compressed.truncate(keep);
+            }
+            let whole = DeflateDecoder::new(&compressed).decode_deflate();
+            for chunk_size in [1, 7, 1000] {
+                let streamed = decode_in_chunks(&compressed, chunk_size, 100, &mut rng);
+                if let (Ok(a), Ok(b)) = (&whole, &streamed) {
+                    assert!(a == b, "round {round} chunk {chunk_size}: outputs differ");
+                }
+            }
+        }
+    }
+
+    /// A stream cut short must fail once the final chunk is passed, at every
+    /// chunk size and block type, whether the final chunk has data or is empty.
+    #[test]
+    fn truncated_stream_is_an_error_on_the_final_chunk() {
+        let data: Vec<u8> = (0..100_000_u32).map(|i| (i * 7 + (i >> 10)) as u8).collect();
+        for level in [0_u8, 1, 6, 9] {
+            let compressed = miniz_oxide::deflate::compress_to_vec(&data, level);
+            for cut in [1, compressed.len() / 3, compressed.len() - 1] {
+                let cut = &compressed[..cut];
+                for (chunk_size, empty_final) in [(cut.len(), false), (100, false), (100, true)] {
+                    let mut decoder = StreamingDecoder::new();
+                    let mut out = vec![0_u8; data.len()];
+                    let chunks: Vec<&[u8]> = cut.chunks(chunk_size).collect();
+                    let mut status = None;
+                    for (i, chunk) in chunks.iter().enumerate() {
+                        let is_final = !empty_final && i + 1 == chunks.len();
+                        status = Some(decoder.decode_chunk(chunk, is_final, &mut out));
+                    }
+                    if empty_final {
+                        status = Some(decoder.decode_chunk(&[], true, &mut out));
+                    }
+                    let what = format!(
+                        "level {level} cut {} chunk {chunk_size} empty_final {empty_final}",
+                        cut.len()
+                    );
+                    match status.unwrap() {
+                        DecodeStatus::Error(e) => {
+                            // what was decoded before the error is a prefix of the data
+                            assert!(data.starts_with(&e.data), "{what}");
+                        }
+                        other => panic!("{what}: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_has_no_output_limit() {
+        let compressed = miniz_oxide::deflate::compress_to_vec(b"hello hello hello", 6);
+        let mut decoder = StreamingDecoder::default();
+        let mut out = vec![0_u8; 100];
+        assert!(matches!(
+            decoder.decode_chunk(&compressed, true, &mut out),
+            DecodeStatus::Finished
+        ));
+        assert_eq!(&out[..decoder.current_dest_offset()], b"hello hello hello");
+    }
+}
+
+#[cfg(all(test, feature = "zlib"))]
+mod encoder_roundtrip {
+    use crate::{DeflateDecoder, DeflateEncoder};
+
+    /// Sizes around the 65535 byte limit of a stored block.
+    #[test]
+    fn stored_zlib_round_trips() {
+        for len in [0_usize, 1, 65_534, 65_535, 65_536, 131_071, 200_000] {
+            let data: Vec<u8> = (0..len).map(|i| (i * 13 + (i >> 9)) as u8).collect();
+            let zlib = DeflateEncoder::new(&data).encode_zlib();
+            assert_eq!(DeflateDecoder::new(&zlib).decode_zlib().unwrap(), data, "len {len}");
+            let other = miniz_oxide::inflate::decompress_to_vec_zlib(&zlib).unwrap();
+            assert_eq!(other, data, "len {len} (miniz_oxide)");
+        }
+    }
+}
+
+#[cfg(test)]
+mod encoder_levels {
+    use nanorand::{Rng, WyRand};
+
+    use crate::{DeflateDecoder, DeflateEncoder, DeflateEncodingOptions, MatchFinder};
+
+    /// Inputs that exercise different paths: empty, tiny, runs, text-like,
+    /// random (stored blocks), mixed (block splits), larger than one chunk.
+    fn inputs() -> Vec<(String, Vec<u8>)> {
+        let mut rng = WyRand::new_seed(5);
+        let words = ["the ", "quick ", "brown ", "fox ", "jumps ", "over ", "lazy ", "dog ", "\n"];
+        let text: Vec<u8> = (0..200_000).flat_map(|_| words[rng.generate_range(0..words.len())].bytes()).collect();
+        let random: Vec<u8> = (0..100_000).map(|_| rng.generate()).collect();
+        let mut mixed = text[..60_000].to_vec();
+        mixed.extend_from_slice(&random[..40_000]);
+        mixed.extend(core::iter::repeat_n(7_u8, 30_000));
+        mixed.extend_from_slice(&text[60_000..120_000]);
+        let rows: Vec<u8> = (0..400_u32).flat_map(|y| (0..900_u32).map(move |x| ((x / 3 + y / 7) % 251) as u8)).collect();
+        let mut long = Vec::new();
+        while long.len() < 1_300_000 {
+            long.extend_from_slice(&text[..rng.generate_range(1000..50_000)]);
+            long.extend_from_slice(&random[..rng.generate_range(0..20_000)]);
+        }
+        vec![
+            ("empty".into(), vec![]),
+            ("one byte".into(), vec![42]),
+            ("short".into(), b"abcabcabcabcabc hello hello".to_vec()),
+            ("zeros".into(), vec![0; 300_000]),
+            ("text".into(), text),
+            ("random".into(), random),
+            ("mixed".into(), mixed),
+            ("rows".into(), rows),
+            ("long".into(), long),
+        ]
+    }
+
+    #[test]
+    fn every_level_and_match_finder_round_trips() {
+        for (name, data) in inputs() {
+            for level in 0..=9 {
+                for finder in [None, Some(MatchFinder::Fast), Some(MatchFinder::HashChain)] {
+                    let mut options = DeflateEncodingOptions::default().set_level(level);
+                    if let Some(f) = finder {
+                        options = options.set_match_finder(f);
+                    }
+                    let what = format!("{name} level {level} {:?}", options.match_finder());
+                    let raw = DeflateEncoder::new_with_options(&data, options).encode_deflate();
+                    let ours = DeflateDecoder::new(&raw).decode_deflate().unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert!(ours == data, "{what}: zune-inflate decoded different data");
+                    let theirs = miniz_oxide::inflate::decompress_to_vec(&raw).unwrap_or_else(|e| panic!("{what}: miniz {e:?}"));
+                    assert!(theirs == data, "{what}: miniz_oxide decoded different data");
+                    if level == 0 {
+                        assert!(raw.len() <= data.len() + data.len() / 65535 * 5 + 5, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zlib_and_gzip_wrappers() {
+        let data = b"hello hello hello hello, zlib and gzip".repeat(100);
+        for level in [0, 1, 6, 9] {
+            let options = DeflateEncodingOptions::default().set_level(level);
+            let zlib = DeflateEncoder::new_with_options(&data, options).encode_zlib();
+            assert_eq!(DeflateDecoder::new(&zlib).decode_zlib().unwrap(), data);
+            assert_eq!(miniz_oxide::inflate::decompress_to_vec_zlib(&zlib).unwrap(), data);
+            let gzip = DeflateEncoder::new_with_options(&data, options).encode_gzip();
+            assert_eq!(DeflateDecoder::new(&gzip).decode_gzip().unwrap(), data);
+        }
     }
 }

@@ -141,6 +141,21 @@ impl StreamingBitStreamReader {
     ///
     /// This does not consider bits in the bit-buffer hence
     /// may not be accurate
+    /// Number of whole bytes in the bit buffer that came from the input.
+    ///
+    /// On the final chunk, `refill` adds zero bytes after the input so the
+    /// Huffman decoder can read ahead. They sit above the input bytes and are only
+    /// reached once those are used up, so they are not counted here.
+    pub fn input_bytes_in_buffer(&self) -> usize {
+        usize::from(self.bits_left >> 3).saturating_sub(self.over_read)
+    }
+
+    /// True if a read has used any of the zero padding added on the final chunk,
+    /// which means the input ended before the data being read.
+    pub fn used_padding(&self) -> bool {
+        self.over_read > usize::from(self.bits_left >> 3)
+    }
+
     pub const fn remaining_bytes(&self, src: &[u8]) -> usize {
         src.len().saturating_sub(self.position)
     }
@@ -206,6 +221,7 @@ mod tests {
         assert!(!reader.has(8));
 
         reader.update_chunk( true);
+        reader.reset_position();
         reader.refill(&chunk2);
 
         assert_eq!(reader.get_bits(8), 0xED);
@@ -225,6 +241,7 @@ mod tests {
 
         let chunk2 = [0x34];
         reader.update_chunk( false);
+        reader.reset_position();
         reader.refill(&chunk2);
 
         assert_eq!(reader.peek_var_bits(12), 0x341);
