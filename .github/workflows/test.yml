@@ -58,7 +58,7 @@ jobs:
             rustflags: ""
           - name: linux-msrv
             os: ubuntu-latest
-            toolchain: "1.89"
+            toolchain: "1.92"
             test-args: ""
             rustflags: ""
           - name: macos-stable
