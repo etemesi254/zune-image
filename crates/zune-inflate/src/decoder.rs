@@ -864,10 +864,16 @@ impl<'a> DeflateDecoder<'a> {
                         // offset requires a subtable
                         if (entry & HUFFDEC_EXCEPTIONAL) != 0 {
                             self.stream.drop_bits(OFFSET_TABLEBITS as u8);
+                            // A literal, a length that needed a subtable and the offset
+                            // table pointer can consume up to 38 bits, leaving as few as 18,
+                            // while the rest of a 15-bit offset codeword plus 13 extra bits
+                            // needs up to 20. Refill before decoding the offset subtable
+                            // entry (libdeflate does the same).
+                            if self.stream.bits_left < 32 {
+                                self.stream.refill();
+                            }
                             let extra = self.stream.peek_var_bits(((entry >> 8) & 0x3F) as usize);
                             entry = offset_decode_table[((entry >> 16) as usize + extra) & 511];
-                            // refill to handle some weird edge case where we have
-                            // less bits than needed for reading the lit-len
                         }
                         saved_bitbuf = self.stream.buffer;
 
