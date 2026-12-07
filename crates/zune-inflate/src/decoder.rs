@@ -650,9 +650,14 @@ impl<'a> DeflateDecoder<'a> {
 
                 dest_offset += len;
 
-                // get the new position to write.
-                self.stream.position =
-                    len + (self.stream.position - usize::from(self.stream.bits_left >> 3));
+                // get the new position to write. Near the end of the input the bit
+                // buffer also holds zero bytes padded in by `refill_slow` (counted in
+                // `over_read`) that were never read from the input; only the real
+                // buffered bytes may be given back.
+                let buffered = usize::from(self.stream.bits_left >> 3)
+                    .saturating_sub(self.stream.over_read);
+                self.stream.position = len + (self.stream.position - buffered);
+                self.stream.over_read = 0;
 
                 self.stream.reset();
 
