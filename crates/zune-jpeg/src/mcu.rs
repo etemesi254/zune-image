@@ -1407,6 +1407,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             let fast_blocks = &fast_blocks[..n_blocks];
 
             for j in start_col..scan_du_width {
+                stream.begin_mcu();
                 for blk in fast_blocks {
                     if prev_len <= 1 {
                         tmp[0] = 0;
