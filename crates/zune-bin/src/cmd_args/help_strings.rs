@@ -246,8 +246,15 @@ pub const ENCODE_THREADS_HELP: &str =
     "Set the number of threads to use during image encoding to speed up the process.";
 
 pub const EFFORT_HELP: &str =
-    "Set the encoding effort/speed tradeoff for formats that support it (like WebP or AVIF).
-Higher values result in smaller file sizes but take longer to encode.";
+    "Set the encoding effort/speed tradeoff for formats that support it.
+Higher values result in smaller file sizes but take longer to encode.
+
+PNG reads it like a zlib level: 0 stores the data uncompressed, 1-2 are the
+fastest, 3 is fast, 4-6 balance speed and size (4 is the default) and 7 and
+above compress hardest. JPEG XL and GIF also use it.
+
+USAGE EXAMPLES:
+  --effort 9";
 
 pub const PROGRESSIVE_HELP: &str = "Encode the image using progressive encoding.
 This allows the image to load in successive waves of increasing quality over the web.";

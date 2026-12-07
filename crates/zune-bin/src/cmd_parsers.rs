@@ -8,7 +8,7 @@
 
 use clap::ArgMatches;
 use zune_core::colorspace::ColorSpace;
-use zune_core::options::{DecoderOptions, EncoderOptions};
+use zune_core::options::{DecoderOptions, EncoderOptions, PngCompression};
 
 pub mod global_options;
 
@@ -54,7 +54,39 @@ pub fn encoder_options(options: &ArgMatches) -> EncoderOptions {
         .set_quality(quality)
         .set_num_threads(encode_threads)
         .set_effort(effort)
+        .set_png_compression_level(png_compression_for_effort(effort))
         .set_strip_metadata(strip_metadata)
         .set_jpeg_encode_progressive(progressive)
 
+}
+
+/// The PNG compression level for `--effort`, read like a zlib level: 0 stores
+/// the data uncompressed, 1 and 2 are the fastest, 3 is fast, 4 to 6 (4 is the
+/// default) balance speed and size, and 7 and above compress hardest.
+pub fn png_compression_for_effort(effort: u8) -> PngCompression {
+    match effort {
+        0 => PngCompression::NoCompression,
+        1 | 2 => PngCompression::Fastest,
+        3 => PngCompression::Fast,
+        4..=6 => PngCompression::Balanced,
+        _ => PngCompression::High
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::options::PngCompression;
+
+    use super::png_compression_for_effort;
+
+    #[test]
+    fn effort_maps_to_png_compression() {
+        assert_eq!(png_compression_for_effort(0), PngCompression::NoCompression);
+        assert_eq!(png_compression_for_effort(2), PngCompression::Fastest);
+        assert_eq!(png_compression_for_effort(3), PngCompression::Fast);
+        // the default effort keeps the default compression
+        assert_eq!(png_compression_for_effort(4), PngCompression::default());
+        assert_eq!(png_compression_for_effort(9), PngCompression::High);
+        assert_eq!(png_compression_for_effort(255), PngCompression::High);
+    }
 }
