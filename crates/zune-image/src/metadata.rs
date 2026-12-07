@@ -30,8 +30,12 @@ pub enum AlphaState {
     NonPreMultiplied,
 }
 
-/// The gain map of an Ultra HDR image, kept in the metadata when decoding.
-/// Its contents are not public yet.
+/// The gain map of an Ultra HDR image.
+///
+/// Work in progress: nothing fills this in yet, so it is hidden from the docs
+/// until gain map support lands.
+#[doc(hidden)]
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct GainMapImage {
     pub(crate) width: usize,
@@ -65,10 +69,15 @@ pub struct ImageMetadata {
     pub(crate) color_primaries: Option<ColorPrimaries>,
     /// The target color space standard (from cICP color_primaries field, e.g., 9 for Rec2020)
     pub(crate) color_standard: Option<u8>,
-    /// Maximum Content Light Level in nits (from cLLI chunk)
+    /// Maximum Content Light Level in nits (from cLLI chunk). Read by the
+    /// upcoming gain map support, not used yet
+    #[allow(dead_code)]
     pub(crate) max_cll: Option<u32>,
-    /// Gain map image (currently can be extracted from JPEG)
+    /// Gain map image, see [`GainMapImage`]. Not filled in yet
+    #[allow(dead_code)]
     pub(crate) gain_map_image: Option<GainMapImage>,
+    /// How many times an animation plays, 0 for forever
+    pub(crate) loop_count: Option<u32>,
 }
 
 impl Default for ImageMetadata {
@@ -90,11 +99,27 @@ impl Default for ImageMetadata {
             color_standard: None,
             max_cll: None,
             gain_map_image: None,
+            loop_count: None,
         }
     }
 }
 
 impl ImageMetadata {
+    /// How many times an animation plays, 0 meaning forever, if the image is
+    /// animated and its format records it (APNG does).
+    ///
+    /// Encoders of animated formats write it; when it is `None` they loop
+    /// forever.
+    pub const fn loop_count(&self) -> Option<u32> {
+        self.loop_count
+    }
+
+    /// Set how many times an animation plays, 0 meaning forever. See
+    /// [`loop_count`](Self::loop_count).
+    pub fn set_loop_count(&mut self, loop_count: Option<u32>) {
+        self.loop_count = loop_count;
+    }
+
     /// Return the exif metadata of an image or none if it
     /// doesn't exist
     ///
