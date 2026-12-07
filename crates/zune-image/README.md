@@ -76,7 +76,7 @@ fn main() -> Result<(), ImageErrors> {
 | Format                  | Decoder          | Encoder                      | Feature     |
 |-------------------------|------------------|------------------------------|-------------|
 | JPEG                    | [zune-jpeg]      | [jpeg-encoder]               | `jpeg`      |
-| PNG                     | [zune-png]       | [zune-png]                   | `png`       |
+| PNG, APNG               | [zune-png]       | [zune-png]                   | `png`       |
 | WebP                    | [image-webp]     | [image-webp], lossless only  | `webp`      |
 | JPEG XL                 | [jxl-oxide]      | [zune-jpegxl], lossless only | `jpeg-xl`   |
 | QOI                     | [zune-qoi]       | [zune-qoi]                   | `qoi`       |
@@ -87,6 +87,10 @@ fn main() -> Result<(), ImageErrors> {
 | PSD                     | [zune-psd]       | -                            | `psd`       |
 | HEIC                    | [zune-heic]      | -                            | `heic`      |
 | JPEG 2000               | [hayro-jpeg2000] | -                            | `jpeg_2000` |
+
+Animated PNGs decode to one frame per animation frame and are written back as
+animated PNGs, with each frame's delay and the loop count
+([`ImageMetadata::loop_count`](https://docs.rs/zune-image/latest/zune_image/metadata/struct.ImageMetadata.html#method.loop_count)).
 
 All of them are enabled by default. Formats are detected from the data, not the
 file name ([`ImageFormat::guess_format`]), and you can check at runtime what is
