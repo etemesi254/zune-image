@@ -9,7 +9,13 @@
 #![cfg(feature = "png")]
 #![allow(unused_variables)]
 
-//! Represents an png image decoder and encoder
+//! PNG and animated PNG (APNG) decoding and encoding, with zune-png.
+//!
+//! An animated PNG decodes to an image with one frame per animation frame, each
+//! fully composited, with its delay; the loop count goes to
+//! [`ImageMetadata::loop_count`](crate::metadata::ImageMetadata::loop_count).
+//! An image with more than one frame is encoded as an animated PNG, so animations
+//! round trip.
 use std::io::Cursor;
 
 use zune_core::bit_depth::{BitDepth, BitType};
@@ -196,6 +202,7 @@ where
             max_cll,
             color_standard: info.cicp_info.as_ref().map(|c| c.color_primaries),
             default_gamma: self.info().unwrap().gamma,
+            loop_count: self.num_plays(),
             ..Default::default()
         };
         #[cfg(feature = "metadata")]
@@ -247,6 +254,13 @@ impl From<zune_png::error::PngDecodeErrors> for ImageErrors {
 
 #[derive(Default)]
 /// PNG encoder, used through [`EncoderTrait`] or [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
+/// Encodes images as PNG, or as animated PNG when they have more than one frame.
+///
+/// For an animation, each frame after the first is written as the rectangle that
+/// changed from the frame before, which keeps files small; the frames decode back
+/// exactly. Frame delays and the loop count
+/// ([`ImageMetadata::loop_count`](crate::metadata::ImageMetadata::loop_count),
+/// forever if unset) are written too.
 pub struct PngEncoder {
     options: Option<EncoderOptions>,
 }
@@ -275,27 +289,61 @@ impl EncoderTrait for PngEncoder {
     ) -> Result<usize, ImageErrors> {
         let options = create_options_for_encoder(self.options, image);
 
-        let Some(frame) = image.frames_ref().first() else {
+        let frames = image.frames_ref();
+        let Some(frame) = frames.first() else {
             return Err(ImageErrors::EncodeErrors(ImageEncodeErrors(
                 "No frame".to_string(),
             )));
         };
+        let depth = image.depth();
+        let pixels = frame_bytes(frame, depth)?;
 
-        let pixels = match image.depth() {
-            BitDepth::Eight => frame.flatten::<u8>(),
-            BitDepth::Sixteen => {
-                // PNG, big endian
-                frame.u16_to_u8_endian(Endianness::Big)?
+        // An image with more frames is written as an animated PNG. Each frame
+        // after the first is written as the rectangle that changed from the
+        // frame before, which replaces those pixels (BlendOp::Source) and is
+        // kept for the next frame (DisposeOp::None), so the frames decode back
+        // exactly as they are. With alpha, when every changed pixel is opaque,
+        // the unchanged ones are made transparent and the frame is blended
+        // over the last (BlendOp::Over): the result is the same, and the
+        // transparent pixels compress better.
+        let mut animation_frames = Vec::with_capacity(frames.len().saturating_sub(1));
+        if frames.len() > 1 {
+            let (width, height) = image.dimensions();
+            let bytes_per_pixel = image.colorspace().num_components() * depth.size_of();
+            let alpha_bytes = if image.colorspace().has_alpha() { depth.size_of() } else { 0 };
+            let mut previous = pixels.clone();
+            for frame in &frames[1..] {
+                let current = frame_bytes(frame, depth)?;
+                let (x, y, w, h) =
+                    changed_region(&previous, &current, width, height, bytes_per_pixel);
+                let rect = (x, y, w, h);
+                let mut region = crop(&current, width, bytes_per_pixel, rect);
+                let (delay_num, delay_denom) = png_delay(frame.numerator, frame.denominator);
+                let mut info = FrameInfo::new(w, h, delay_num, delay_denom);
+                info.x_offset = x;
+                info.y_offset = y;
+                if alpha_bytes > 0 {
+                    let before = crop(&previous, width, bytes_per_pixel, rect);
+                    if clear_unchanged(&mut region, &before, bytes_per_pixel, alpha_bytes) {
+                        info.blend_op = BlendOp::Over;
+                    }
+                }
+                animation_frames.push((region, info));
+                previous = current;
             }
-            d => {
-                return Err(ImageErrors::EncodeErrors(ImageEncodeErrors(format!(
-                    "Unsupported depth {:?}",
-                    d
-                ))))
-            }
-        };
+        }
 
         let mut encoder = zune_png::PngEncoder::new(&pixels, options);
+        if frames.len() > 1 {
+            let (width, height) = image.dimensions();
+            let (delay_num, delay_denom) = png_delay(frame.numerator, frame.denominator);
+            // loop as the source did, or forever if it is not known
+            let num_plays = image.metadata.loop_count().unwrap_or(0);
+            encoder.set_animation(num_plays, FrameInfo::new(width, height, delay_num, delay_denom));
+            for (region, info) in &animation_frames {
+                encoder.add_frame(region, *info);
+            }
+        }
 
         if !options.strip_metadata() {
             if let Some(icc) = image.metadata.icc_chunk() {
@@ -359,6 +407,108 @@ impl EncoderTrait for PngEncoder {
     }
 }
 
+/// The bytes of a frame as PNG stores them: 8 bit samples, or 16 bit big endian.
+fn frame_bytes(frame: &Frame, depth: BitDepth) -> Result<Vec<u8>, ImageErrors> {
+    match depth {
+        BitDepth::Eight => Ok(frame.flatten::<u8>()),
+        BitDepth::Sixteen => Ok(frame.u16_to_u8_endian(Endianness::Big)?),
+        d => Err(ImageErrors::EncodeErrors(ImageEncodeErrors(format!(
+            "Unsupported depth {:?}",
+            d
+        )))),
+    }
+}
+
+/// The smallest rectangle `(x, y, width, height)` holding every pixel that
+/// differs between two frames, or the top left pixel if none does (an APNG
+/// frame cannot be empty).
+fn changed_region(
+    previous: &[u8], current: &[u8], width: usize, height: usize, bytes_per_pixel: usize,
+) -> (usize, usize, usize, usize) {
+    let row_size = width * bytes_per_pixel;
+    let rows = || previous.chunks_exact(row_size).zip(current.chunks_exact(row_size));
+    let Some(top) = rows().position(|(a, b)| a != b) else {
+        return (0, 0, 1, 1);
+    };
+    let bottom = height - 1 - rows().rev().position(|(a, b)| a != b).unwrap();
+    let (mut left, mut right) = (width, 0);
+    for (a, b) in rows().skip(top).take(bottom - top + 1) {
+        if let Some(first) = a.iter().zip(b).position(|(x, y)| x != y) {
+            left = left.min(first / bytes_per_pixel);
+            let last = row_size - 1 - a.iter().zip(b).rev().position(|(x, y)| x != y).unwrap();
+            right = right.max(last / bytes_per_pixel);
+        }
+    }
+    (left, top, right - left + 1, bottom - top + 1)
+}
+
+/// Make the pixels of `region` that equal `before` fully transparent (all
+/// zeros), if every other pixel is fully opaque, and return whether it did.
+///
+/// Drawn with `BlendOp::Over`, the result is the same as the original region:
+/// transparent pixels leave the canvas as it was, and opaque ones replace it.
+/// `alpha_bytes` is the size of the alpha sample, which comes last in a pixel.
+fn clear_unchanged(
+    region: &mut [u8], before: &[u8], bytes_per_pixel: usize, alpha_bytes: usize,
+) -> bool {
+    let opaque = |pixel: &[u8]| pixel[bytes_per_pixel - alpha_bytes..].iter().all(|&b| b == 0xFF);
+    let all_changed_opaque = region
+        .chunks_exact(bytes_per_pixel)
+        .zip(before.chunks_exact(bytes_per_pixel))
+        .all(|(new, old)| new == old || opaque(new));
+    if !all_changed_opaque {
+        return false;
+    }
+    for (new, old) in region
+        .chunks_exact_mut(bytes_per_pixel)
+        .zip(before.chunks_exact(bytes_per_pixel))
+    {
+        if new == old {
+            new.fill(0);
+        }
+    }
+    true
+}
+
+/// Copy the rectangle `(x, y, width, height)` out of an image `image_width`
+/// pixels wide.
+fn crop(
+    pixels: &[u8], image_width: usize, bytes_per_pixel: usize,
+    (x, y, width, height): (usize, usize, usize, usize),
+) -> Vec<u8> {
+    let row_size = image_width * bytes_per_pixel;
+    let mut out = Vec::with_capacity(width * height * bytes_per_pixel);
+    for row in pixels.chunks_exact(row_size).skip(y).take(height) {
+        out.extend_from_slice(&row[x * bytes_per_pixel..(x + width) * bytes_per_pixel]);
+    }
+    out
+}
+
+/// A frame delay as the two 16 bit numbers APNG stores. A fraction that does
+/// not fit is reduced, or failing that rounded to milliseconds.
+fn png_delay(numerator: usize, denominator: usize) -> (u16, u16) {
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 {
+            a
+        } else {
+            gcd(b, a % b)
+        }
+    }
+    if let (Ok(num), Ok(den)) = (u16::try_from(numerator), u16::try_from(denominator)) {
+        return (num, den);
+    }
+    let divisor = gcd(numerator, denominator).max(1);
+    let (num, den) = (numerator / divisor, denominator / divisor);
+    match (u16::try_from(num), u16::try_from(den)) {
+        (Ok(num), Ok(den)) => (num, den),
+        _ if den == 0 => (u16::MAX, 0),
+        _ => {
+            let millis = (num as u128 * 1000 + den as u128 / 2) / den as u128;
+            (u16::try_from(millis).unwrap_or(u16::MAX), 1000)
+        }
+    }
+}
+
 impl<T> DecodeInto for PngDecoder<T>
 where
     T: ZByteReaderTrait,
@@ -390,7 +540,9 @@ mod tests {
     use crate::codecs::png::PngEncoder;
     use crate::codecs::ImageFormat;
     use crate::image::Image;
-    use crate::traits::{DecodeInto, DecoderTrait};
+    use crate::traits::{DecodeInto, DecoderTrait, EncoderTrait};
+    use crate::frame::Frame;
+    use zune_core::bit_depth::BitDepth;
 
     fn create_png() -> Vec<u8> {
         let encoder = PngEncoder::new();
@@ -461,5 +613,158 @@ mod tests {
             let image = DecoderTrait::decode(&mut decoder).unwrap();
             assert_eq!(image.frames_len(), frames);
         }
+    }
+
+    fn decode_png(data: &[u8]) -> Image {
+        let mut decoder = PngDecoder::new(ZCursor::new(data));
+        DecoderTrait::decode(&mut decoder).unwrap()
+    }
+
+    fn encode_png(image: &Image) -> Vec<u8> {
+        let mut out = Vec::new();
+        super::PngEncoder::new().encode(image, &mut out).unwrap();
+        out
+    }
+
+    /// Same dimensions, colorspace, depth, frame count, pixels and delays.
+    fn assert_same_animation(a: &Image, b: &Image) {
+        assert_eq!(a.dimensions(), b.dimensions());
+        assert_eq!(a.colorspace(), b.colorspace());
+        assert_eq!(a.depth(), b.depth());
+        assert_eq!(a.frames_len(), b.frames_len());
+        assert_eq!(a.metadata().loop_count(), b.metadata().loop_count());
+        for (i, (x, y)) in a.frames_ref().iter().zip(b.frames_ref()).enumerate() {
+            match a.depth() {
+                BitDepth::Sixteen => assert!(x.flatten::<u16>() == y.flatten::<u16>(), "frame {i}"),
+                _ => assert!(x.flatten::<u8>() == y.flatten::<u8>(), "frame {i}"),
+            }
+            assert_eq!((x.numerator, x.denominator), (y.numerator, y.denominator), "frame {i}");
+        }
+    }
+
+    #[test]
+    fn animated_pngs_round_trip() {
+        let files: [&[u8]; 3] = [
+            include_bytes!("../../../zune-png/tests/random/animated_ball.png"),
+            include_bytes!("../../../zune-png/tests/random/clock.png"),
+            include_bytes!("../../../zune-png/tests/random/030.png"),
+        ];
+        for data in files {
+            let image = decode_png(data);
+            assert!(image.frames_len() > 1);
+            let encoded = encode_png(&image);
+            let decoded = decode_png(&encoded);
+            assert_same_animation(&image, &decoded);
+            // encoding again gives the same file
+            assert_eq!(encode_png(&decoded), encoded);
+        }
+    }
+
+    /// 16 bit RGBA frames with partly transparent pixels, frames that change
+    /// only in a corner, and frames that do not change.
+    #[test]
+    fn sixteen_bit_animation_round_trips() {
+        let (w, h) = (23, 17);
+        let mut frames = Vec::new();
+        let mut pixels: Vec<u16> = (0..w * h * 4).map(|i| (i * 2477) as u16).collect();
+        for f in 0..6_usize {
+            match f {
+                // unchanged frame
+                2 => {}
+                // one corner pixel
+                3 => pixels[(w * h - 1) * 4] ^= 0xFFFF,
+                // a block in the middle
+                _ => {
+                    for y in 5..9 {
+                        for x in 3 + f..10 + f {
+                            pixels[(y * w + x) * 4 + f % 4] = (f * 9000 + x * 31) as u16;
+                        }
+                    }
+                }
+            }
+            frames.push(Frame::from_u16(&pixels, ColorSpace::RGBA, 1 + f, 30));
+        }
+        let mut image = Image::new_frames(frames, BitDepth::Sixteen, w, h, ColorSpace::RGBA);
+        image.metadata_mut().set_loop_count(Some(3));
+        let decoded = decode_png(&encode_png(&image));
+        assert_eq!(decoded.metadata().loop_count(), Some(3));
+        assert_same_animation(&image, &decoded);
+    }
+
+    /// Opaque changes over a partly transparent background: frames are written
+    /// with transparent unchanged pixels and Over blending, and still decode
+    /// exactly.
+    #[test]
+    fn opaque_changes_round_trip_with_over_blending() {
+        let (w, h) = (40, 30);
+        let mut pixels: Vec<u8> = (0..w * h * 4)
+            .map(|i| if i % 4 == 3 { (i / 4 % 3 * 100) as u8 } else { (i * 13) as u8 })
+            .collect();
+        let mut frames = vec![Frame::from_u8(&pixels, ColorSpace::RGBA, 1, 10)];
+        for f in 0..5 {
+            for y in 4 + f..12 + f {
+                for x in 6 + 2 * f..20 + 2 * f {
+                    if (x + y) % 3 != 0 {
+                        let p = (y * w + x) * 4;
+                        pixels[p..p + 4].copy_from_slice(&[f as u8 * 40, 200, x as u8, 255]);
+                    }
+                }
+            }
+            frames.push(Frame::from_u8(&pixels, ColorSpace::RGBA, 1, 10));
+        }
+        let image = Image::new_frames(frames, BitDepth::Eight, w, h, ColorSpace::RGBA);
+        let encoded = encode_png(&image);
+        // the frames after the first use Over (blend_op 1, the last fcTL byte)
+        let fctl_blends: Vec<u8> = encoded
+            .windows(4)
+            .enumerate()
+            .filter(|(_, w)| *w == b"fcTL")
+            .map(|(i, _)| encoded[i + 4 + 25])
+            .collect();
+        assert_eq!(fctl_blends, [0, 1, 1, 1, 1, 1]);
+        let mut expected = image.clone();
+        expected.metadata_mut().set_loop_count(Some(0));
+        assert_same_animation(&expected, &decode_png(&encoded));
+    }
+
+    #[test]
+    fn grayscale_animation_round_trips() {
+        let (w, h) = (31, 9);
+        let frames: Vec<Frame> = (0..4_u8)
+            .map(|f| {
+                let pixels: Vec<u8> = (0..w * h).map(|i| (i as u8).wrapping_mul(f + 1)).collect();
+                Frame::from_u8(&pixels, ColorSpace::Luma, 1, 10)
+            })
+            .collect();
+        let image = Image::new_frames(frames, BitDepth::Eight, w, h, ColorSpace::Luma);
+        let decoded = decode_png(&encode_png(&image));
+        // no loop count given: the animation loops forever
+        assert_eq!(decoded.metadata().loop_count(), Some(0));
+        let mut expected = image.clone();
+        expected.metadata_mut().set_loop_count(Some(0));
+        assert_same_animation(&expected, &decoded);
+    }
+
+    #[test]
+    fn delays_fit_in_sixteen_bits() {
+        assert_eq!(super::png_delay(1, 10), (1, 10));
+        // reduced
+        assert_eq!(super::png_delay(100_000, 1_000_000), (1, 10));
+        // in milliseconds when reducing is not enough
+        assert_eq!(super::png_delay(1, 100_003), (0, 1000));
+        assert_eq!(super::png_delay(70_001, 100_003), (700, 1000));
+        // a denominator of 0 means 100 in APNG and is kept
+        assert_eq!(super::png_delay(9, 0), (9, 0));
+        assert_eq!(super::png_delay(100_000, 0), (1, 0));
+    }
+
+    #[test]
+    fn changed_regions() {
+        let a = vec![0_u8; 4 * 3 * 2];
+        assert_eq!(super::changed_region(&a, &a, 4, 3, 2), (0, 0, 1, 1));
+        let mut b = a.clone();
+        b[(4 + 2) * 2 + 1] = 1;
+        b[(2 * 4 + 1) * 2] = 1;
+        assert_eq!(super::changed_region(&a, &b, 4, 3, 2), (1, 1, 2, 2));
     }
 }
