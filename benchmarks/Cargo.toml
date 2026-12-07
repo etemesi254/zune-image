@@ -24,6 +24,7 @@ rapid-qoi = "0.6.1"
 # deflate benchmarks
 flate2 = { version = "1.0.25", default-features = false }
 libdeflater = "1.19.0"
+fdeflate = "0.3.7"
 zune-inflate = { path = "../crates/zune-inflate" }
 
 # png benchmarks
@@ -65,6 +66,10 @@ harness = false
 
 [[bench]]
 name = "decode_inflate"
+harness = false
+
+[[bench]]
+name = "encode_deflate"
 harness = false
 
 
