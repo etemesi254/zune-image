@@ -1,10 +1,31 @@
 //! Processing images in parallel, in horizontal strips.
 //!
-//! [`Image::par_process_regions`] hands each thread a [`PlanarRegionMut`]: a strip
-//! of rows of every selected channel, to change in place.
-//! [`Image::par_process_regions_out_of_place`] hands out a [`PlanarRegionOut`], with
-//! the whole source image to read and a strip of a destination image to write, for
-//! operations like blurs that read neighbouring rows.
+//! Each frame is cut into strips of whole rows (about four per thread in rayon's
+//! pool), and a function is called on every strip, on several threads at once.
+//! Pick the function by what the operation reads:
+//!
+//! | Function | The operation reads | Gets |
+//! |----------|---------------------|------|
+//! | [`Image::par_process_regions`] | only the pixel it writes (brightness, gamma, thresholds, ...) | a [`PlanarRegionMut`]: the strip, to change in place |
+//! | [`Image::par_process_regions_out_of_place`] | neighbouring pixels, possibly in other strips (blurs, convolutions, ...) | a [`PlanarRegionOut`]: the whole source to read, and the strip of a destination to write |
+//! | [`Image::par_process_frame_regions`] | like `par_process_regions`, for a single [`Frame`] | a [`PlanarRegionMut`] |
+//!
+//! # Indexing
+//!
+//! Channels are planar: `channels[c]` holds channel `c` only, row after row. A
+//! strip starts at row `y_offset` and is `height` rows of `width` samples, so
+//! inside a strip the sample for pixel `(x, y)` is at index
+//! `(y - y_offset) * width + x`, and iterating with
+//! `chunks_exact_mut(width)` gives one row at a time. The source channels of
+//! [`PlanarRegionOut::src_channels`] are whole channels, indexed `y * width + x`.
+//!
+//! The functions are generic over the sample type `T`, which must match the image
+//! depth: `u8` for 8 bit, `u16` for 16 bit and `f32` for float images. Otherwise
+//! they return [`ChannelErrors::DifferentType`].
+//!
+//! The function is called concurrently, so it is `Fn + Send + Sync`: it cannot
+//! mutate captured variables, other than through atomics or locks. Strips are
+//! processed in no particular order.
 //!
 //! ```
 //! use zune_core::colorspace::ColorSpace;
@@ -31,15 +52,17 @@ use bytemuck::Pod;
 use rayon::prelude::*;
 use zune_core::colorspace::ColorSpace;
 
-/// Represents a mutable chunk of an image across all its planar channels.
+/// A horizontal strip of a frame, for changing in place, see the
+/// [module documentation](self).
 pub struct PlanarRegionMut<'a, T> {
-    /// The start from the top region for which this region is in
+    /// The image row this strip starts at
     pub y_offset: usize,
-    /// The height of this region
+    /// The number of rows in this strip
     pub height: usize,
-    /// The full width of this region, usually the full width of the image
+    /// The number of samples in a row, the image width
     pub width: usize,
-    /// The specific mutable region this thread is responsible for reading and or writing
+    /// The strip of each selected channel, `height * width` samples each. The
+    /// sample for pixel `(x, y)` is `channels[c][(y - y_offset) * width + x]`.
     pub channels: &'a mut [&'a mut [T]],
 }
 
@@ -65,9 +88,47 @@ const MAX_SUPPORTED_CHANNELS: usize = 16;
 const REGION_DISTRIBUTION_SPLIT: usize = 4;
 
 impl Image {
-    /// Processes a single frame in parallel.
+    /// Run `op` on a single frame in parallel, strip by strip, changing it in place.
     ///
-    /// This ignores the image's channel mask; see [`Image::par_process_regions`].
+    /// This is [`par_process_regions`](Image::par_process_regions) for one
+    /// [`Frame`], e.g. one frame of an animation. As a frame does not know its own
+    /// size or colorspace, they are passed in; take them from the image the frame
+    /// belongs to.
+    ///
+    /// `op` gets the first `colorspace.num_components()` channels, without the
+    /// alpha channel when `ignore_alpha` is set. Unlike `par_process_regions`, the
+    /// image's [channel mask](Image::channel_mask) is not applied, because a frame
+    /// has none.
+    ///
+    /// # Errors
+    /// [`ChannelErrors::DifferentType`] if `T` does not match the frame's samples.
+    ///
+    /// # Panics
+    /// If more than 16 channels would be processed.
+    ///
+    /// # Example
+    /// Invert only the first frame of an image:
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    ///
+    /// let mut image = Image::fill(200_u8, ColorSpace::RGB, 64, 32);
+    /// let (width, height) = image.dimensions();
+    /// let colorspace = image.colorspace();
+    ///
+    /// let first = &mut image.frames_mut()[0];
+    /// Image::par_process_frame_regions::<u8, _>(
+    ///     first, width, height, colorspace, true,
+    ///     |region| {
+    ///         for channel in region.channels.iter_mut() {
+    ///             channel.iter_mut().for_each(|s| *s = 255 - *s);
+    ///         }
+    ///     },
+    /// )
+    /// .unwrap();
+    ///
+    /// assert!(image.flatten_to_u8()[0].iter().all(|&s| s == 55));
+    /// ```
     pub fn par_process_frame_regions<T, F>(
         frame: &mut Frame, width: usize, height: usize, colorspace: ColorSpace, ignore_alpha: bool,
         op: F,
@@ -149,10 +210,56 @@ impl Image {
         Ok(())
     }
 
-    /// Processes every frame in parallel, region by region.
+    /// Run `op` on every frame in parallel, strip by strip, changing the image in
+    /// place.
     ///
-    /// Only the channels selected by the image's [channel mask](Image::channel_mask)
-    /// are passed to `op`, minus alpha when `ignore_alpha` is set.
+    /// Use it for operations where each output sample depends only on the input
+    /// sample(s) at the same position. An operation that reads neighbouring rows
+    /// would read rows that another thread is changing, and cannot reach rows of
+    /// other strips; use
+    /// [`par_process_regions_out_of_place`](Image::par_process_regions_out_of_place)
+    /// for those.
+    ///
+    /// `op` gets the channels selected by the image's
+    /// [channel mask](Image::channel_mask), in colorspace order, without the alpha
+    /// channel when `ignore_alpha` is set. See the [module
+    /// documentation](crate::planar_regions) for how a strip is laid out. Frames are
+    /// processed one after another, the strips of each frame in parallel.
+    ///
+    /// # Errors
+    /// [`ChannelErrors::DifferentType`] if `T` does not match the image depth.
+    ///
+    /// # Panics
+    /// If more than 16 channels would be processed.
+    ///
+    /// # Example
+    /// Darken the bottom half of an image. `y_offset` turns a row of the strip into
+    /// a row of the image:
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    ///
+    /// let mut image = Image::fill(200_u8, ColorSpace::RGB, 64, 100);
+    /// let half = image.height() / 2;
+    ///
+    /// image
+    ///     .par_process_regions::<u8, _>(true, |region| {
+    ///         for channel in region.channels.iter_mut() {
+    ///             for (row, samples) in channel.chunks_exact_mut(region.width).enumerate() {
+    ///                 let y = region.y_offset + row;
+    ///                 if y >= half {
+    ///                     samples.iter_mut().for_each(|s| *s /= 2);
+    ///                 }
+    ///             }
+    ///         }
+    ///     })
+    ///     .unwrap();
+    ///
+    /// let pixels = image.flatten_to_u8().remove(0);
+    /// let row_len = 64 * 3;
+    /// assert!(pixels[..half * row_len].iter().all(|&s| s == 200));
+    /// assert!(pixels[half * row_len..].iter().all(|&s| s == 100));
+    /// ```
     pub fn par_process_regions<T, F>(
         &mut self, ignore_alpha: bool, op: F,
     ) -> Result<(), ChannelErrors>
@@ -178,28 +285,87 @@ impl Image {
     }
 }
 
-/// A horizontal strip of an image, for
-/// [`Image::par_process_regions_out_of_place`]: the whole source image to read
-/// from, and the strip of the destination to write
+/// A horizontal strip to write, with the whole source frame to read, for
+/// [`Image::par_process_regions_out_of_place`]; see the
+/// [module documentation](self).
 pub struct PlanarRegionOut<'a, T> {
-    /// The start from the top region for which this region is in
+    /// The image row this strip starts at
     pub y_offset: usize,
-    /// Height of the sliced channel
+    /// The number of rows in this strip
     pub height: usize,
-    /// Width of this full image
+    /// The number of samples in a row, the image width
     pub width: usize,
-    /// The entire immutable source image channels (Thread-safe to read from anywhere)
+    /// Every selected channel of the source frame, whole: pixel `(x, y)` is
+    /// `src_channels[c][y * width + x]`, for any row, including rows of other
+    /// strips
     pub src_channels: &'a [&'a [T]],
-    /// The specific mutable region this thread is responsible for writing to
+    /// The strip of each selected channel of the destination, `height * width`
+    /// samples each: pixel `(x, y)` is `dest_channels[c][(y - y_offset) * width + x]`
     pub dest_channels: &'a mut [&'a mut [T]],
 }
 
 impl Image {
-    /// Processes regions out-of-place.
-    /// Great for area operations like blurs, convolutions, and bilateral filters.
+    /// Run `op` in parallel, strip by strip, reading from this image and writing
+    /// into `dest`.
+    ///
+    /// For operations that read neighbouring pixels, such as blurs, convolutions
+    /// and bilateral filters: `op` can read any row of the source, while it writes
+    /// only its own strip of the destination, so threads never see each other's
+    /// half-written output.
+    ///
+    /// `dest` must already exist with the same width, height, depth, colorspace and
+    /// number of frames as this image; a clone of the source is the usual choice.
+    /// The channels to process are the ones `dest`'s [channel
+    /// mask](Image::channel_mask) selects, without alpha when `ignore_alpha` is set.
+    /// Channels that are not processed keep whatever `dest` held, they are not
+    /// copied from the source, which is another reason to start from a clone.
+    ///
+    /// # Errors
+    /// [`ChannelErrors::DifferentType`] if `T` does not match the depth of either
+    /// image.
+    ///
+    /// # Panics
+    /// If more than 16 channels would be processed.
+    ///
+    /// # Example
+    /// A vertical 3-tap box blur, which reads the rows above and below each pixel:
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    ///
+    /// // rows of 0, 30, 60, 90, ...
+    /// let image = Image::from_fn::<u8, _>(8, 6, ColorSpace::Luma, |y, _x, px| {
+    ///     px[0] = (y * 30) as u8;
+    /// });
+    /// let mut blurred = image.clone();
+    ///
+    /// image
+    ///     .par_process_regions_out_of_place::<u8, _>(&mut blurred, false, |region| {
+    ///         let (w, h) = (region.width, image.height());
+    ///         for (src, dest) in region.src_channels.iter().zip(region.dest_channels.iter_mut()) {
+    ///             for row in 0..region.height {
+    ///                 let y = region.y_offset + row;
+    ///                 // rows above and below, clamped at the image edges
+    ///                 let (up, down) = (y.saturating_sub(1), (y + 1).min(h - 1));
+    ///                 for x in 0..w {
+    ///                     let sum = u32::from(src[up * w + x])
+    ///                         + u32::from(src[y * w + x])
+    ///                         + u32::from(src[down * w + x]);
+    ///                     dest[row * w + x] = (sum / 3) as u8;
+    ///                 }
+    ///             }
+    ///         }
+    ///     })
+    ///     .unwrap();
+    ///
+    /// // row 2 is the mean of rows 1, 2 and 3: (30 + 60 + 90) / 3
+    /// assert_eq!(blurred.flatten_to_u8()[0][2 * 8], 60);
+    /// // row 0 repeats itself above the image: (0 + 0 + 30) / 3
+    /// assert_eq!(blurred.flatten_to_u8()[0][0], 10);
+    /// ```
     pub fn par_process_regions_out_of_place<T, F>(
         &self,
-        dest: &mut Image, // The pre-allocated output image
+        dest: &mut Image,
         ignore_alpha: bool,
         op: F,
     ) -> Result<(), ChannelErrors>
