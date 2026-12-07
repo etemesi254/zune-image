@@ -22,8 +22,8 @@ portable-simd = []
 default = ["sse", "std"]
 
 [dependencies]
-zune-core = { path = "../zune-core", version = "^0.5.1" }
-zune-inflate = { path = "../zune-inflate", version = "^0.2", default-features = false, features = ["zlib"] }
+zune-core = { path = "../zune-core", version = "^0.5.4" }
+zune-inflate = { path = "../zune-inflate", version = "^0.2.55", default-features = false, features = ["zlib"] }
 
 [dev-dependencies]
 nanorand = { version = "0.8.0", default-features = false, features = ["wyrand"] } # testing purposes.

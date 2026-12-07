@@ -5,161 +5,235 @@
  */
 #![cfg_attr(feature = "portable-simd", feature(portable_simd))]
 
-//! A png decoder
+//! A fast, safe PNG and APNG decoder, and a PNG encoder.
 //!
-//! This features a simple PNG reader in Rust which supports decoding of valid
-//! ISO/IEC 15948:2003 (E) or PNG images
+//! - Decodes every standard PNG color type and bit depth, including interlaced
+//!   images and animated PNGs (APNG).
+//! - SIMD accelerated (SSE on x86, NEON on aarch64, or `portable-simd` on
+//!   nightly), with a fast inflate implementation.
+//! - 8 bit and 16 bit output; images with fewer bits per sample are expanded to
+//!   8 bits.
+//! - Reads metadata: gamma, chromaticities, EXIF, ICC profile, text chunks,
+//!   physical size, modification time, CICP color information and HDR light
+//!   levels.
+//! - Works without `std` (disable default features).
 //!
+//! # Decoding
+//!
+//! [`PngDecoder::decode`] returns the pixels interleaved (`RGBRGB...`), as `u8` or
+//! `u16` depending on the image:
+//!
+//! ```
+//! use zune_core::bit_depth::BitDepth;
+//! use zune_core::bytestream::ZCursor;
+//! use zune_core::colorspace::ColorSpace;
+//! use zune_core::options::EncoderOptions;
+//! use zune_core::result::DecodingResult;
+//! use zune_png::{PngDecoder, PngEncoder};
+//!
+//! // make a small PNG to decode
+//! let rgb = [255_u8, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255];
+//! let options = EncoderOptions::new(2, 2, ColorSpace::RGB, BitDepth::Eight);
+//! let mut png = Vec::new();
+//! PngEncoder::new(&rgb, options).encode(&mut png).unwrap();
+//!
+//! let mut decoder = PngDecoder::new(ZCursor::new(&png));
+//! match decoder.decode().unwrap() {
+//!     DecodingResult::U8(pixels) => assert_eq!(pixels, rgb),
+//!     DecodingResult::U16(_pixels) => { /* 16 bit images */ }
+//!     _ => unreachable!(),
+//! }
+//! assert_eq!(decoder.dimensions(), Some((2, 2)));
+//! assert_eq!(decoder.colorspace(), Some(ColorSpace::RGB));
+//! ```
+//!
+//! Other ways to get the pixels:
+//!
+//! - [`PngDecoder::decode_raw`] returns bytes whatever the depth; a 16 bit sample
+//!   is two bytes, in the order set by
+//!   [`DecoderOptions::set_byte_endian`](zune_core::options::DecoderOptions::set_byte_endian)
+//!   (the machine's order by default).
+//! - [`PngDecoder::decode_into`] decodes into a buffer you provide, of
+//!   [`PngDecoder::output_buffer_size`] bytes, so a loop over many images does not
+//!   allocate each time.
+//!
+//! To read the dimensions, colorspace, depth and metadata without decoding the
+//! pixels, call [`PngDecoder::decode_headers`], then [`PngDecoder::info`],
+//! [`PngDecoder::dimensions`], [`PngDecoder::colorspace`] or [`PngDecoder::depth`].
+//!
+//! ## Options
+//!
+//! [`DecoderOptions`](zune_core::options::DecoderOptions), passed to
+//! [`PngDecoder::new_with_options`], change the output:
+//!
+//! - `png_set_strip_to_8bit(true)`: decode 16 bit images to 8 bits.
+//! - `png_set_add_alpha_channel(true)`: always output an alpha channel (RGB
+//!   becomes RGBA, Luma becomes LumaA).
+//! - `set_byte_endian(...)`: the byte order of 16 bit samples from `decode_raw`
+//!   and `decode_into`.
+//! - `png_set_confirm_crc(false)`: skip checksum checks on damaged files.
+//! - `set_max_width`, `set_max_height`: refuse larger images, for untrusted input.
+//!
+//! ```no_run
+//! use zune_core::bytestream::ZCursor;
+//! use zune_core::options::DecoderOptions;
+//! use zune_png::PngDecoder;
+//!
+//! let data = std::fs::read("image.png").unwrap();
+//! let options = DecoderOptions::default()
+//!     .png_set_strip_to_8bit(true)
+//!     .png_set_add_alpha_channel(true);
+//! let mut decoder = PngDecoder::new_with_options(ZCursor::new(&data), options);
+//! let rgba = decoder.decode_raw().unwrap();
+//! ```
+//!
+//! # Animated PNG
+//!
+//! An APNG holds frames that are drawn one over another: a frame can cover only
+//! part of the image, blend with what is below it, and be cleared or reverted
+//! after it is shown. [`PngDecoder::decode`] returns each frame's own pixels;
+//! [`ApngContext`] turns them into the complete image for every frame.
+//!
+//! ```no_run
+//! use zune_core::bytestream::ZCursor;
+//! use zune_core::result::DecodingResult;
+//! use zune_png::{ApngContext, PngDecoder};
+//!
+//! let data = std::fs::read("animated.png").unwrap();
+//! let mut decoder = PngDecoder::new(ZCursor::new(&data));
+//! decoder.decode_headers().unwrap();
+//!
+//! if decoder.is_animated() {
+//!     let info = decoder.info().unwrap().clone();
+//!     let colorspace = decoder.colorspace().unwrap();
+//!     let canvas_len = info.width * info.height * colorspace.num_components();
+//!
+//!     // one context and one canvas for the whole animation
+//!     let mut context8 = ApngContext::<u8>::new(&info, colorspace);
+//!     let mut canvas8 = vec![0_u8; canvas_len];
+//!     let mut context16 = ApngContext::<u16>::new(&info, colorspace);
+//!     let mut canvas16 = vec![0_u16; canvas_len];
+//!
+//!     while decoder.more_frames() {
+//!         decoder.decode_headers().unwrap();
+//!         // read the frame information before decoding the frame
+//!         let frame = decoder.frame_info().unwrap();
+//!         match decoder.decode().unwrap() {
+//!             DecodingResult::U8(pixels) => {
+//!                 context8.process_frame(&frame, &pixels, &mut canvas8).unwrap();
+//!                 // canvas8 is now the complete image for this frame
+//!             }
+//!             DecodingResult::U16(pixels) => {
+//!                 context16.process_frame(&frame, &pixels, &mut canvas16).unwrap();
+//!             }
+//!             _ => unreachable!(),
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! An image is only ever 8 or 16 bit, so a real program creates just the context it
+//! needs, from [`PngDecoder::depth`].
+//!
+//! ## Migrating from `post_process_image`
+//!
+//! zune-png 0.5.2 and earlier composited frames with the free function
+//! [`post_process_image`]. It cannot follow the APNG specification without state
+//! carried between frames, renders many animations incorrectly, and is deprecated;
+//! it will be removed in 0.6. Replace it with an [`ApngContext`] created before the
+//! frame loop:
+//!
+//! ```text
+//! // before
+//! let mut background: Option<Vec<u8>> = None;
+//! while decoder.more_frames() {
+//!     decoder.decode_headers()?;
+//!     let frame = decoder.frame_info().unwrap();
+//!     let pixels = decoder.decode_raw()?;
+//!     post_process_image(&info, colorspace, &frame, &pixels,
+//!                        background.as_deref(), &mut output, None)?;
+//!     background = Some(output.clone());
+//! }
+//!
+//! // after
+//! let mut context = ApngContext::<u8>::new(&info, colorspace);
+//! while decoder.more_frames() {
+//!     decoder.decode_headers()?;
+//!     let frame = decoder.frame_info().unwrap();
+//!     let pixels = decoder.decode_raw()?;
+//!     context.process_frame(&frame, &pixels, &mut output)?;
+//! }
+//! ```
+//!
+//! # Encoding
+//!
+//! [`PngEncoder`] writes grayscale, grayscale with alpha, RGB and RGBA images at
+//! 8 or 16 bits per sample, and palette images. 16 bit samples are given as bytes
+//! in big endian order.
+//!
+//! ```
+//! use zune_core::bit_depth::BitDepth;
+//! use zune_core::colorspace::ColorSpace;
+//! use zune_core::options::{EncoderOptions, PngCompression};
+//! use zune_png::PngEncoder;
+//!
+//! let pixels = vec![128_u8; 64 * 48 * 4];
+//! let options = EncoderOptions::new(64, 48, ColorSpace::RGBA, BitDepth::Eight)
+//!     // the default is Balanced
+//!     .set_png_compression_level(PngCompression::Fast);
+//! let mut png = Vec::new();
+//! PngEncoder::new(&pixels, options).encode(&mut png).unwrap();
+//! assert_eq!(&png[1..4], b"PNG");
+//! ```
+//!
+//! The compression level trades speed for size; see
+//! [`PngCompression`](zune_core::options::PngCompression). The encoder can also
+//! write transparency, physical size, EXIF and an ICC profile; see
+//! [`PngEncoder`].
+//!
+//! ## Animated PNG
+//!
+//! [`PngEncoder::set_animation`] makes the image the first frame of an animation,
+//! and [`PngEncoder::add_frame`] adds the frames after it. A frame can cover part
+//! of the image, and has its own delay, disposal and blending ([`FrameInfo`]).
+//!
+//! ```
+//! use zune_core::bit_depth::BitDepth;
+//! use zune_core::colorspace::ColorSpace;
+//! use zune_core::options::EncoderOptions;
+//! use zune_png::{FrameInfo, PngEncoder};
+//!
+//! let (width, height) = (16, 16);
+//! let options = EncoderOptions::new(width, height, ColorSpace::RGB, BitDepth::Eight);
+//! let frames: Vec<Vec<u8>> = (0..4_u8).map(|i| vec![i * 60; width * height * 3]).collect();
+//!
+//! let mut encoder = PngEncoder::new(&frames[0], options);
+//! // play forever, 100 ms per frame
+//! encoder.set_animation(0, FrameInfo::new(width, height, 1, 10));
+//! for frame in &frames[1..] {
+//!     encoder.add_frame(frame, FrameInfo::new(width, height, 1, 10));
+//! }
+//! let mut apng = Vec::new();
+//! encoder.encode(&mut apng).unwrap();
+//! ```
 //!
 //! # Features
-//! - Fast inflate decoder
-//! - Platform specific intrinsics for accelerated decoding on x86
-//! - Endian aware decoding support.
-//! - Support for animated PNG and post processing of the same
 //!
+//! - `std` (default): standard library support; needed for [`ApngContext`].
+//! - `sse` (default): SSE accelerated filters on x86.
+//! - `portable-simd`: accelerated filters through `std::simd` on any platform;
+//!   needs a nightly compiler.
+//! - `log`: diagnostics through the `log` crate.
 //!
-//! ## portable-simd
-//!  The crate supports using portable-simd to accelerate decoding of images, this can be used
-//! in favour of platform specific intrinsics especially where those intrinsics haven't been written, e.g aarch64, wasm
+//! # Debug builds
 //!
-//! Though portable-simd is a nightly only feature, hence it is hidden under a flag `portable-simd` and can only compile
-//! on rust nightly
-//!
-//! To enable it add
-//! ``` toml
-//! zune-png = {version="0.4",feature=["portable-simd"]}
-//!```
-//! and compile on nightly
-//! # Usage
-//! Add the library to `Cargo.toml`
+//! The SIMD paths are slow without optimizations. To keep decoding fast in debug
+//! builds of your program, add this to its `Cargo.toml`:
 //!
 //! ```toml
-//! zune_png="0.4"
+//! [profile.dev.package.zune-png]
+//! opt-level = 3
 //! ```
-//!
-//! #### Decode to 8-bit(1 byte) per pixel always
-//!
-//! PNG supports both 8-bit and 16 bit images, but people mainly expect the
-//! images to be in 8 bit, the library can implicitly convert to 8 bit images when
-//! requested in case one doesn't want to handle it  at the cost
-//! of an extra allocation
-//!
-//! The below example shows how to do that
-//!
-//!```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_core::options::DecoderOptions;
-//! use zune_png::PngDecoder;
-//! // tell the png decoder to always strip 16 bit images to 8 bits
-//! let options = DecoderOptions::default().png_set_strip_to_8bit(true);
-//! let mut decoder = PngDecoder::new_with_options(ZCursor::new([]),options);
-//!
-//! let pixels = decoder.decode_raw();
-//! ```
-//!
-//!  Above, we set the  [`DecoderOptions::png_set_strip_to_8bit`](zune_core::options::DecoderOptions::png_get_strip_to_8bit)
-//! to be true in order to indicate to the decoder that it should strip 16 bit images to 8 bit.
-//!
-//!
-//! #### Decode to raw bytes.
-//!
-//! This is a simple decode operation which returns raw
-//! bytes of the image.
-//!
-//! - **Note**: The interpretation of the data varies depending
-//!   on the endianness of the source image, for 16 bit depth images
-//!   each two bytes represent a single pixel in a configurable endian.
-//!   So one should inspect `PngDecoder::get_bit_depth` to get bit depth
-//!   of image in order to understand the raw bytes layout.
-//!
-//! A more convenient API is given below, using `decode`
-//!
-//!```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_png::PngDecoder;
-//! let mut decoder = PngDecoder::new(ZCursor::new(&[]));
-//!
-//! let pixels = decoder.decode_raw();
-//! ```
-//!
-//! ### Decode to u8 or u16 depending on depth
-//!
-//! From above limitation, there are needs to treat result
-//! types differently depending on the image's bit depth.
-//!
-//! That's what the `decode` api for the PngDecoder does.
-//!
-//!```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_png::PngDecoder;
-//! use zune_core::result::DecodingResult;
-//! let mut decoder = PngDecoder::new(ZCursor::new(&[]));
-//!
-//! let pixels = decoder.decode().unwrap();
-//!
-//! match pixels {
-//!    DecodingResult::U8(px)=>{
-//!        // do something with images with 8 bit depths
-//!    }
-//!    DecodingResult::U16(px)=>{
-//!        // do something with images with 16 bit depths
-//!    }
-//!    _=>unreachable!(),
-//!}
-//!```
-//! The above has a more complicated API, but it ensures that you
-//! handle any image depth correctly.
-//!
-//! E.g one can make it that 16 bit images are scaled to 8 bit images.
-//!
-//! # Endian aware decoding support
-//!
-//! One can set the target endianness of bits for 16 bit images by using
-//! [`DecoderOptions::set_endian`](zune_core::options::DecoderOptions::set_byte_endian) which
-//! will be respected by [`decode_raw`](decoder::PngDecoder::decode_raw) and [`decode_into`](decoder::PngDecoder::decode_into) functions
-//!
-//!
-//! ### Decoding from RGB to RGBA
-//!
-//! Some endpoints may require data to be in RGBA such as GPUs but not all pngs have
-//! the alpha channel.
-//!
-//! - Note: When input is in Luma, the transform will convert it to Luma+Alpha and not RGB+Alpha
-//!   to convert it to such types use the zune-image crate which provides efficient transforms for that
-//!
-//!```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_core::options::DecoderOptions;
-//! use zune_png::PngDecoder;
-//! // set option to add alpha channel
-//! let options = DecoderOptions::default().png_set_add_alpha_channel(true);
-//! // use the above option to decode
-//! let mut decoder = PngDecoder::new_with_options(ZCursor::new([]),options);
-//!
-//! decoder.decode().unwrap();
-//! // the colorspace will always be have an alpha
-//! assert!(decoder.colorspace().unwrap().has_alpha());
-//! ```
-//!
-//! # Extracting metadata
-//!
-//! Once headers have been decoded, image metadata can be accessed via [`get_info()`](PngDecoder::info) method
-//!
-//! Some data is usually borrowed from the underlying reader, so the lifetime of the [`PngInfo`] struct is tied
-//! to the lifetime of the [`PngDecoder`] struct from which it was derived
-//!
-//!
-//! # Animated images decoding support.
-//!
-//! The library supports animated images decoding, up to post processing for 8-bit images.
-//!
-//! To understand more see [ApngContext]
-//!
-//! # Alternatives
-//! - [png](https://crates.io/crates/png) crate
-//!
-//!
-//!
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(clippy::op_ref, clippy::identity_op)]
 extern crate alloc;
@@ -171,7 +245,8 @@ pub use apng::post_process_image;
 
 pub use apng::{ApngContext, BlendOp, DisposeOp, FrameInfo};
 pub use decoder::{
-    ChrmInfo, ClliInfo, ItxtChunk, PhysInfo, PngDecoder, PngInfo, TextChunk, TimeInfo, ZtxtChunk,
+    ChrmInfo, CicpInfo, ClliInfo, ItxtChunk, PhysInfo, PngDecoder, PngInfo, TextChunk, TimeInfo,
+    ZtxtChunk,
 };
 pub use encoder::PngEncoder;
 pub use enums::InterlaceMethod;

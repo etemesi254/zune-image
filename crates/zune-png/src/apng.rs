@@ -117,21 +117,225 @@ impl SingleFrame {
     }
 }
 
-/// Deprecated, use [`ApngContext::process_frame`] instead.
+/// Composite one APNG frame onto `output`. **Deprecated**: use [`ApngContext`].
 ///
-/// This function had the wrong signature for post processing an APNG image, but due
-/// to backward compatibility could not be entirely removed. It always returns an error.
+/// This function works as it did in zune-png 0.5.2, so existing code keeps
+/// compiling and producing the same frames, but it cannot render APNGs correctly
+/// and will be removed in 0.6:
+///
+/// - The APNG specification disposes of a frame (`dispose_op`) *after* it is
+///   shown, before the next frame is drawn, and only within that frame's region.
+///   This function applies the *current* frame's disposal *before* drawing it,
+///   and `DisposeOp::Background` clears the whole canvas.
+/// - `DisposeOp::Previous` needs the canvas as it was before the frame was
+///   drawn. `prev_frame` is the previous *output*, which is a different image once
+///   frames have been composited.
+/// - Only 8 bit images are handled.
+///
+/// Getting this right needs state carried from one frame to the next, which a
+/// free function does not have. [`ApngContext`] keeps that state.
+///
+/// # Migrating
+///
+/// Create one [`ApngContext`] before the frame loop, and replace the call:
+///
+/// ```text
+/// // before
+/// let mut background: Option<Vec<u8>> = None;
+/// while decoder.more_frames() {
+///     decoder.decode_headers()?;
+///     let frame = decoder.frame_info().unwrap();
+///     let pixels = decoder.decode_raw()?;
+///     post_process_image(&info, colorspace, &frame, &pixels,
+///                        background.as_deref(), &mut output, None)?;
+///     background = Some(output.clone());
+/// }
+///
+/// // after
+/// let mut context = ApngContext::<u8>::new(&info, colorspace);
+/// while decoder.more_frames() {
+///     decoder.decode_headers()?;
+///     let frame = decoder.frame_info().unwrap();
+///     let pixels = decoder.decode_raw()?;
+///     context.process_frame(&frame, &pixels, &mut output)?;
+/// }
+/// ```
+///
+/// The context keeps the previous frame and the backup canvas itself, so the
+/// `background` copy goes away, and it reads the gamma from `info`.
+///
+/// # Errors
+/// If the frame does not fit in the image, `current_frame` is too small, a
+/// `DisposeOp::Previous` frame gets no `prev_frame`, or a `BlendOp::Over` frame
+/// belongs to an image without alpha (this panicked before 0.5.3).
 #[deprecated(
-    note = "This function signature was wrong, but maintained for backwards compatibility, use ApngContext::process_frame instead"
+    since = "0.5.3",
+    note = "renders many APNGs incorrectly and will be removed in 0.6; use ApngContext::process_frame, see the post_process_image docs for how to migrate"
 )]
-#[allow(unused_variables, unused_mut)]
+#[cfg(feature = "std")]
 pub fn post_process_image(
     info: &PngInfo, colorspace: ColorSpace, frame_info: &FrameInfo, current_frame: &[u8],
-    prev_frame: Option<&[u8]>, output: &mut [u8], gamma: Option<f32>,
+    prev_frame: Option<&[u8]>, output: &mut [u8], gamma: Option<f32>
 ) -> Result<(), PngDecodeErrors> {
-    Err(PngDecodeErrors::GenericStatic(
-        "Wrong function signature, use ApngContext::process_frame",
-    ))
+    let nc = colorspace.num_components();
+    //
+    // check invariants
+    if frame_info.x_offset + frame_info.width > info.width {
+        return Err(PngDecodeErrors::GenericStatic(
+            "Frame X offset + frame width larger than image width"
+        ));
+    }
+    if frame_info.y_offset + frame_info.height > info.height {
+        return Err(PngDecodeErrors::GenericStatic(
+            "Frame y offset + frame height larger than image height"
+        ));
+    }
+    // current frame matches the image frame
+    let frame_dims = frame_info.height * frame_info.width * nc;
+
+    // ensure we can have at least enough space to write output
+    if current_frame.len() < frame_dims {
+        let msg = format!(
+            "Current frame dimensions ({}) less than  expected dimensions ({})",
+            current_frame.len(),
+            frame_dims
+        );
+        return Err(PngDecodeErrors::Generic(msg));
+    }
+
+    match frame_info.dispose_op {
+        DisposeOp::None => {} // do nothing
+        DisposeOp::Background => {
+            // APNG_DISPOSE_OP_BACKGROUND: the frame's region of the output buffer
+            // is to be cleared to fully transparent black before rendering the next frame.
+            // for line_stride in output
+            //     .chunks_exact_mut(info.width * nc)
+            //     .skip(frame_info.y_offset)
+            //     .take(frame_info.width)
+            // {
+            //     let start_frame = frame_info.x_offset * nc;
+            //     let end_frame = (frame_info.x_offset + frame_info.width) * nc;
+            //
+            //     line_stride[start_frame..end_frame].fill(0);
+            // }
+            // // Also zero out the area around the frame
+            // //
+            // //{
+            // // zero out top area
+            // for line_stride in output
+            //     .chunks_exact_mut(info.width * nc)
+            //     .take(frame_info.y_offset)
+            // {
+            //     line_stride.fill(0);
+            // }
+            output.fill(0);
+            //
+            //     // zero out area around frame
+            //     for line_stride in output
+            //         .chunks_exact_mut(info.width * nc)
+            //         .skip(frame_info.y_offset)
+            //         .take(frame_info.width)
+            //     {
+            //         line_stride[..].fill(0);
+            //     }
+            // }
+        }
+        DisposeOp::Previous => {
+            // copy background if possible
+            if let Some(data) = prev_frame {
+                if output.len() != data.len() {
+                    return Err(PngDecodeErrors::GenericStatic(
+                        "Previous frame does not match output length"
+                    ));
+                }
+                output.copy_from_slice(data);
+            } else if frame_info.seq_number > 1 {
+                return Err(PngDecodeErrors::GenericStatic(
+                    "A frame whose DisposeOp is Previous did not get a previous frame"
+                ));
+            }
+        } // blend
+    }
+    // deal with gamma
+    let gamma_value = gamma.unwrap_or(2.2);
+    let gamma_inv = 1.0 / gamma_value;
+
+    // iterate by a width stride
+    for (src_width, h) in current_frame.chunks_exact(frame_info.width * nc).zip(
+        output
+            .chunks_exact_mut(info.width * nc)
+            .skip(frame_info.y_offset)
+            .take(frame_info.height)
+    ) {
+        // move to the x offset
+        let h_x = &mut h[frame_info.x_offset * nc..(frame_info.x_offset + frame_info.width) * nc];
+
+        // now blend
+        match frame_info.blend_op {
+            BlendOp::Source => {
+                // overwrite
+                h_x.copy_from_slice(src_width);
+            }
+            BlendOp::Over => {
+                // carry out alpha blending, we do the alpha bending in linear colorspace
+                //
+                if !colorspace.has_alpha() {
+                    return Err(PngDecodeErrors::GenericStatic("Image doesn't have alpha but requests blending using over which requires alpha"));
+                }
+                // pre-calculate the gamma samples
+                let mut gamma_values = [0.0; 256];
+                let mut inv_gamma_values = [0.0; 256];
+                let max_sample = 255.0;
+
+                for (i, (item, c)) in gamma_values
+                    .iter_mut()
+                    .zip(inv_gamma_values.iter_mut())
+                    .enumerate()
+                {
+                    let gam = (i as f32) / max_sample;
+                    let linfg = f32::powf(gam, gamma_inv);
+                    let inv_fg = f32::powf(gam, gamma_value);
+                    *c = inv_fg;
+                    *item = linfg;
+                }
+
+                for (src_comp, dst_comp) in src_width.chunks_exact(nc).zip(h_x.chunks_exact_mut(nc))
+                {
+                    let alpha = *src_comp.last().unwrap();
+                    let foreground_alpha = f32::from(alpha) / 255.0;
+                    let dst_alpha = 1.0 - foreground_alpha;
+
+                    let max_sample = 255.0;
+
+                    if alpha == 0 {
+                        /*
+                         * Foreground image is transparent here.
+                         * If the background image is already in the frame
+                         * buffer, there is nothing to do.
+                         */
+                        continue;
+                    }
+
+                    for (a, b) in src_comp.iter().zip(dst_comp).take(nc - 1) {
+                        // convert to floating point, undo gamma encoding
+                        let linfg = gamma_values[usize::from(*a)];
+                        let linbg = gamma_values[usize::from(*b)];
+                        // composite
+                        let commpix = linfg * foreground_alpha + linbg * dst_alpha;
+                        // gamma encode for storage
+                        // NB: (cae): This function becomes quite expensive.
+                        // I'm not sure if memoization may help us here.
+                        //  Anyone with tricks??
+                        let gamout = f32::powf(commpix, gamma_value);
+                        // scale up and output to b
+                        let pix = (gamout * max_sample + 0.5) as u8;
+                        *b = pix;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub trait PixelDepth: Copy + PartialEq {
@@ -184,21 +388,55 @@ impl PixelDepth for u16 {
         (val * Self::MAX_FLOAT + 0.5).clamp(0.0, Self::MAX_FLOAT) as u16
     }
 }
-/// A stateful context for processing and compositing APNG (Animated PNG) frames.
+/// Composites the frames of an animated PNG into complete images, one after another.
 ///
-/// The APNG specification requires a strict lifecycle for post-processing individual frames.
-/// Because frames often depend on the state of the previous frame, this struct handles the
-/// necessary state tracking for correct APNG decoding.
+/// An APNG frame often covers only part of the image and is drawn on top of what
+/// the earlier frames left behind, after the previous frame has been disposed of
+/// (left alone, cleared, or reverted). The context carries what that needs from
+/// one frame to the next: the previous frame's position and disposal, and a copy
+/// of the canvas for `DisposeOp::Previous`.
 ///
-/// By using a persistent context, it provides two major benefits over stateless functions:
-/// 1. **Performance**: Gamma correction lookup tables are pre-calculated once during initialization,
-///    rather than on every single frame.
-/// 2. **Ergonomics**: It automatically manages the `canvas_backup` buffer and tracks
-///    the `prev_frame_info` transparently.
+/// Create one context per animation, before the frame loop, and call
+/// [`process_frame`](Self::process_frame) once per frame, in order, with the same
+/// output canvas every time. After each call the canvas holds the complete image
+/// for that frame.
 ///
-/// # Requires
-/// - `#[std]` feature as we need the `powf` function from the standard library
-/// to calculate gamma tables.
+/// `T` is the sample type: `u8` for 8 bit images and `u16` for 16 bit images,
+/// matching what [`PngDecoder::decode`](crate::PngDecoder::decode) returns.
+///
+/// Requires the `std` feature, for the gamma calculations.
+///
+/// # Example
+///
+/// ```no_run
+/// use zune_core::bytestream::ZCursor;
+/// use zune_core::result::DecodingResult;
+/// use zune_png::{ApngContext, PngDecoder};
+///
+/// let data = std::fs::read("animated.png").unwrap();
+/// let mut decoder = PngDecoder::new(ZCursor::new(&data));
+/// decoder.decode_headers().unwrap();
+///
+/// let info = decoder.info().unwrap().clone();
+/// let colorspace = decoder.colorspace().unwrap();
+/// let canvas_len = info.width * info.height * colorspace.num_components();
+///
+/// // one context and one canvas for the whole animation; a 16 bit image
+/// // needs an `ApngContext<u16>` and a `u16` canvas instead
+/// let mut context = ApngContext::<u8>::new(&info, colorspace);
+/// let mut canvas = vec![0_u8; canvas_len];
+///
+/// while decoder.more_frames() {
+///     decoder.decode_headers().unwrap();
+///     // read the frame information before decoding the frame
+///     let frame = decoder.frame_info().unwrap();
+///     if let DecodingResult::U8(pixels) = decoder.decode().unwrap() {
+///         context.process_frame(&frame, &pixels, &mut canvas).unwrap();
+///         // `canvas` is the complete image for this frame; it is shown for
+///         // frame.delay_num / frame.delay_denom seconds
+///     }
+/// }
+/// ```
 pub struct ApngContext<T: PixelDepth> {
     width: usize,
     height: usize,
@@ -216,19 +454,23 @@ where
     usize: From<T>,
     FrameInfo: Clone,
 {
-    /// Initializes a new APNG context.
-    ///
-    /// This function allocates the internal backup canvas and pre-calculates the
-    /// gamma lookup tables required for correct linear-space alpha compositing.
+    /// A context for an animation, before its first frame.
     ///
     /// # Arguments
     ///
-    /// * `info`: PNG information containing the global width and height of the animation.
-    /// * `colorspace`: The image colorspace, obtained from the decoder via `get_colorspace()`.
+    /// * `info`: The image information, from [`PngDecoder::info`](crate::PngDecoder::info)
+    ///   after the headers are decoded. The canvas size and the gamma come from it;
+    ///   without a gAMA chunk, a file gamma of 1/2.2 is assumed.
+    /// * `colorspace`: The image colorspace, from
+    ///   [`PngDecoder::colorspace`](crate::PngDecoder::colorspace).
+    ///
+    /// This allocates the backup canvas, one canvas worth of samples.
     #[cfg(feature = "std")]
     pub fn new(info: &PngInfo, colorspace: ColorSpace) -> Self {
         let nc = colorspace.num_components();
-        let gamma_value = info.gamma.unwrap_or(2.2);
+        // `info.gamma` is the file gamma from the gAMA chunk (about 0.45455 for
+        // images encoded for a 2.2 display); assume that when there is none
+        let gamma_value = info.gamma.unwrap_or(1.0 / 2.2);
 
         let canvas_backup = vec![T::zero(); info.width * info.height * colorspace.num_components()];
 
@@ -259,52 +501,22 @@ where
     /// # Arguments
     ///
     /// * `frame_info`: The `FrameInfo` for the *current* frame being processed.
-    /// * `current_frame`: The raw decoded pixels of the current frame. This must match the dimensions dictated by `frame_info`.
-    /// * `output`: The main output canvas buffer. The dimensions should be `(info.width * info.height * colorspace.num_components())`.
+    /// * `current_frame`: The decoded pixels of the current frame, `frame_info.width *
+    ///   frame_info.height * colorspace.num_components()` samples, e.g. from
+    ///   [`PngDecoder::decode`](crate::PngDecoder::decode).
+    /// * `output`: The canvas, exactly `info.width * info.height *
+    ///   colorspace.num_components()` samples. Pass the same canvas for every frame.
     ///
     /// # Returns
-    /// * `Ok(())` on success. The composited image is written directly to the `output` variable.
+    /// `Ok(())` when `output` holds the complete image for this frame.
     ///
-    /// # Examples
+    /// # Errors
+    /// - The frame has a zero width or height, or does not fit inside the image.
+    /// - `current_frame` has fewer samples than the frame, or `output` is not the
+    ///   size of the canvas.
+    /// - The frame uses `BlendOp::Over` but the image has no alpha channel.
     ///
-    /// ```no_run
-    /// use zune_core::bytestream::ZCursor;
-    /// use zune_core::options::EncoderOptions;
-    /// use zune_png::{PngDecoder, ApngContext, FrameInfo};
-    ///
-    /// // Set up the decoder
-    /// let mut decoder = PngDecoder::new(ZCursor::new(&[]));
-    /// decoder.decode_headers().unwrap();
-    ///
-    /// // Get useful information about the image
-    /// let colorspace = decoder.colorspace().unwrap();
-    /// let info = decoder.info().unwrap().clone();
-    ///
-    /// // Allocate the main canvas
-    /// let buffer_size = info.width * info.height * colorspace.num_components();
-    /// let mut output = vec![0; buffer_size];
-    ///
-    /// // Initialize the APNG context BEFORE the loop.
-    /// // This handles the backup canvas and gamma table internally.
-    /// let mut ctx = ApngContext::<u8>::new(&info, colorspace);
-    ///
-    /// while decoder.more_frames() {
-    ///     decoder.decode_headers().unwrap();
-    ///
-    ///     let frame = decoder.frame_info().unwrap().clone();
-    ///     let pix = decoder.decode_raw().unwrap();
-    ///
-    ///     // Process the frame. The context automatically handles disposal of the
-    ///     // previous frame and state tracking!
-    ///     ctx.process_frame(&frame, &pix, &mut output).unwrap();
-    ///
-    ///     // The `output` buffer now contains the fully composited frame.
-    ///     // e.g you can encode each frame separately
-    ///     // (Encoding step omitted for brevity)
-    ///     // let encoder_opts = EncoderOptions::new(info.width, info.height, colorspace, depth);
-    ///     // let bytes = zune_png::PngEncoder::new(&output, encoder_opts).encode(&mut vec![]);
-    /// }
-    /// ```
+    /// See the [type documentation](ApngContext) for an example.
     #[cfg(feature = "std")]
     pub fn process_frame(
         &mut self, frame_info: &FrameInfo, current_frame: &[T], output: &mut [T],
@@ -314,12 +526,21 @@ where
                 "Frame width and height must be greater than zero"
             ));
         }
+        // the canvas is backed up and restored whole, so it must be exactly the
+        // canvas size
+        if output.len() != self.canvas_backup.len() {
+            return Err(PngDecodeErrors::Generic(format!(
+                "Output of {} samples is not the size of the canvas, {} samples",
+                output.len(),
+                self.canvas_backup.len()
+            )));
+        }
         let expected_size = frame_info.width * frame_info.height * self.colorspace.num_components();
         if expected_size > output.len() {
             return Err(PngDecodeErrors::Generic(format!(
-                "Output buffer for frame {} smaller than expected size of {}",
-                expected_size,
-                output.len()
+                "Output buffer of {} samples is smaller than the frame's {}",
+                output.len(),
+                expected_size
             )));
         }
 
