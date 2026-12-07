@@ -172,11 +172,11 @@ jobs:
           ${{ matrix.test-args }}
 
   msrv:
-    name: Workspace MSRV (1.89)
+    name: Workspace MSRV (1.92)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.89"
+          toolchain: "1.92"
       - run: cargo check --workspace --locked
