@@ -44,7 +44,11 @@ use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use crate::color_convert::scalar::{CB_FRAC, CR_FRAC, C_G_CB_FRAC, C_G_CR_FRAC, YUV_RND};
+const CR_FRAC: i16 = 26_345;
+const CB_FRAC: i16 = -14_942;
+const C_G_CR_FRAC: i16 = 18_734;
+const C_G_CB_FRAC: i16 = -22_554;
+const YUV_RND: i32 = 1 << 15;
 
 pub union YmmRegister {
     // both are 32 when using std::mem::size_of
