@@ -65,6 +65,7 @@ impl ValueEnum for CmdImageFormats {
             Self::Format(ImageFormat::PPM),
             Self::Format(ImageFormat::QOI),
             Self::Format(ImageFormat::WEBP),
+            Self::Format(ImageFormat::GIF),
         ]
     }
 
@@ -79,6 +80,7 @@ impl ValueEnum for CmdImageFormats {
                 ImageFormat::JPEG_XL => Some(PossibleValue::new("jxl")),
                 ImageFormat::HDR => Some(PossibleValue::new("hdr")),
                 ImageFormat::WEBP => Some(PossibleValue::new("webp")),
+                ImageFormat::GIF => Some(PossibleValue::new("gif")),
                 _ => None,
             },
         }

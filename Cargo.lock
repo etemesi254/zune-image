@@ -424,6 +424,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -710,6 +716,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -789,7 +805,9 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
  "exr",
+ "gif",
  "moxcms 0.8.1",
  "num-traits",
  "ravif",
@@ -2267,6 +2285,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "weezl"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
 name = "whereat"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2471,11 +2495,13 @@ dependencies = [
 name = "zune-benches"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "core_affinity",
  "criterion",
  "fast_image_resize",
  "fdeflate",
  "flate2",
+ "gif",
  "heic",
  "image",
  "libblur",
@@ -2486,6 +2512,7 @@ dependencies = [
  "png",
  "rapid-qoi",
  "spng",
+ "zune-gif",
  "zune-hdr",
  "zune-heic",
  "zune-image",
@@ -2552,8 +2579,9 @@ dependencies = [
 
 [[package]]
 name = "zune-gif"
-version = "0.5.0-rc0"
+version = "0.5.0"
 dependencies = [
+ "gif",
  "zune-core 0.5.4",
 ]
 
@@ -2596,6 +2624,7 @@ dependencies = [
  "zune-bmp",
  "zune-core 0.5.4",
  "zune-farbfeld",
+ "zune-gif",
  "zune-hdr",
  "zune-heic",
  "zune-jpeg 0.5.16-rc4",

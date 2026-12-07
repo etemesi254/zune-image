@@ -405,6 +405,10 @@ impl EncoderTrait for PngEncoder {
     fn set_options(&mut self, opts: EncoderOptions) {
         self.options = Some(opts)
     }
+
+    fn supports_animated_images(&self) -> bool {
+        true
+    }
 }
 
 /// The bytes of a frame as PNG stores them: 8 bit samples, or 16 bit big endian.

@@ -45,7 +45,9 @@ struct EncoderFlags {
     /// Whether to not preserve metadata across image transformations
     image_strip_metadata:    bool,
     /// png compression
-    png_compression_level:   PngCompression
+    png_compression_level:   PngCompression,
+    /// Whether the GIF encoder dithers images it has to reduce to 256 colors
+    gif_dither:              bool
 }
 
 /// Options shared by some of the encoders in
@@ -280,6 +282,24 @@ impl EncoderOptions {
     /// The default is [`PngCompression::Balanced`].
     pub fn set_png_compression_level(mut self, value: PngCompression) -> Self {
         self.flags.png_compression_level = value;
+        self
+    }
+}
+
+/// GIF specific options
+impl EncoderOptions {
+    /// Whether the GIF encoder dithers frames it has to reduce to 256 colors.
+    ///
+    /// Dithering (Floyd-Steinberg) hides banding in photos and gradients, but
+    /// adds noise that makes files larger, so it is off by default. Frames
+    /// with 256 colors or fewer are always encoded exactly.
+    pub const fn gif_dither(&self) -> bool {
+        self.flags.gif_dither
+    }
+    /// Set whether the GIF encoder dithers frames it has to reduce to 256
+    /// colors, see [`gif_dither`](Self::gif_dither)
+    pub fn set_gif_dither(mut self, yes: bool) -> Self {
+        self.flags.gif_dither = yes;
         self
     }
 }

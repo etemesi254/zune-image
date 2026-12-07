@@ -16,7 +16,15 @@ libheif = ["dep:libheif-rs"]
 # cannot be optional)
 libheif-rs = { version = "2.6", default-features = false, features = ["v1_17"], optional = true }
 
+[build-dependencies]
+# compiles stb_image, the C baseline for the GIF benchmarks
+cc = "1"
+
 [dev-dependencies]
+# GIF benchmarks
+zune-gif = { path = "../crates/zune-gif" }
+gif = "0.14"
+
 # QOI benchmarks
 zune-qoi = { path = "../crates/zune-qoi" }
 rapid-qoi = "0.6.1"
@@ -44,7 +52,7 @@ heic = { version = "0.1.6", features = ["parallel"] }
 #other format
 zune-image = { path = "../crates/zune-image", features = ["all"] }
 zune-hdr = { path = "../crates/zune-hdr" }
-image = { version = "0.25.10", default-features = false, features = ["bmp", "hdr", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "hdr", "jpeg", "gif"] }
 zune-imageprocs = { path = "../crates/zune-imageprocs" }
 
 # VIPS
@@ -75,6 +83,14 @@ harness = false
 
 [[bench]]
 name = "decode_png"
+harness = false
+
+[[bench]]
+name = "decode_gif"
+harness = false
+
+[[bench]]
+name = "encode_gif"
 harness = false
 
 [[bench]]

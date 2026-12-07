@@ -88,6 +88,7 @@ The set of codecs aim to have the following features in order of priority:
 |--------------|---------------|----------------|------------------|
 | jpeg         | zune-jpeg     | [jpeg-encoder] | Yes              |
 | png          | zune-png      | -              | Yes              |
+| gif          | zune-gif      | zune-gif       | Yes              |
 | ppm          | zune-ppm      | zune-ppm       | Yes              |
 | qoi          | zune-qoi      | zune-qoi       | Yes              |
 | farbfeld     | zune-farbfeld | zune-farbfeld  | Yes              |

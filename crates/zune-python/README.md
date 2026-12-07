@@ -5,10 +5,10 @@ image processing operations to Python.
 
 ### Features
 
-- Decoding and encoding PNG, JPEG, WEBP, QOI, PPM, Farbfeld, HDR and JPEG-XL,
+- Decoding and encoding PNG, JPEG, GIF, WEBP, QOI, PPM, Farbfeld, HDR and JPEG-XL,
   plus decoding of BMP, PSD, HEIC and JPEG 2000, without implicit conversions
 - 8 bit, 16 bit and `float32` images, with conversion between depths and colorspaces
-- Animated images (APNG, animated JPEG-XL): every frame is kept and processed
+- Animated images (APNG, animated GIF, animated JPEG-XL): every frame is kept and processed
 - Filters: blurs (gaussian, box, median, bilateral), sharpen, convolve, edge detection
   (sobel, scharr), exposure, gamma, brightness, contrast, HSL, color matrices, `fx`
   expressions, transfer curves, ICC color management, thresholding and more

@@ -17,6 +17,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::result::DecodingResult;
 use zune_image::codecs::bmp::BmpDecoder;
 use zune_image::codecs::farbfeld::FarbFeldDecoder;
+use zune_image::codecs::gif::GifDecoder;
 use zune_image::codecs::hdr::HdrDecoder;
 use zune_image::codecs::jpeg::JpegDecoder;
 use zune_image::codecs::png::PngDecoder;
@@ -294,6 +295,27 @@ pub fn imread(py: Python<'_>, file: String) -> PyResult<Bound<'_, PyAny>> {
 
                     let (w, h) = decoder.dimensions().unwrap();
                     let color = decoder.colorspace().unwrap();
+
+                    let arr = PyArray3::<u8>::zeros(py, [h, w, color.num_components()], false);
+
+                    let mut write_array = arr.try_readwrite()?;
+
+                    decoder
+                        .decode_into(write_array.as_slice_mut()?)
+                        .map_err(|x| PyErr::new::<PyException, _>(format!("{x:?}")))?;
+
+                    return Ok(arr.into_any());
+                }
+                ImageFormat::GIF => {
+                    // the first frame; Image.open() keeps every frame
+                    let mut decoder = GifDecoder::new(ZCursor::new(&bytes));
+
+                    decoder
+                        .decode_headers()
+                        .map_err(|x| PyErr::new::<PyException, _>(format!("{x:?}")))?;
+
+                    let (w, h) = decoder.dimensions().unwrap();
+                    let color = decoder.colorspace();
 
                     let arr = PyArray3::<u8>::zeros(py, [h, w, color.num_components()], false);
 

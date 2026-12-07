@@ -8,6 +8,7 @@ This directory contains the crates for libraries distributed within `zune-image`
 | zune-bmp      | BMP decoder                                                        |
 | zune-core     | Core routines shared amongst image codecs(io,colorspace info etc)  |
 | zune-farbfeld | Farbfeld image decoder and encoder                                 |
+| zune-gif      | GIF decoding and encoding, including animated GIFs                 |
 | zune-hdr      | HDR image decoder and encoder                                      |
 | zune-image    | Main image library, ties together most crates inside here          |
 | zune-inflate  | Deflate decoding and encoding                                      |

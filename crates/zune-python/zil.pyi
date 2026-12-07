@@ -51,6 +51,7 @@ class ImageFormat:
     WEBP: ClassVar[ImageFormat]
     HEIC: ClassVar[ImageFormat]
     JPEG_2000: ClassVar[ImageFormat]
+    GIF: ClassVar[ImageFormat]
     Unknown: ClassVar[ImageFormat]
     def __int__(self) -> int: ...
     def has_encoder(self) -> bool:

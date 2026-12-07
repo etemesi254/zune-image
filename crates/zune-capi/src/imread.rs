@@ -4,6 +4,7 @@ use zune_core::bytestream::{ZByteReaderTrait, ZCursor, ZReader};
 use zune_core::result::DecodingResult;
 use zune_image::codecs::bmp::BmpDecoder;
 use zune_image::codecs::farbfeld::FarbFeldDecoder;
+use zune_image::codecs::gif::GifDecoder;
 use zune_image::codecs::hdr::HdrDecoder;
 use zune_image::codecs::jpeg::JpegDecoder;
 use zune_image::codecs::png::PngDecoder;
@@ -508,6 +509,11 @@ where
                 let mut decoder = BmpDecoder::new(data);
 
                 decoder.decode_into(output)?
+            }
+            ImageFormat::GIF => {
+                // the first frame
+                let mut decoder = GifDecoder::new(data);
+                decoder.decode_into(output)?;
             }
             _ => {}
         }

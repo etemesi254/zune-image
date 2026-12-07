@@ -52,6 +52,7 @@ pub enum ImageFormat {
     WEBP,
     HEIC,
     JPEG_2000,
+    GIF,
     Unknown
 }
 
@@ -70,6 +71,7 @@ impl ImageFormat {
             ImageFormat::WEBP => ZImageFormat::WEBP,
             ImageFormat::HEIC => ZImageFormat::HEIC,
             ImageFormat::JPEG_2000 => ZImageFormat::JPEG_2000,
+            ImageFormat::GIF => ZImageFormat::GIF,
             ImageFormat::Unknown => ZImageFormat::Unknown
         }
     }
@@ -106,6 +108,7 @@ impl From<ZImageFormat> for ImageFormat {
             ZImageFormat::WEBP => ImageFormat::WEBP,
             ZImageFormat::HEIC => ImageFormat::HEIC,
             ZImageFormat::JPEG_2000 => ImageFormat::JPEG_2000,
+            ZImageFormat::GIF => ImageFormat::GIF,
             _ => ImageFormat::Unknown
         }
     }

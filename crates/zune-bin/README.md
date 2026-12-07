@@ -81,6 +81,7 @@ format of an output comes from its extension.
 |--------------|:----:|:-----:|----------------------------------------|
 | JPEG         |  ✓   |   ✓   | `.jpg`, `.jpeg`                        |
 | PNG          |  ✓   |   ✓   | `.png`                                 |
+| GIF          |  ✓   |   ✓   | `.gif`                                 |
 | WebP         |  ✓   |   ✓   | `.webp`                                |
 | JPEG XL      |  ✓   |   ✓   | `.jxl`                                 |
 | QOI          |  ✓   |   ✓   | `.qoi`                                 |
@@ -199,7 +200,7 @@ Images combined this way must have the same depth and colorspace.
 
 - The output format comes from the file extension (see [Formats](#formats)).
 - `-o -` writes to standard output; give the format with `--output-format`
-  (`jpeg`, `png`, `webp`, `jxl`, `qoi`, `ppm`, `farbfeld` or `hdr`).
+  (`jpeg`, `png`, `gif`, `webp`, `jxl`, `qoi`, `ppm`, `farbfeld` or `hdr`).
 - `-o` can be given more than once to write the same result in several formats.
 - Each output holds one image: if several images are still on the stack, combine
   them first (for example with `--append`).
@@ -207,7 +208,7 @@ Images combined this way must have the same depth and colorspace.
 | Option               | What it does                                                                                    |
 |----------------------|-------------------------------------------------------------------------------------------------|
 | `--quality 0-100`    | Quality for lossy formats such as JPEG and WebP (default 80)                                    |
-| `--effort N`         | Speed and size trade-off for encoders that support it, higher is smaller but slower (default 4) |
+| `--effort N`         | Speed and size trade-off for encoders that support it, higher is smaller but slower (default 4). PNG: 0 uncompressed, 1-2 fastest, 3 fast, 4-6 balanced, 7+ smallest |
 | `--progressive`      | Progressive encoding (JPEG)                                                                     |
 | `--strip`            | Drop metadata (EXIF, ICC profiles, ...)                                                         |
 | `--encode-threads N` | Threads for encoders that use them (default 4)                                                  |

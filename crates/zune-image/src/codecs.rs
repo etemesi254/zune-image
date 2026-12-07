@@ -48,6 +48,7 @@ use crate::traits::{DecoderTrait, EncoderTrait};
 pub mod bmp;
 mod exr;
 pub mod farbfeld;
+pub mod gif;
 pub mod hdr;
 pub mod jpeg;
 pub mod jpeg_2000;
@@ -196,6 +197,8 @@ pub enum ImageFormat {
     HEIC,
     /// JPEG 2000 decoding (supported via hayro-jpeg200(
     JPEG_2000,
+    /// Graphics Interchange Format, including animated GIFs
+    GIF,
     /// Custom register hooked decoders,
     ///
     /// To use this see the example on [crate::codecs::register_decoder]
@@ -285,6 +288,7 @@ impl ImageFormat {
             ImageFormat::JPEG_XL => cfg!(feature = "jpeg-xl"),
             ImageFormat::HDR => cfg!(feature = "hdr"),
             ImageFormat::WEBP => cfg!(feature = "webp"),
+            ImageFormat::GIF => cfg!(feature = "gif"),
             _ => false,
         }
     }
@@ -375,6 +379,13 @@ impl ImageFormat {
                 #[cfg(feature = "webp")]
                 {
                     let mut encoder = codecs::webp::ZuneWebpImageEncoder::new();
+                    return encoder.encode(image, sink);
+                }
+            }
+            ImageFormat::GIF => {
+                #[cfg(feature = "gif")]
+                {
+                    let mut encoder = codecs::gif::GifEncoder::new_with_options(encoder_options);
                     return encoder.encode(image, sink);
                 }
             }
@@ -479,6 +490,13 @@ impl ImageFormat {
                 #[cfg(feature = "webp")]
                 {
                     return Some(ImageFormat::WEBP);
+                }
+                None
+            }
+            "gif" => {
+                #[cfg(feature = "gif")]
+                {
+                    return Some(ImageFormat::GIF);
                 }
                 None
             }
@@ -894,6 +912,8 @@ where
         (b"8BPS", ImageFormat::PSD),
         (b"farbfeld", ImageFormat::Farbfeld),
         (b"qoif", ImageFormat::QOI),
+        (b"GIF87a", ImageFormat::GIF),
+        (b"GIF89a", ImageFormat::GIF),
         (b"#?RADIANCE\n", ImageFormat::HDR),
         (b"#?RGBE\n", ImageFormat::HDR),
         (
@@ -1064,6 +1084,13 @@ fn register_builtins(map: &mut HashMap<ImageFormat, DecoderFactory>) {
         Ok(Box::new(codecs::jpeg_xl::JxlDecoder::try_new(
             reader, opts,
         )?))
+    });
+
+    #[cfg(feature = "gif")]
+    map.insert(ImageFormat::GIF, |data, opts| {
+        Ok(Box::new(codecs::gif::GifDecoder::new_with_options(
+            data, opts,
+        )))
     });
 
     #[cfg(feature = "webp")]

@@ -103,6 +103,8 @@ pub enum WasmImageFormats {
     WEBP,
     /// JPEG 2000 image
     JPEG_2000,
+    /// GIF image, including animated GIFs
+    GIF,
     /// Any unknown format.
     Unknown,
 }
@@ -123,6 +125,7 @@ impl WasmImageFormats {
             ImageFormat::WEBP => Self::WEBP,
             ImageFormat::HEIC => Self::HEIC,
             ImageFormat::JPEG_2000 => Self::JPEG_2000,
+            ImageFormat::GIF => Self::GIF,
             ImageFormat::Custom(_) => {
                 todo!("custom image formats is not yet implemented");
             }
@@ -146,6 +149,7 @@ impl WasmImageFormats {
             WasmImageFormats::HEIC => ImageFormat::HEIC,
             WasmImageFormats::WEBP => ImageFormat::WEBP,
             WasmImageFormats::JPEG_2000 => ImageFormat::JPEG_2000,
+            WasmImageFormats::GIF => ImageFormat::GIF,
         }
     }
 }

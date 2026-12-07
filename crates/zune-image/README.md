@@ -77,6 +77,7 @@ fn main() -> Result<(), ImageErrors> {
 |-------------------------|------------------|------------------------------|-------------|
 | JPEG                    | [zune-jpeg]      | [jpeg-encoder]               | `jpeg`      |
 | PNG, APNG               | [zune-png]       | [zune-png]                   | `png`       |
+| GIF, animated GIF       | [zune-gif]       | [zune-gif]                   | `gif`       |
 | WebP                    | [image-webp]     | [image-webp], lossless only  | `webp`      |
 | JPEG XL                 | [jxl-oxide]      | [zune-jpegxl], lossless only | `jpeg-xl`   |
 | QOI                     | [zune-qoi]       | [zune-qoi]                   | `qoi`       |
@@ -88,9 +89,12 @@ fn main() -> Result<(), ImageErrors> {
 | HEIC                    | [zune-heic]      | -                            | `heic`      |
 | JPEG 2000               | [hayro-jpeg2000] | -                            | `jpeg_2000` |
 
-Animated PNGs decode to one frame per animation frame and are written back as
-animated PNGs, with each frame's delay and the loop count
+Animated PNGs and GIFs decode to one frame per animation frame and are written
+back as animations, with each frame's delay and the loop count
 ([`ImageMetadata::loop_count`](https://docs.rs/zune-image/latest/zune_image/metadata/struct.ImageMetadata.html#method.loop_count)).
+So an animated GIF saves as an APNG and an APNG as a GIF; frames with more than
+256 colors or partial transparency are reduced to fit GIF, others convert
+exactly.
 
 All of them are enabled by default. Formats are detected from the data, not the
 file name ([`ImageFormat::guess_format`]), and you can check at runtime what is
@@ -391,8 +395,8 @@ zune-image = { version = "0.5", default-features = false, features = ["jpeg", "p
 
 | Feature                                                                                              | What it adds                                                                            |
 |------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
-| `jpeg`, `png`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000` | The format (see [Formats](#formats))                                                    |
-| `common_formats`                                                                                     | `jpeg`, `png`, `webp` and `bmp`                                                         |
+| `jpeg`, `png`, `gif`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000` | The format (see [Formats](#formats))                                             |
+| `common_formats`                                                                                     | `jpeg`, `png`, `gif`, `webp` and `bmp`                                                  |
 | `extra_formats`                                                                                      | All the other formats                                                                   |
 | `image_formats`                                                                                      | All formats                                                                             |
 | `threads`                                                                                            | Multi-threaded JPEG XL decoding and encoding, and multi-threaded copies of large images |
@@ -425,6 +429,7 @@ Licensed under any of MIT, Apache 2.0 or Zlib, at your option.
 [zune-imageprocs]: https://crates.io/crates/zune-imageprocs
 [zune-jpeg]: https://crates.io/crates/zune-jpeg
 [zune-png]: https://crates.io/crates/zune-png
+[zune-gif]: https://crates.io/crates/zune-gif
 [zune-qoi]: https://crates.io/crates/zune-qoi
 [zune-ppm]: https://crates.io/crates/zune-ppm
 [zune-farbfeld]: https://crates.io/crates/zune-farbfeld
