@@ -121,7 +121,7 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
 
 #[allow(unused_variables)]
 pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "x86")]
     {
         if options.use_avx2() {
@@ -480,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
     fn avx2_16bit_idct_8x8_4x4_1x1_and_fallback_match_scalar() {
         let options = DecoderOptions::default();
         if !options.use_avx2() {

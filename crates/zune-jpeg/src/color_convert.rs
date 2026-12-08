@@ -61,9 +61,9 @@ pub use crate::color_convert::avx::{
 };
 use crate::decoder::ColorConvert16Ptr;
 
-#[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
 pub(crate) mod avx;
-#[cfg(not(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"))))]
+#[cfg(not(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))))]
 mod avx;
 #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
 pub(crate) mod neon64;
@@ -77,7 +77,7 @@ pub(crate) type ColorConvertRowPtr = fn(&[i16], &[i16], &[i16], &mut [u8], usize
 pub(crate) fn choose_ycbcr_to_rgb_row_func(
     type_need: ColorSpace, options: &DecoderOptions
 ) -> Option<ColorConvertRowPtr> {
-    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
     if options.use_avx2() {
         use crate::color_convert::avx::{ycbcr_to_rgb_row_avx2, ycbcr_to_rgba_row_avx2};
         return match type_need {
@@ -487,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
     fn avx2_row_ycbcr_matches_scalar_across_widths_and_formats() {
         let options = DecoderOptions::default();
         if !options.use_avx2() {
@@ -554,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
     fn avx2_fused_h1v2_matches_scalar_across_widths_and_formats() {
         use crate::color_convert::avx::ycbcr_h1v2_pair_avx2;
 
@@ -647,7 +647,7 @@ mod tests {
 
     #[test]
     #[cfg(not(any(
-        all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")),
+        all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")),
         all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))
     )))]
     fn no_simd_build_dispatches_bgr_and_bgra_to_scalar() {
