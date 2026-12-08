@@ -9,8 +9,6 @@
 //! GIF decoding: every frame of each file, composited to the full image.
 //!
 //! - zune-gif draws each frame onto one canvas it reuses.
-//! - stb_image (C, v2.34): its public API, which returns every frame in one
-//!   buffer, and its internal frame loop, which keeps one canvas like zune-gif.
 //! - image-rs composites every frame into a new RGBA buffer.
 //! - The gif crate decodes each frame's palette indices without compositing,
 //!   so it does less work than the others: a lower bound, not a like for like.
@@ -22,7 +20,7 @@ use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use image::AnimationDecoder;
-use zune_benches::{sample_path, stb_gif};
+use zune_benches::sample_path;
 use zune_gif::zune_core::bytestream::ZCursor;
 use zune_gif::GifDecoder;
 
@@ -65,12 +63,6 @@ fn bench_file(c: &mut Criterion, file: &str, name: &str) {
     group.throughput(Throughput::Bytes(data.len() as u64));
 
     group.bench_function("zune-gif", |b| b.iter(|| black_box(decode_zune(&data))));
-    group.bench_function("stb_image (all frames)", |b| {
-        b.iter(|| black_box(stb_gif::decode_all_frames(&data)))
-    });
-    group.bench_function("stb_image (frame loop)", |b| {
-        b.iter(|| black_box(stb_gif::decode_frame_loop(&data)))
-    });
     group.bench_function("image-rs/gif", |b| {
         b.iter(|| black_box(decode_image_rs(&data)))
     });
