@@ -84,74 +84,140 @@ static REGISTRY: LazyLock<RwLock<HashMap<ImageFormat, DecoderFactory>>> = LazyLo
 
     RwLock::new(map)
 });
-/// Register a decoder to be used to decode to an image
+/// A signature registered with [`register_format_detection_hook`]
+struct DetectionHook {
+    signature: &'static [u8],
+    mask:      &'static [u8],
+    format:    ImageFormat,
+}
+
+impl DetectionHook {
+    fn matches(&self, start: &[u8]) -> bool {
+        if start.len() < self.signature.len() {
+            return false;
+        }
+        self.signature.iter().enumerate().all(|(i, &expected)| {
+            let mask = self.mask.get(i).copied().unwrap_or(0xFF);
+            start[i] & mask == expected
+        })
+    }
+}
+
+/// Signatures checked by [`guess_format`] before the built-in ones
+static DETECTION_HOOKS: RwLock<Vec<DetectionHook>> = RwLock::new(Vec::new());
+
+/// Register a decoder for a format
 ///
-/// This can be used to register any custom decoder one may want to
-/// use/prefer to decode over using either built in ones or unsupported
+/// `factory` creates the decoder from a reader and the decoder options. Use
+/// [`ImageFormat::Custom`] for a format zune-image does not know; registering a
+/// built-in format, such as [`ImageFormat::PNG`], replaces the built-in decoder.
+/// Registering a format again replaces its decoder.
+///
+/// A registered format is decoded by:
+/// - [`ImageFormat::decoder`] and [`ImageFormat::decoder_with_options`];
+/// - [`Image::open`], for files whose extension is the custom format's name
+///   (compared without regard to case), when the contents are not recognised;
+/// - [`Image::open`], [`Image::read`] and [`guess_format`], for data that starts
+///   with a signature registered with [`register_format_detection_hook`].
 ///
 /// # Example
 /// ```
+/// use zune_core::bytestream::ZCursor;
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_core::options::DecoderOptions;
+/// use zune_image::codecs::{
+///     register_decoder, register_format_detection_hook, BoxableReader, ImageFormat,
+/// };
+/// use zune_image::errors::ImageErrors;
 /// use zune_image::image::Image;
 /// use zune_image::traits::DecoderTrait;
-/// use zune_image::codecs::BoxableReader;
-/// use zune_image::errors::ImageErrors;
-///use zune_core::colorspace::ColorSpace;
-///  use zune_core::options::DecoderOptions;
-/// use zune_image::codecs::ImageFormat;
-///use zune_image::codecs::register_decoder;
-/// // Mock decoder
-/// struct ZxyDecoder<R> {
+///
+/// // A made-up format: "TINY", the width and height as one byte each, then RGB pixels
+/// struct TinyDecoder<R> {
 ///     reader: R,
 /// }
 ///
-/// impl<R: BoxableReader> DecoderTrait for ZxyDecoder<R> {
+/// impl<R: BoxableReader> DecoderTrait for TinyDecoder<R> {
 ///     fn decode(&mut self) -> Result<Image, ImageErrors> {
-///         // Mock decoding logic
-///         Ok(Image::fill::<u8>(200,zune_core::colorspace::ColorSpace::RGB, 100, 100))
-///     }
+///         let mut data = Vec::new();
+///         self.reader.read_to_end(&mut data)?;
 ///
+///         let Some(&[width, height]) = data.get(4..6) else {
+///             return Err("truncated TINY image".into());
+///         };
+///         let (width, height) = (width as usize, height as usize);
+///         if data.len() != 6 + width * height * 3 {
+///             return Err("truncated TINY image".into());
+///         }
+///         Ok(Image::from_u8(&data[6..], width, height, ColorSpace::RGB))
+///     }
 ///     fn dimensions(&self) -> Option<(usize, usize)> {
-///         Some((100, 100))
+///         None
 ///     }
-///
 ///     fn out_colorspace(&self) -> ColorSpace {
 ///         ColorSpace::RGB
 ///     }
-///
 ///     fn name(&self) -> &'static str {
-///         "ZXY-Exotic"
+///         "tiny"
 ///     }
 /// }
-/// // Next, we create the factory function.
-/// fn zxy_factory<'a>(
-///     data: Box<dyn BoxableReader + 'a>,
-///     _options: DecoderOptions
-/// ) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors> {
-///     // We simply wrap the reader in our new decoder and box it back up
-///     Ok(Box::new(ZxyDecoder { reader: data }))
-/// }
-/// // then register the decoder
-/// let my_format = ImageFormat::Custom("ZXY");
-/// register_decoder(my_format, zxy_factory);
 ///
-/// // 2. Prepare some data (a local slice!)
-/// let raw_bytes = [0u8; 10];
-/// let reader = std::io::Cursor::new(&raw_bytes);
-/// let options = DecoderOptions::default();
+/// const TINY: ImageFormat = ImageFormat::Custom("tiny");
+/// register_decoder(TINY, |reader, _options| Ok(Box::new(TinyDecoder { reader })));
+/// register_format_detection_hook(TINY, b"TINY", None);
 ///
-/// // 3. Use the generic entry point
-/// // This looks exactly the same as calling it for a JPEG!
-/// let mut decoder = my_format.decoder_with_options(reader, options)?;
+/// // a 2x1 image: one red pixel, one blue pixel
+/// let file = ZCursor::new(b"TINY\x02\x01\xff\x00\x00\x00\x00\xff");
+/// let image = Image::read(file, DecoderOptions::default())?;
 ///
-/// let image = decoder.decode()?;
-/// assert_eq!(image.dimensions(),(100,100));
-/// Ok::<(),ImageErrors>(())
+/// assert_eq!(image.dimensions(), (2, 1));
+/// assert_eq!(image.metadata().image_format(), Some(TINY));
+/// # Ok::<(), ImageErrors>(())
 /// ```
-///
-///
 pub fn register_decoder(format: ImageFormat, factory: DecoderFactory) {
-    let mut lock = REGISTRY.write().unwrap();
-    lock.insert(format, factory);
+    REGISTRY.write().unwrap().insert(format, factory);
+}
+
+/// Register a signature by which [`guess_format`], and so [`Image::open`] and
+/// [`Image::read`], recognise `format`
+///
+/// `signature` is the bytes the format's files start with. `mask` marks which of
+/// them to compare: each byte of the data is ANDed with its mask byte before it
+/// is compared with the signature, so `0xFF` compares a byte and `0x00` ignores
+/// it. Bytes past the end of the mask are compared; `None` compares them all.
+///
+/// Registered signatures are checked before the built-in ones, in the order they
+/// were registered. A format with several signatures is registered once for each.
+/// The format still needs a decoder, from [`register_decoder`] or built in.
+///
+/// # Example
+/// ```
+/// use zune_image::codecs::{register_format_detection_hook, ImageFormat};
+///
+/// // "RIFF", four bytes of length, then "WEBP"
+/// register_format_detection_hook(
+///     ImageFormat::Custom("riff-webp"),
+///     b"RIFF\0\0\0\0WEBP",
+///     Some(b"\xFF\xFF\xFF\xFF\0\0\0\0"),
+/// );
+/// ```
+pub fn register_format_detection_hook(
+    format: ImageFormat, signature: &'static [u8], mask: Option<&'static [u8]>,
+) {
+    DETECTION_HOOKS.write().unwrap().push(DetectionHook {
+        signature,
+        mask: mask.unwrap_or(&[]),
+        format,
+    });
+}
+
+/// The registered [`ImageFormat::Custom`] format whose name is the extension of
+/// `path`, if there is one
+fn custom_format_for_path(path: &Path) -> Option<ImageFormat> {
+    let extension = path.extension()?.to_str()?;
+    REGISTRY.read().unwrap().keys().copied().find(|format| {
+        matches!(format, ImageFormat::Custom(name) if name.eq_ignore_ascii_case(extension))
+    })
 }
 pub(crate) fn create_options_for_encoder(
     options: Option<EncoderOptions>, image: &Image,
@@ -761,6 +827,10 @@ impl Image {
     /// - file: The file path from which to read the file from, the file must be a supported format
     ///   otherwise it's an error to try and decode
     ///
+    /// The format is detected from the file's contents. If they are not
+    /// recognised and the extension is the name of an [`ImageFormat::Custom`]
+    /// format registered with [`register_decoder`], that decoder is used.
+    ///
     /// See also [read](Self::read) for reading from memory
     pub fn open<P: AsRef<Path>>(file: P) -> Result<Image, ImageErrors> {
         Self::open_with_options(file, DecoderOptions::default())
@@ -785,8 +855,24 @@ impl Image {
     pub fn open_with_options<P: AsRef<Path>>(
         file: P, options: DecoderOptions,
     ) -> Result<Image, ImageErrors> {
-        let reader = std::io::BufReader::new(std::fs::File::open(file)?);
-        Self::read(reader, options)
+        let path = file.as_ref();
+        let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+
+        match Self::read(reader, options) {
+            // unrecognised contents: try a registered custom format named after the extension
+            Err(ImageErrors::ImageDecoderNotImplemented(ImageFormat::Unknown)) => {
+                let Some(format) = custom_format_for_path(path) else {
+                    return Err(ImageErrors::ImageDecoderNotImplemented(
+                        ImageFormat::Unknown,
+                    ));
+                };
+                let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+                let mut image = format.decoder_with_options(reader, options)?.decode()?;
+                image.metadata.format = Some(format);
+                Ok(image)
+            }
+            result => result,
+        }
     }
     /// Open a new file from memory with the configured options
     ///  
@@ -897,6 +983,22 @@ where
     T: ZByteReaderTrait,
 {
     let mut reader = ZReader::new(bytes);
+
+    // registered signatures come first, so they can take over built-in formats
+    let found = {
+        let hooks = DETECTION_HOOKS.read().unwrap();
+        hooks
+            .iter()
+            .find(|hook| {
+                reader
+                    .peek_at(0, hook.signature.len())
+                    .is_ok_and(|start| hook.matches(start))
+            })
+            .map(|hook| hook.format)
+    };
+    if let Some(format) = found {
+        return Some((format, reader.consume()));
+    }
     // stolen from imagers
     let magic_bytes: Vec<(&[u8], ImageFormat)> = vec![
         (&[137, 80, 78, 71, 13, 10, 26, 10], ImageFormat::PNG),
