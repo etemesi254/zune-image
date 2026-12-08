@@ -16,7 +16,7 @@
 //! [`ImageMetadata::loop_count`](crate::metadata::ImageMetadata::loop_count).
 //! An image with more than one frame is encoded as an animated PNG, so animations
 //! round trip.
-use std::io::Cursor;
+use crate::prelude::*;
 
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait};
@@ -49,95 +49,21 @@ where
         let colorspace = self.colorspace().unwrap();
 
         if self.is_animated() && self.options().png_decode_animated() {
-            // decode apng frames
-            //let mut previous_frame
-            let info = self.info().unwrap().clone();
-
-            // Allocate both the main canvas and the backup canvas
-            let buffer_size = info.width * info.height * colorspace.num_components();
-            let mut output_frames = Vec::new();
-
-            match self.depth().unwrap().bit_type() {
-                BitType::U8 => {
-                    let mut output = vec![0; buffer_size];
-                    let mut apng_ctx = ApngContext::<u8>::new(self.info().unwrap(), colorspace);
-
-                    while self.more_frames() {
-                        self.decode_headers()?;
-
-                        // We clone the frame info because we need to store it as `prev_frame_info` at the end of the loop
-                        let frame = self.frame_info().unwrap();
-
-                        let pix = self.decode_raw()?;
-                        // A default image that is not part of the animation is not a frame
-                        if !frame.is_part_of_seq {
-                            continue;
-                        }
-
-                        // Use the new APNG post-processing function
-                        apng_ctx.process_frame(&frame, &pix, &mut output)?;
-
-                        // Create the frame from the fully composited output
-                        let im_frame = Frame::from_u8(
-                            &output,
-                            colorspace,
-                            usize::from(frame.delay_num),
-                            usize::from(frame.delay_denom),
-                        );
-                        output_frames.push(im_frame);
-                    }
-                }
-                BitType::U16 => {
-                    let mut output = vec![0; buffer_size];
-
-                    let mut apng_ctx = ApngContext::<u16>::new(self.info().unwrap(), colorspace);
-
-                    while self.more_frames() {
-                        self.decode_headers()?;
-
-                        let frame = self.frame_info().unwrap();
-
-                        if let DecodingResult::U16(pix) = self.decode()? {
-                            // A default image that is not part of the animation is not a frame
-                            if !frame.is_part_of_seq {
-                                continue;
-                            }
-                            apng_ctx.process_frame(&frame, &pix, &mut output)?;
-                            // Create the frame from the fully composited output
-                            let im_frame = Frame::from_u16(
-                                &output,
-                                colorspace,
-                                usize::from(frame.delay_num),
-                                usize::from(frame.delay_denom),
-                            );
-                            output_frames.push(im_frame);
-                        } else {
-                            unreachable!("Invalid image state, please report");
-                        }
-                    }
-                }
-                _ => unreachable!(),
-            }
-
-            let mut image = Image::new_frames(output_frames, depth, width, height, colorspace);
-            image.metadata = metadata;
-
-            Ok(image)
-        } else {
-            let pixels = self
-                .decode()
-                .map_err(<error::PngDecodeErrors as Into<ImageErrors>>::into)?;
-
-            let mut image = match pixels {
-                DecodingResult::U8(data) => Image::from_u8(&data, width, height, colorspace),
-                DecodingResult::U16(data) => Image::from_u16(&data, width, height, colorspace),
-                _ => unreachable!(),
-            };
-            // metadata
-            image.metadata = metadata;
-
-            Ok(image)
+            return decode_animated(self, metadata, depth, width, height, colorspace);
         }
+        let pixels = self
+            .decode()
+            .map_err(<error::PngDecodeErrors as Into<ImageErrors>>::into)?;
+
+        let mut image = match pixels {
+            DecodingResult::U8(data) => Image::from_u8(&data, width, height, colorspace),
+            DecodingResult::U16(data) => Image::from_u16(&data, width, height, colorspace),
+            _ => unreachable!(),
+        };
+        // metadata
+        image.metadata = metadata;
+
+        Ok(image)
     }
     fn dimensions(&self) -> Option<(usize, usize)> {
         self.dimensions()
@@ -351,8 +277,9 @@ impl EncoderTrait for PngEncoder {
             }
         }
 
-        #[allow(unused_mut)]
-        let mut buf: Cursor<Vec<u8>> = std::io::Cursor::new(vec![]);
+        // outlives the encoder, which borrows the exif written to it
+        #[cfg(feature = "metadata")]
+        let mut buf = std::io::Cursor::new(Vec::new());
 
         #[cfg(feature = "metadata")]
         {
@@ -535,8 +462,90 @@ where
     }
 }
 
+/// Decode every frame of an animated PNG, fully composited
+fn decode_animated<T: ZByteReaderTrait>(
+    decoder: &mut PngDecoder<T>, metadata: ImageMetadata, depth: BitDepth, width: usize,
+    height: usize, colorspace: ColorSpace,
+) -> Result<Image, ImageErrors> {
+    // decode apng frames
+    //let mut previous_frame
+    let info = decoder.info().unwrap().clone();
+
+    // Allocate both the main canvas and the backup canvas
+    let buffer_size = info.width * info.height * colorspace.num_components();
+    let mut output_frames = Vec::new();
+
+    match decoder.depth().unwrap().bit_type() {
+        BitType::U8 => {
+            let mut output = vec![0; buffer_size];
+            let mut apng_ctx = ApngContext::<u8>::new(decoder.info().unwrap(), colorspace);
+
+            while decoder.more_frames() {
+                decoder.decode_headers()?;
+
+                // We clone the frame info because we need to store it as `prev_frame_info` at the end of the loop
+                let frame = decoder.frame_info().unwrap();
+
+                let pix = decoder.decode_raw()?;
+                // A default image that is not part of the animation is not a frame
+                if !frame.is_part_of_seq {
+                    continue;
+                }
+
+                // Use the new APNG post-processing function
+                apng_ctx.process_frame(&frame, &pix, &mut output)?;
+
+                // Create the frame from the fully composited output
+                let im_frame = Frame::from_u8(
+                    &output,
+                    colorspace,
+                    usize::from(frame.delay_num),
+                    usize::from(frame.delay_denom),
+                );
+                output_frames.push(im_frame);
+            }
+        }
+        BitType::U16 => {
+            let mut output = vec![0; buffer_size];
+
+            let mut apng_ctx = ApngContext::<u16>::new(decoder.info().unwrap(), colorspace);
+
+            while decoder.more_frames() {
+                decoder.decode_headers()?;
+
+                let frame = decoder.frame_info().unwrap();
+
+                if let DecodingResult::U16(pix) = decoder.decode()? {
+                    // A default image that is not part of the animation is not a frame
+                    if !frame.is_part_of_seq {
+                        continue;
+                    }
+                    apng_ctx.process_frame(&frame, &pix, &mut output)?;
+                    // Create the frame from the fully composited output
+                    let im_frame = Frame::from_u16(
+                        &output,
+                        colorspace,
+                        usize::from(frame.delay_num),
+                        usize::from(frame.delay_denom),
+                    );
+                    output_frames.push(im_frame);
+                } else {
+                    unreachable!("Invalid image state, please report");
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+
+    let mut image = Image::new_frames(output_frames, depth, width, height, colorspace);
+    image.metadata = metadata;
+
+    Ok(image)
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::{ColorCharacteristics, ColorSpace};
     use zune_png::PngDecoder;
@@ -772,3 +781,4 @@ mod tests {
         assert_eq!(super::changed_region(&a, &b, 4, 3, 2), (1, 1, 2, 2));
     }
 }
+

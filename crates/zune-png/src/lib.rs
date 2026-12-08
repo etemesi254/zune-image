@@ -219,7 +219,8 @@
 //!
 //! # Features
 //!
-//! - `std` (default): standard library support; needed for [`ApngContext`].
+//! - `std` (default): standard library support: `std::error::Error` for the errors
+//!   and `std::io` readers. Without it the crate needs only `core` and `alloc`.
 //! - `sse` (default): SSE accelerated filters on x86.
 //! - `portable-simd`: accelerated filters through `std::simd` on any platform;
 //!   needs a nightly compiler.
@@ -239,7 +240,6 @@
 extern crate alloc;
 extern crate core;
 
-#[cfg(feature = "std")]
 #[allow(deprecated)]
 pub use apng::post_process_image;
 
@@ -253,6 +253,7 @@ pub use enums::InterlaceMethod;
 pub use zune_core;
 
 mod apng;
+mod math;
 mod constants;
 mod crc;
 mod decoder;

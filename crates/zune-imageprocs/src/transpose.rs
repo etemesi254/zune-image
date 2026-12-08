@@ -21,6 +21,7 @@ use crate::utils::execute_on;
 pub(crate) mod neon;
 pub(crate) mod scalar;
 pub(crate) mod sse41;
+#[cfg(test)]
 mod tests;
 
 /// Transposes an image by swapping its rows and columns.
@@ -121,19 +122,19 @@ impl OperationsTrait for Transpose {
 /// Transpose a `width × height` matrix of `u16` into `out_matrix` (`height × width`),
 /// using SIMD when the CPU supports it.
 pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, height: usize) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     {
-        if is_x86_feature_detected!("sse4.1") {
+        if x86_feature!("sse4.1") {
             unsafe {
                 return crate::transpose::sse41::transpose_sse41_u16(in_matrix, out_matrix, width, height);
             }
         }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             unsafe {
                 return crate::transpose::neon::transpose_neon_u16(in_matrix, out_matrix, width, height);
             }
@@ -146,19 +147,19 @@ pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, he
 /// Transpose a `width × height` matrix of `u8` into `out_matrix` (`height × width`),
 /// using SIMD when the CPU supports it.
 pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, height: usize) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     {
-        if is_x86_feature_detected!("sse4.1") {
+        if x86_feature!("sse4.1") {
             unsafe {
                 return crate::transpose::sse41::transpose_sse41_u8(in_matrix, out_matrix, width, height);
             }
         }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             unsafe {
                 return crate::transpose::neon::transpose_neon_u8(in_matrix, out_matrix, width, height);
             }
@@ -171,19 +172,19 @@ pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, heigh
 /// Transpose a `width × height` matrix of `f32` into `out_matrix` (`height × width`),
 /// using SIMD when the CPU supports it.
 pub fn transpose_float(in_matrix: &[f32], out_matrix: &mut [f32], width: usize, height: usize) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     {
-        if is_x86_feature_detected!("sse4.1") {
+        if x86_feature!("sse4.1") {
             unsafe {
                 return crate::transpose::sse41::transpose_sse_float(in_matrix, out_matrix, width, height);
             }
         }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             unsafe {
                 return crate::transpose::neon::transpose_neon_float(in_matrix, out_matrix, width, height);
             }
@@ -201,7 +202,7 @@ pub fn transpose_generic<T: Default + Copy + Send + Sync>(
 }
 
 #[cfg(all(feature = "benchmarks", feature = "sse41"))]
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[cfg(test)]
 mod benchmarks {
     extern crate test;
@@ -209,7 +210,7 @@ mod benchmarks {
     use crate::transpose::transpose_generic;
 
     #[bench]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     fn transpose_sse_u16(b: &mut test::Bencher) {
         use crate::transpose::sse41::transpose_sse41_u16;
         let width = 800;
@@ -236,7 +237,7 @@ mod benchmarks {
     }
 
     #[bench]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     fn transpose_sse_u8(b: &mut test::Bencher) {
         use crate::transpose::sse41::transpose_sse41_u8;
         let width = 800;
@@ -260,7 +261,7 @@ mod benchmarks {
     }
 
     #[bench]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     fn transpose_sse_f32(b: &mut test::Bencher) {
         use crate::transpose::sse41::transpose_sse_float;
         let width = 800;

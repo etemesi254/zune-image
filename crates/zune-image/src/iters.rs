@@ -94,7 +94,7 @@ impl Image {
     ///   raw channel data via `channels_ref` instead of using this iterator.
     /// - For simple traversal or debugging, this iterator is ergonomic and efficient enough.
     ///
-    /// A sample benchmark where we use `std::hint::black_box` to prevent compiler optimizations
+    /// A sample benchmark where we use `core::hint::black_box` to prevent compiler optimizations
     /// The benchmark sums all pixels in an image
     ///
     /// ``` text
@@ -151,6 +151,7 @@ impl Image {
 }
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use crate::image::Image;
     use zune_core::colorspace::ColorSpace;
 

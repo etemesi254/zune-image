@@ -1,7 +1,8 @@
 //! Box blur: each pixel becomes the mean of a square window around it.
 //!
 //! See [`BoxBlur`]. Its cost does not depend on the radius.
-use std::f32;
+use crate::prelude::*;
+use core::f32;
 
 use zune_core::bit_depth::BitType;
 use zune_core::log::trace;
@@ -229,7 +230,7 @@ pub fn box_blur_f32(
 pub(crate) fn box_blur_inner<T>(in_image: &[T], out_image: &mut [T], width: usize, radius: usize)
 where
     T: Copy + NumOps<T>,
-    u32: std::convert::From<T>,
+    u32: core::convert::From<T>,
 {
     let diameter = (radius * 2) + 1;
     if width <= 1 || diameter <= 1 {
@@ -358,7 +359,7 @@ pub(crate) fn box_blur_vertical_inner<T>(
     in_image: &[T], out_image: &mut [T], width: usize, height: usize, radius: usize,
 ) where
     T: Copy + NumOps<T>,
-    u32: std::convert::From<T>,
+    u32: core::convert::From<T>,
 {
     let diameter = (radius * 2) + 1;
     if height <= 1 || diameter <= 1 {

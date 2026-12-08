@@ -11,7 +11,8 @@
 
 #![allow(dead_code)]
 
-use std::any::TypeId;
+use crate::prelude::*;
+use core::any::TypeId;
 
 use crate::channel::{Channel, ChannelErrors};
 use crate::deinterleave::{deinterleave_f32, deinterleave_u16, deinterleave_u8};
@@ -640,6 +641,7 @@ impl Frame {
 #[allow(unused_imports)]
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     #[test]
     fn u16_to_u8_endian_writes_interleaved_bytes() {
         use zune_core::colorspace::ColorSpace;
@@ -664,7 +666,7 @@ mod tests {
         assert!(frame.u16_to_u8_endian_into(Endianness::Big, &mut small).is_err());
     }
 
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use core::num::{NonZeroU32, NonZeroUsize};
 
     use zune_core::colorspace::ColorSpace;
 

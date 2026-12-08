@@ -3,6 +3,7 @@
 //! Lossy and lossless WebP images are decoded; the encoder writes lossless WebP.
 #![cfg(feature = "webp")]
 
+use crate::prelude::*;
 use std::io::{BufRead, Seek, Write};
 
 use image_webp::{ColorType, DecodingError, WebPEncoder};

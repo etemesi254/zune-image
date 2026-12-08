@@ -32,7 +32,9 @@ zune-imageprocs = "0.5" # optional, for image processing operations
 - [Metadata](#metadata)
 - [Channel masks](#channel-masks)
 - [Operations and pipelines](#operations-and-pipelines)
+- [Custom decoders](#custom-decoders)
 - [Cargo features](#cargo-features)
+- [Without the standard library](#without-the-standard-library)
 
 ## Quick start
 
@@ -100,9 +102,8 @@ All of them are enabled by default. Formats are detected from the data, not the
 file name ([`ImageFormat::guess_format`]), and you can check at runtime what is
 compiled in with [`ImageFormat::has_decoder`] and [`ImageFormat::has_encoder`].
 
-Your own formats can be plugged in with [`register_decoder`] and
-`ImageFormat::Custom`, after which `Image::open` and friends handle them like the
-built-in ones.
+Your own decoders can be plugged in with [`register_decoder`], for new formats
+or in place of a built-in one; see [Custom decoders](#custom-decoders).
 
 ## The `Image` type
 
@@ -385,6 +386,68 @@ fn main() -> Result<(), ImageErrors> {
 Images of the same size, depth and colorspace can also be added and subtracted
 with `+` and `-`.
 
+## Custom decoders
+
+Register a decoder with [`register_decoder`], giving it an `ImageFormat` and a
+function that creates the decoder (a type implementing [`DecoderTrait`]). For an
+`ImageFormat::Custom` format, `Image::open` then decodes files whose extension is
+the format's name. To recognise the format from its contents, wherever the data
+comes from, also register its signature with `register_format_detection_hook`.
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::codecs::{
+    register_decoder, register_format_detection_hook, BoxableReader, ImageFormat,
+};
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_image::traits::DecoderTrait;
+
+// A made-up format: "TINY", the width and height as one byte each, then RGB pixels
+struct TinyDecoder<R> {
+    reader: R,
+}
+
+impl<R: BoxableReader> DecoderTrait for TinyDecoder<R> {
+    fn decode(&mut self) -> Result<Image, ImageErrors> {
+        let mut data = Vec::new();
+        self.reader.read_remaining(&mut data)?;
+
+        let Some(&[width, height]) = data.get(4..6) else {
+            return Err("truncated TINY image".into());
+        };
+        let (width, height) = (width as usize, height as usize);
+        if data.len() != 6 + width * height * 3 {
+            return Err("truncated TINY image".into());
+        }
+        Ok(Image::from_u8(&data[6..], width, height, ColorSpace::RGB))
+    }
+    fn dimensions(&self) -> Option<(usize, usize)> {
+        None
+    }
+    fn out_colorspace(&self) -> ColorSpace {
+        ColorSpace::RGB
+    }
+    fn name(&self) -> &'static str {
+        "tiny"
+    }
+}
+
+fn main() -> Result<(), ImageErrors> {
+    const TINY: ImageFormat = ImageFormat::Custom("tiny");
+    register_decoder(TINY, |reader, _options| Ok(Box::new(TinyDecoder { reader })));
+    // recognise the format from its contents, not only from the extension
+    register_format_detection_hook(TINY, b"TINY", None);
+
+    Image::open("picture.tiny")?.save("picture.png")?;
+    Ok(())
+}
+```
+
+Signatures are checked before the built-in ones. A signature can have a mask to
+ignore some of its bytes, and a format with several signatures registers each
+one. Registering a built-in format such as `ImageFormat::PNG` replaces its decoder.
+
 ## Cargo features
 
 All features are enabled by default (`all`). To keep only what you use:
@@ -395,18 +458,43 @@ zune-image = { version = "0.5", default-features = false, features = ["jpeg", "p
 
 | Feature                                                                                              | What it adds                                                                            |
 |------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
+| `std`                                                                                                | The standard library: opening and saving files, `std::io` readers, runtime SIMD detection; see [Without the standard library](#without-the-standard-library) |
 | `jpeg`, `png`, `gif`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000` | The format (see [Formats](#formats))                                             |
 | `common_formats`                                                                                     | `jpeg`, `png`, `gif`, `webp` and `bmp`                                                  |
 | `extra_formats`                                                                                      | All the other formats                                                                   |
 | `image_formats`                                                                                      | All formats                                                                             |
-| `threads`                                                                                            | Multi-threaded JPEG XL decoding and encoding, and multi-threaded copies of large images |
+| `no_std_formats`                                                                                     | The formats that work without `std`: all but `webp`, `jpeg-xl` and `jpeg_2000`          |
+| `threads`                                                                                            | Multi-threaded image operations (strips processed in parallel with [rayon]), JPEG XL decoding and encoding, and copies of large images |
 | `simd`                                                                                               | Explicit SIMD code paths (AVX2 and SSE4.1 on x86, chosen at runtime)                    |
 | `metadata`                                                                                           | EXIF parsing and writing, via [kamadak-exif]                                            |
 | `uhdr`                                                                                               | Ultra HDR JPEGs (with a gain map) are decoded with the gain map applied, as 8 bit RGB   |
 | `serde-support`                                                                                      | `serde` serialization of image metadata                                                 |
 | `log`                                                                                                | Diagnostics via the [log] crate                                                         |
 | `web`                                                                                                | [`Image::open_web`], via [ureq]                                                         |
-| `all`                                                                                                | Everything above except `web` (the default)                                             |
+| `all`                                                                                                | Everything above except `web` and `no_std_formats` (the default)                        |
+
+`webp`, `jpeg-xl`, `jpeg_2000`, `threads`, `metadata`, `uhdr`, `serde-support` and
+`web` need the standard library, so they turn on `std`.
+
+## Without the standard library
+
+With `default-features = false` and without `std`, zune-image is `no_std` and needs
+only `core` and `alloc`:
+
+```toml
+zune-image = { version = "0.5", default-features = false, features = ["no_std_formats"] }
+```
+
+Decoding, encoding, colorspace and depth conversions, and custom decoders all work
+on data in memory: read with `Image::read` and a [`ZCursor`], write with
+`write_to_vec` or `encode`. What changes:
+
+- `Image::open`, `save` and the other file functions need `std`.
+- SIMD code paths are chosen from the target features the crate is compiled with
+  (e.g. `-C target-feature=+avx2`), as there is no runtime detection.
+- Operations run on one thread.
+- Float functions come from [libm] through `num-traits`, and the decoder registry is
+  guarded by a spin lock.
 
 ## License
 
@@ -444,4 +532,7 @@ Licensed under any of MIT, Apache 2.0 or Zlib, at your option.
 [hayro-jpeg2000]: https://crates.io/crates/hayro-jpeg2000
 [kamadak-exif]: https://crates.io/crates/kamadak-exif
 [log]: https://crates.io/crates/log
+[libm]: https://crates.io/crates/libm
+[rayon]: https://crates.io/crates/rayon
+[`ZCursor`]: https://docs.rs/zune-core/latest/zune_core/bytestream/struct.ZCursor.html
 [ureq]: https://crates.io/crates/ureq

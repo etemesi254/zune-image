@@ -11,6 +11,7 @@
 //! This module provides the ability to store image metadata and transfer it
 //! from one image to another
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::{ColorCharacteristics, ColorPrimaries, ColorSpace};
 
@@ -66,8 +67,10 @@ pub struct ImageMetadata {
     /// whether or not the image is in linear colorspace or gamma encoded
     pub(crate) is_linear: bool,
     /// The explicit xy coordinates of the colors (from cHRM)
+    #[cfg_attr(not(feature = "jpeg-xl"), allow(dead_code))]
     pub(crate) color_primaries: Option<ColorPrimaries>,
     /// The target color space standard (from cICP color_primaries field, e.g., 9 for Rec2020)
+    #[cfg_attr(not(feature = "jpeg-xl"), allow(dead_code))]
     pub(crate) color_standard: Option<u8>,
     /// Maximum Content Light Level in nits (from cLLI chunk). Read by the
     /// upcoming gain map support, not used yet

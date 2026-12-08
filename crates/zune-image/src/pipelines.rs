@@ -6,7 +6,7 @@
 //! Pipelines, Batch image processing support
 //!
 #![allow(unused_variables)]
-use std::time::Instant;
+use crate::prelude::*;
 use zune_core::log;
 use zune_core::log::{log_enabled, trace};
 
@@ -14,6 +14,42 @@ use crate::codecs::ImageFormat;
 use crate::errors::ImageErrors;
 use crate::image::Image;
 use crate::traits::{IntoImage, OperationsTrait};
+
+/// Measures how long a step takes, for the trace log; always 0 without `std`
+struct Timer {
+    #[cfg(feature = "std")]
+    start: std::time::Instant,
+}
+
+impl Timer {
+    fn start() -> Timer {
+        Timer {
+            #[cfg(feature = "std")]
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u128 {
+        #[cfg(feature = "std")]
+        return self.start.elapsed().as_millis();
+        #[cfg(not(feature = "std"))]
+        return 0;
+    }
+}
+
+/// Separates the trace output of steps; does nothing without `std`
+fn blank_line() {
+    #[cfg(feature = "std")]
+    std::println!();
+}
+
+/// Show an operation's printable result: on stderr, or in the log without `std`
+fn print_result(operation_name: &str, output: &str) {
+    #[cfg(feature = "std")]
+    std::eprintln!("[{}] {}", operation_name, output);
+    #[cfg(not(feature = "std"))]
+    zune_core::log::info!("[{}] {}", operation_name, output);
+}
 
 #[derive(Copy, Clone, Debug)]
 enum PipelineState {
@@ -155,7 +191,7 @@ impl Pipeline {
         if let Some(state) = self.state {
             match state {
                 PipelineState::Decode => {
-                    let start = Instant::now();
+                    let start = Timer::start();
 
                     // If no decoders are queued
                     if self.decoders.is_empty() {
@@ -165,24 +201,23 @@ impl Pipeline {
                         trace!("Image already present, no need to decode");
                     } else {
                         if log_enabled!(log::Level::Trace) {
-                            println!();
+                            blank_line();
                             trace!("Current state: {:?}\n", state);
                         }
 
                         //  Drain and process ALL queued decoders
                         for mut decode_op in self.decoders.drain(..) {
                             if log_enabled!(log::Level::Trace) {
-                                println!();
+                                blank_line();
                             }
                             let img = decode_op.into_image()?;
                             self.image.push(img);
                             if log_enabled!(log::Level::Trace) {
-                                println!();
+                                blank_line();
                             }
                         }
 
-                        let stop = Instant::now();
-                        trace!("Finished decoding in {} ms", (stop - start).as_millis());
+                        trace!("Finished decoding in {} ms", start.elapsed_ms());
                     }
 
                     // Advance state once after all decodes
@@ -195,7 +230,7 @@ impl Pipeline {
                     }
 
                     if log_enabled!(log::Level::Trace) && !self.operations.is_empty() {
-                        println!();
+                        blank_line();
                         trace!("Current state: {:?}\n", state);
                     }
 
@@ -203,17 +238,17 @@ impl Pipeline {
                         let operation_name = operation.name();
                         trace!("Running {}", operation_name);
 
-                        let start = Instant::now();
+                        let start = Timer::start();
                         operation.execute_multiple(&mut self.image)?;
-                        let stop = Instant::now();
 
                         trace!(
                             "Finished running `{operation_name}` in {} ms",
-                            (stop - start).as_millis()
+                            start.elapsed_ms()
                         );
 
                         if let Some(output) = operation.printable_result() {
-                            eprintln!("[{}] {}", operation_name, output);                        }
+                            print_result(operation_name, &output);
+                        }
                     }
 
                     self.state = state.next();

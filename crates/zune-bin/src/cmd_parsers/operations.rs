@@ -297,9 +297,24 @@ pub fn parse_options(
                 "xor" => CompositeMethod::Xor,
                 "multiply" => CompositeMethod::Multiply,
                 "screen" => CompositeMethod::Screen,
+                "clear" => CompositeMethod::Clear,
+                "srcatop" => CompositeMethod::SrcAtop,
+                "dstover" => CompositeMethod::DstOver,
+                "dstatop" => CompositeMethod::DstAtop,
+                "add" => CompositeMethod::Add,
+                "saturate" => CompositeMethod::Saturate,
+                "overlay" => CompositeMethod::Overlay,
+                "darken" => CompositeMethod::Darken,
+                "lighten" => CompositeMethod::Lighten,
+                "colordodge" => CompositeMethod::ColorDodge,
+                "colorburn" => CompositeMethod::ColorBurn,
+                "hardlight" => CompositeMethod::HardLight,
+                "softlight" => CompositeMethod::SoftLight,
+                "difference" => CompositeMethod::Difference,
+                "exclusion" => CompositeMethod::Exclusion,
                 _ => {
                     return Err(format!(
-                        "Unknown composite method {method_str:?}, expected one of Over, Src, Dst, DstIn, DstOut, SrcIn, SrcOut, Xor, Multiply, Screen"
+                        "Unknown composite method {method_str:?}, expected one of Over, Src, Dst, DstIn, DstOut, SrcIn, SrcOut, Xor, Multiply, Screen, Clear, SrcAtop, DstOver, DstAtop, Add, Saturate, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion"
                     ))
                 }
             };

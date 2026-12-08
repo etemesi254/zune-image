@@ -8,6 +8,7 @@
 #![cfg_attr(feature = "docs", doc(cfg(feature = "hdr")))]
 #![cfg(feature = "hdr")]
 //! Radiance HDR decoding and encoding support
+use crate::prelude::*;
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait};
 use zune_core::colorspace::ColorSpace;

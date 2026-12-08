@@ -48,6 +48,9 @@
 //! ```
 #![allow(dead_code)]
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // the tests link std, whose methods take over
+use num_traits::Float;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
 use zune_image::errors::ImageErrors;

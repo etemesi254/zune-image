@@ -1330,8 +1330,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // most cache lines anyways even if we did a partial write with the exact length of the
         // coefficient data which was written into `tmp`.
         let mut prev_len: u16 = 64;
-        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
         let use_neon = self.options.use_neon();
+        #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
+        let use_avx2 = self.options.use_avx2();
 
         // A one-component scan consists of individual data units, regardless
         // of whether full-image buffering (PROGRESSIVE) is required.
@@ -1479,7 +1481,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     let stride = blk.stride;
 
                     if len <= 1 {
-                        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
                         if use_neon {
                             // SAFETY: use_neon checks CPU support above.
                             unsafe {
@@ -1487,9 +1489,20 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             }
                             continue;
                         }
+                        #[cfg(all(
+                            feature = "x86",
+                            all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                        ))]
+                        if use_avx2 {
+                            // SAFETY: use_avx2 checks CPU support above.
+                            unsafe {
+                                crate::idct::avx2::idct_avx2_1x1(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
                         (self.idct_1x1_func)(tmp, idct_pos, stride);
                     } else if len <= 10 {
-                        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
                         if use_neon {
                             // SAFETY: use_neon checks CPU support above.
                             unsafe {
@@ -1497,13 +1510,35 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             }
                             continue;
                         }
+                        #[cfg(all(
+                            feature = "x86",
+                            all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                        ))]
+                        if use_avx2 {
+                            // SAFETY: use_avx2 checks CPU support above.
+                            unsafe {
+                                crate::idct::avx2::idct_avx2_4x4(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
                         (self.idct_4x4_func)(tmp, idct_pos, stride);
                     } else {
-                        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
                         if use_neon {
                             // SAFETY: use_neon checks CPU support above.
                             unsafe {
                                 crate::idct::neon::idct_neon_nonzero(tmp, idct_pos, stride);
+                            }
+                            continue;
+                        }
+                        #[cfg(all(
+                            feature = "x86",
+                            all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                        ))]
+                        if use_avx2 {
+                            // SAFETY: use_avx2 checks CPU support above.
+                            unsafe {
+                                crate::idct::avx2::idct_avx2_nonzero(tmp, idct_pos, stride);
                             }
                             continue;
                         }
@@ -1684,11 +1719,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             };
 
                             let idct_pos = component.raw_coeff.get_mut(idct_position..).unwrap();
-
                             let stride = component.width_stride;
 
                             if len <= 1 {
-                                #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                                #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
                                 if use_neon {
                                     // SAFETY: use_neon checks CPU support above.
                                     unsafe {
@@ -1696,9 +1730,20 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     }
                                     continue;
                                 }
+                                #[cfg(all(
+                                    feature = "x86",
+                                    all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_1x1(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
                                 (self.idct_1x1_func)(tmp, idct_pos, stride);
                             } else if len <= 10 {
-                                #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                                #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
                                 if use_neon {
                                     // SAFETY: use_neon checks CPU support above.
                                     unsafe {
@@ -1706,13 +1751,35 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     }
                                     continue;
                                 }
+                                #[cfg(all(
+                                    feature = "x86",
+                                    all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_4x4(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
                                 (self.idct_4x4_func)(tmp, idct_pos, stride);
                             } else {
-                                #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+                                #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
                                 if use_neon {
                                     // SAFETY: use_neon checks CPU support above.
                                     unsafe {
                                         crate::idct::neon::idct_neon_nonzero(tmp, idct_pos, stride);
+                                    }
+                                    continue;
+                                }
+                                #[cfg(all(
+                                    feature = "x86",
+                                    all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                                ))]
+                                if use_avx2 {
+                                    // SAFETY: use_avx2 checks CPU support above.
+                                    unsafe {
+                                        crate::idct::avx2::idct_avx2_nonzero(tmp, idct_pos, stride);
                                     }
                                     continue;
                                 }
@@ -2291,11 +2358,31 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
         let comps = &mut self.components[..];
 
-        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        #[cfg(any(
+            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
+            all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
+        ))]
         let out_cs = self.options.jpeg_get_out_colorspace();
-        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        #[cfg(any(
+            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
+            all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
+        ))]
+        let use_fused_h1v2 = {
+            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
+            {
+                self.options.use_neon()
+            }
+            #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
+            {
+                self.options.use_avx2()
+            }
+        };
+        #[cfg(any(
+            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
+            all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
+        ))]
         if self.is_interleaved
-            && self.options.use_neon()
+            && use_fused_h1v2
             && self.input_colorspace == ColorSpace::YCbCr
             && matches!(
                 out_cs,
@@ -2316,7 +2403,10 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             && comps[1].raw_coeff.len() == 8 * padded_width
             && comps[2].raw_coeff.len() == 8 * padded_width
         {
-            use crate::color_convert::neon64::ycbcr_h1v2_pair_neon;
+            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
+            use crate::color_convert::neon64::ycbcr_h1v2_pair_neon as ycbcr_h1v2_pair;
+            #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
+            use crate::color_convert::avx::ycbcr_h1v2_pair_avx2 as ycbcr_h1v2_pair;
 
             macro_rules! emit_pair {
                 ($yt:expr, $yb:expr, $cbi:expr, $cbn:expr, $cbf:expr, $cri:expr, $crn:expr, $crf:expr) => {{
@@ -2329,22 +2419,22 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         } else {
                             None
                         };
-                        // SAFETY: AArch64 NEON is enabled and slice bounds are checked inside.
+                        // SAFETY: Target SIMD support is verified above and slice bounds are checked inside.
                         unsafe {
                             match out_cs {
-                                ColorSpace::BGRA => ycbcr_h1v2_pair_neon::<4, true>(
+                                ColorSpace::BGRA => ycbcr_h1v2_pair::<4, true>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
-                                ColorSpace::RGBA => ycbcr_h1v2_pair_neon::<4, false>(
+                                ColorSpace::RGBA => ycbcr_h1v2_pair::<4, false>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
-                                ColorSpace::BGR => ycbcr_h1v2_pair_neon::<3, true>(
+                                ColorSpace::BGR => ycbcr_h1v2_pair::<3, true>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
-                                ColorSpace::RGB => ycbcr_h1v2_pair_neon::<3, false>(
+                                ColorSpace::RGB => ycbcr_h1v2_pair::<3, false>(
                                     $yt, $yb, $cbi, $cbn, $cbf, $cri, $crn, $crf,
                                     &mut row0[..row_bytes], row1, width
                                 ),
@@ -2422,7 +2512,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             return Ok(());
         }
 
-        #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+        #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
         if self.is_interleaved
             && self.options.use_neon()
             && self.input_colorspace == ColorSpace::YCbCr

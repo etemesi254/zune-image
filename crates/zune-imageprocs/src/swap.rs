@@ -1,6 +1,7 @@
 //! Swap two images on the stack.
 //!
 //! See [`Swap`].
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;

@@ -12,6 +12,7 @@
 //! or replicating values across the border
 //!
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
 use zune_image::channel::Channel;
@@ -24,6 +25,7 @@ use crate::utils::rgba_to_channels;
 
 /// Padding method to use
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PadMethod {
     /// Create a border with a constant value
     Constant,
@@ -343,6 +345,7 @@ impl OperationsTrait for Pad {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;
     use zune_image::traits::OperationsTrait;

@@ -2,6 +2,7 @@
 //! gamma-encoded and linear-light pixels.
 //!
 //! See [`TransferCurve`] and [`TransferFunction`].
+use crate::prelude::*;
 mod trc;
 
 pub use trc::TransferFunction;

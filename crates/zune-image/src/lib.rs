@@ -12,6 +12,7 @@
 //! crate [zune-imageprocs](https://docs.rs/zune-imageprocs).
 //!
 //! ```no_run
+//! # #[cfg(feature = "std")] { // opening and saving files needs std
 //! use zune_core::colorspace::ColorSpace;
 //! use zune_image::image::Image;
 //!
@@ -20,6 +21,7 @@
 //! image.convert_color(ColorSpace::Luma)?;
 //! // the format comes from the extension
 //! image.save("gray.png")?;
+//! # }
 //! # Ok::<(), zune_image::errors::ImageErrors>(())
 //! ```
 //!
@@ -129,6 +131,14 @@
 //! (Ultra HDR gain maps), `serde-support`, `log` and `web` (opening URLs). The
 //! [README](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-image)
 //! describes each one.
+//!
+//! # `no_std`
+//!
+//! Without the `std` feature (on by default) the crate is `no_std` and needs only
+//! `core` and `alloc`. Images are read from and written to memory
+//! ([`Image::read`](image::Image::read), [`Image::write_to_vec`](image::Image::write_to_vec));
+//! opening and saving files needs `std`. The `no_std_formats` feature enables every
+//! format that works without it.
 #![allow(
     clippy::redundant_field_names,
     clippy::uninlined_format_args,
@@ -136,7 +146,43 @@
 )]
 #![cfg_attr(feature = "benchmarks", feature(test))]
 #![cfg_attr(feature = "docs", feature(doc_cfg))]
+#![cfg_attr(not(feature = "std"), no_std)]
+extern crate alloc;
 extern crate core;
+// the tests use std even when the library does not
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+/// Whether the CPU supports an x86 feature: detected at run time with `std`,
+/// otherwise known from the target features the crate was compiled with
+#[allow(unused_macros)]
+macro_rules! x86_feature {
+    ($feature:tt) => {{
+        #[cfg(feature = "std")]
+        {
+            std::is_x86_feature_detected!($feature)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = $feature)
+        }
+    }};
+}
+
+/// Whether the CPU supports an aarch64 feature, like [`x86_feature`]
+#[allow(unused_macros)]
+macro_rules! aarch64_feature {
+    ($feature:tt) => {{
+        #[cfg(feature = "std")]
+        {
+            std::arch::is_aarch64_feature_detected!($feature)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = $feature)
+        }
+    }};
+}
 
 pub mod channel;
 pub mod channel_mask;
@@ -157,3 +203,6 @@ pub mod iters;
 pub mod colors;
 pub mod web;
 pub mod planar_regions;
+mod prelude;
+mod sync;
+

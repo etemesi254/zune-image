@@ -1,11 +1,12 @@
 //! Neighborhood statistics filters (minimum, maximum, mean, gradient, contrast).
 //!
 //! See [`SpatialOps`].
+use crate::prelude::*;
 use crate::spatial_ops::{
     find_contrast, find_gradient, find_max, find_mean, find_min, SpatialOperations,
 };
 use crate::traits::NumOps;
-use std::ops::{Add, Div, Sub};
+use core::ops::{Add, Div, Sub};
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -91,7 +92,7 @@ pub fn spatial_region<T>(
     + Div<Output = T>
     + Send
     + Sync,
-    u64: std::convert::From<T>,
+    u64: core::convert::From<T>,
 {
     let width = region.width;
     if region.src_channels.is_empty() || width == 0 {

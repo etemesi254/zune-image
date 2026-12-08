@@ -3,6 +3,7 @@
 //! Requires the `fx` feature. See [`Fx`].
 #![cfg(feature = "exmex")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+use crate::prelude::*;
 use exmex::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
@@ -217,10 +218,10 @@ impl OperationsTrait for Fx {
             args[idx] = 0.0;
         }
         if let Some(idx) = pi_idx {
-            args[idx] = std::f64::consts::PI;
+            args[idx] = core::f64::consts::PI;
         }
         if let Some(idx) = e_idx {
-            args[idx] = std::f64::consts::E;
+            args[idx] = core::f64::consts::E;
         }
         let num_threads = if cfg!(feature = "threads") { 4 } else { 1 };
 
@@ -290,7 +291,7 @@ impl OperationsTrait for Fx {
                     for ch_slice in channel_slices {
                         let mut current_slice = ch_slice;
                         for t in 0..num_threads {
-                            let take_len = std::cmp::min(pixels_per_chunk, current_slice.len());
+                            let take_len = core::cmp::min(pixels_per_chunk, current_slice.len());
                             // split_at_mut proves to the compiler that the two halves don't overlap!
                             let (band, rest) = current_slice.split_at_mut(take_len);
                             thread_bands[t].push(band);

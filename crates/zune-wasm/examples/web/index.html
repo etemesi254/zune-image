@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>zune-wasm: image processing in the browser</title>
+  <style>
+    :root { color-scheme: light dark; --line: #8884; --muted: #888; --accent: #2f6fdf; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 system-ui, sans-serif; display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; }
+    aside { border-right: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    main { padding: 16px; display: grid; grid-template-rows: auto 1fr; gap: 12px; min-width: 0; }
+    h1 { font-size: 16px; margin: 0; }
+    p.lead { margin: 0; color: var(--muted); }
+    fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; display: grid; gap: 8px; }
+    legend { padding: 0 4px; color: var(--muted); }
+    label { display: grid; grid-template-columns: 90px 1fr auto; align-items: center; gap: 8px; }
+    label.check { grid-template-columns: auto 1fr; }
+    output { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 3ch; text-align: right; }
+    input[type=number], select { width: 100%; padding: 4px 6px; }
+    #drop { border: 2px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; cursor: pointer; }
+    #drop.over { border-color: var(--accent); }
+    .panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
+    figure { margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: auto; display: grid; grid-template-rows: auto 1fr; min-height: 300px; }
+    figcaption { padding: 6px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
+    figure img { max-width: 100%; margin: auto; display: block; background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+    #status { color: var(--muted); }
+    #status.error { color: #d33; }
+    a#download { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <aside>
+    <div>
+      <h1>zune-wasm</h1>
+      <p class="lead">zune image processing, running as WebAssembly in your browser. Nothing is uploaded.</p>
+    </div>
+    <div id="drop">Drop an image here, or click to choose<input id="file" type="file" accept="image/*" hidden></div>
+
+    <fieldset>
+      <legend>Resize</legend>
+      <label>Width <input id="width" type="number" min="0" value="640"><span></span></label>
+      <label>Height <input id="height" type="number" min="0" value="0" title="0 keeps the aspect ratio"><span></span></label>
+      <label>Fit
+        <select id="fit"><option>inside</option><option>cover</option><option>contain</option><option>fill</option><option>outside</option></select><span></span>
+      </label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Adjust</legend>
+      <label>Rotate <input id="rotate" type="range" min="-180" max="180" step="1" value="0"><output for="rotate">0</output></label>
+      <label>Blur <input id="blur" type="range" min="0" max="10" step="0.5" value="0"><output for="blur">0</output></label>
+      <label>Brightness <input id="brightness" type="range" min="0.2" max="2" step="0.05" value="1"><output for="brightness">1</output></label>
+      <label>Saturation <input id="saturation" type="range" min="0" max="2" step="0.05" value="1"><output for="saturation">1</output></label>
+      <label>Hue <input id="hue" type="range" min="-180" max="180" step="1" value="0"><output for="hue">0</output></label>
+      <label class="check"><input id="greyscale" type="checkbox"> Greyscale</label>
+      <label class="check"><input id="sharpen" type="checkbox"> Sharpen</label>
+      <label class="check"><input id="flip" type="checkbox"> Flip</label>
+      <label class="check"><input id="flop" type="checkbox"> Flop</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Output</legend>
+      <label>Format
+        <select id="format"><option>webp</option><option>jpeg</option><option>png</option><option>gif</option><option>jxl</option></select><span></span>
+      </label>
+      <label>Quality <input id="quality" type="range" min="1" max="100" value="80"><output for="quality">80</output></label>
+    </fieldset>
+    <div id="status">Choose an image to start.</div>
+  </aside>
+
+  <main>
+    <div id="code" style="font: 12px ui-monospace, monospace; color: var(--muted); white-space: pre-wrap;"></div>
+    <div class="panes">
+      <figure><figcaption><span>Original</span><span id="in-info"></span></figcaption><img id="in-img" alt=""></figure>
+      <figure><figcaption><span>Result</span><span id="out-info"></span> <a id="download" hidden>Download</a></figcaption><img id="out-img" alt=""></figure>
+    </div>
+  </main>
+
+  <script type="module">
+    import { defaults } from "./pipeline.js";
+
+    const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    const pending = new Map();
+    let nextId = 1;
+    const call = (message, transfer = []) => new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ id, ...message }, transfer);
+    });
+    worker.onmessage = ({ data }) => {
+      const job = pending.get(data.id);
+      pending.delete(data.id);
+      data.error ? job.reject(new Error(data.error)) : job.resolve(data);
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const status = (text, error = false) => { $("status").textContent = text; $("status").className = error ? "error" : ""; };
+    const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
+    const mime = { webp: "image/webp", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", jxl: "image/jxl" };
+    let source = null;
+    let outUrl = null;
+
+    const settings = () => {
+      const s = {};
+      for (const key of Object.keys(defaults)) {
+        const el = $(key);
+        if (!el) continue;
+        s[key] = el.type === "checkbox" ? el.checked : el.type === "number" || el.type === "range" ? Number(el.value) : el.value;
+      }
+      return s;
+    };
+
+    // show the chain the settings make, as you would write it
+    const describe = (s) => {
+      const parts = ["zune(input)"];
+      if (s.width || s.height) parts.push(`.resize(${s.width || null}, ${s.height || null}, { fit: "${s.fit}" })`);
+      if (s.rotate) parts.push(`.rotate(${s.rotate})`);
+      if (s.flip) parts.push(".flip()");
+      if (s.flop) parts.push(".flop()");
+      if (s.greyscale) parts.push(".greyscale()");
+      if (s.blur) parts.push(`.blur(${s.blur})`);
+      if (s.sharpen) parts.push(".sharpen()");
+      if (s.brightness !== 1 || s.saturation !== 1 || s.hue) parts.push(`.modulate({ brightness: ${s.brightness}, saturation: ${s.saturation}, hue: ${s.hue} })`);
+      parts.push(`.${s.format}(${["webp", "jpeg"].includes(s.format) ? `{ quality: ${s.quality} }` : ""})`);
+      return parts.join("\n  ") + "\n  .toBuffer()";
+    };
+
+    let queued = false, running = false;
+    async function run() {
+      if (!source) return;
+      if (running) { queued = true; return; }
+      running = true;
+      const s = settings();
+      $("code").textContent = describe(s);
+      status("Working…");
+      try {
+        // the worker gets its own copy; the original stays here
+        const { data, info, ms } = await call({ type: "process", bytes: source.slice(), settings: s });
+        if (outUrl) URL.revokeObjectURL(outUrl);
+        outUrl = URL.createObjectURL(new Blob([data], { type: mime[info.format] }));
+        $("out-img").src = outUrl;
+        const pages = info.pages ? `, ${info.pages} pages` : "";
+        $("out-info").textContent = `${info.format} ${info.width}x${info.pageHeight ?? info.height}${pages}, ${kb(info.size)}`;
+        Object.assign($("download"), { href: outUrl, download: `result.${info.format === "jpeg" ? "jpg" : info.format}`, hidden: false });
+        status(`Done in ${ms.toFixed(0)} ms.`);
+      } catch (e) {
+        status(e.message, true);
+      } finally {
+        running = false;
+        if (queued) { queued = false; run(); }
+      }
+    }
+
+    async function open(file) {
+      source = new Uint8Array(await file.arrayBuffer());
+      $("in-img").src = URL.createObjectURL(file);
+      try {
+        const { metadata: m } = await call({ type: "metadata", bytes: source.slice() });
+        $("in-info").textContent = `${m.format} ${m.width}x${m.height}${m.pages > 1 ? `, ${m.pages} pages` : ""}, ${kb(m.size)}`;
+        if (m.pages > 1) $("format").value = "gif";
+      } catch (e) {
+        status(e.message, true);
+        return;
+      }
+      run();
+    }
+
+    $("drop").onclick = () => $("file").click();
+    $("file").onchange = (e) => e.target.files[0] && open(e.target.files[0]);
+    $("drop").ondragover = (e) => { e.preventDefault(); $("drop").classList.add("over"); };
+    $("drop").ondragleave = () => $("drop").classList.remove("over");
+    $("drop").ondrop = (e) => { e.preventDefault(); $("drop").classList.remove("over"); e.dataTransfer.files[0] && open(e.dataTransfer.files[0]); };
+    for (const el of document.querySelectorAll("input, select")) {
+      if (el.id === "file") continue;
+      el.addEventListener("input", () => {
+        const out = document.querySelector(`output[for="${el.id}"]`);
+        if (out) out.textContent = el.value;
+        run();
+      });
+    }
+  </script>
+</body>
+</html>

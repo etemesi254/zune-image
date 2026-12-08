@@ -1,4 +1,5 @@
-#![cfg(target_arch = "x86_64")]
+#![cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use crate::prelude::*;
 use crate::blur::fast_gaussian_blur::RING_SIZE;
 use crate::utils::as_mut_array;
 use core::arch::x86_64::*;
@@ -373,9 +374,9 @@ mod tests {
             // Execute specialized SIMD if supported by the host
             let mut simd_executed = false;
 
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             {
-                if is_x86_feature_detected!("avx2") {
+                if x86_feature!("avx2") {
                     unsafe {
                         vertical_blur_region_u8_avx2(&mut region_simd, radius);
                     }
@@ -409,7 +410,7 @@ mod tests {
 
         for radius in test_radii {
             // 1. Generate random input data
-            let in_data: [Vec<u8>; 4] = std::array::from_fn(|_| {
+            let in_data: [Vec<u8>; 4] = core::array::from_fn(|_| {
                 let mut row = vec![0u8; width];
                 rng.fill(&mut row);
                 row
@@ -419,7 +420,7 @@ mod tests {
 
             // 2. Setup Generic buffers and execute
             let mut ring_buffer_generic = [[0i32; 4]; RING_SIZE];
-            let mut out_data_generic: [Vec<u8>; 4] = std::array::from_fn(|_| vec![0u8; width]);
+            let mut out_data_generic: [Vec<u8>; 4] = core::array::from_fn(|_| vec![0u8; width]);
             let (a, rest) = out_data_generic.split_at_mut(1);
             let (b, rest) = rest.split_at_mut(1);
             let (c, d) = rest.split_at_mut(1);
@@ -436,7 +437,7 @@ mod tests {
 
             // 3. Setup SIMD buffers
             let mut ring_buffer_simd = [[0i32; 4]; RING_SIZE];
-            let mut out_data_simd: [Vec<u8>; 4] = std::array::from_fn(|_| vec![0u8; width]);
+            let mut out_data_simd: [Vec<u8>; 4] = core::array::from_fn(|_| vec![0u8; width]);
             // We have to scope the mutable borrows
             let (a, rest) = out_data_simd.split_at_mut(1);
             let (b, rest) = rest.split_at_mut(1);

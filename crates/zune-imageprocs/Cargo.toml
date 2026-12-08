@@ -17,6 +17,10 @@ zune-core = { path = "../zune-core", version = "^0.5.1" }
 kamadak-exif = { version = "0.6.1", optional = true }
 moxcms = { version = "0.9.2", optional = true }
 exmex = { version = "0.21.0", optional = true }
+# float functions (floor, powf, ...) without std
+num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
+# the SSIM result's lock without std
+spin = { version = "0.10", default-features = false, features = ["mutex", "spin_mutex"] }
 
 [dependencies.zune-image]
 version = "^0.5.1"
@@ -25,6 +29,9 @@ default-features = false
 
 
 [features]
+# The standard library: threads, runtime SIMD detection, and the features below
+# that need it. Without it the crate works with `core` and `alloc`.
+std = ["zune-core/std", "zune-image/std", "num-traits/std"]
 avx2 = []
 sse2 = []
 sse3 = []
@@ -34,11 +41,12 @@ benchmarks = []
 ## Portable simd, disabled by default
 portable-simd = []
 log = ["zune-core/log"]
-exif = ["zune-image/metadata", "kamadak-exif"]
-threads = []
-default = ["avx2", "sse2", "sse3", "sse41", "threads", "cms","fx"]
-cms = ["moxcms"]
+exif = ["std", "zune-image/metadata", "kamadak-exif"]
+threads = ["std", "zune-image/threads"]
+default = ["std", "avx2", "sse2", "sse3", "sse41", "threads", "cms", "fx"]
+cms = ["std", "dep:moxcms"]
 fx = ["exmex"]
+exmex = ["std", "dep:exmex"]
 
 
 [dev-dependencies]

@@ -10,32 +10,48 @@ env:
 
 jobs:
   build_and_test:
-    name: Rust project - latest
+    name: ${{ matrix.target }} - ${{ matrix.toolchain }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         toolchain:
           - stable
           - beta
           - nightly
+        # Targets without a standard library. Both use soft float: they have no
+        # SSE or NEON registers, so code that enables SSE, AVX or NEON must be
+        # compiled out there, and the float functions std provides (powf, round,
+        # ...) are not available.
+        target:
+          - x86_64-unknown-uefi
+          - aarch64-unknown-none-softfloat
     steps:
       - uses: actions/checkout@v6
       - run: rustup update ${{ matrix.toolchain }} && rustup default ${{ matrix.toolchain }}
-        # Target below does not have a standard library
-      - run: rustup target add x86_64-unknown-uefi
+      - run: rustup target add ${{ matrix.target }}
         # Below targets run in no-std environments
-      - run: cargo build -p zune-core     --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-inflate  --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-jpeg     --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-jpeg     --target x86_64-unknown-uefi --no-default-features --features arith
-      - run: cargo build -p zune-png      --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-ppm      --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-qoi      --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-farbfeld --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-psd      --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-bmp      --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-isobmff  --target x86_64-unknown-uefi --no-default-features
-      - run: cargo build -p zune-heic     --target x86_64-unknown-uefi --no-default-features
-
-
-
+      - run: cargo build -p zune-core       --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-inflate    --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-jpeg       --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-jpeg       --target ${{ matrix.target }} --no-default-features --features arith
+      - run: cargo build -p zune-png        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-ppm        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-qoi        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-farbfeld   --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-psd        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-bmp        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-isobmff    --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-heic       --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-gif        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-hdr        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-jpegxl     --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-image      --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-imageprocs --target ${{ matrix.target }} --no-default-features
+        # The same with the SIMD features on: on these targets the SIMD code must
+        # compile out, leaving the scalar paths
+      - run: cargo build -p zune-jpeg       --target ${{ matrix.target }} --no-default-features --features x86,neon
+      - run: cargo build -p zune-png        --target ${{ matrix.target }} --no-default-features --features sse
+      - run: cargo build -p zune-heic       --target ${{ matrix.target }} --no-default-features --features simd
+      - run: cargo build -p zune-image      --target ${{ matrix.target }} --no-default-features --features no_std_formats,simd,avx2,sse41
+      - run: cargo build -p zune-imageprocs --target ${{ matrix.target }} --no-default-features --features sse2,sse3,sse41,avx2

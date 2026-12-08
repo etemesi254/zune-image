@@ -89,6 +89,7 @@ pub fn filter_scanline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use crate::filters::de_filter;
 
     /// Every filter undoes exactly with the decoder's filters.

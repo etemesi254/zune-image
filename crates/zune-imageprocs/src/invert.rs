@@ -15,7 +15,7 @@
 //! pixel = max_value-pixel
 //! ```
 
-use std::ops::Sub;
+use core::ops::Sub;
 
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -134,7 +134,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use core::num::NonZeroU32;
 
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;

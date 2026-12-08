@@ -1,6 +1,7 @@
 //! Join the images on the stack into one, with a gap or overlap between them.
 //!
 //! See [`Smush`].
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;

@@ -26,6 +26,7 @@
 //! when moving from `BitDepth::Eight` to `BitDepth::F32`, the library will automatically
 //! divide all pixels by `255.0` after converting them to f32's
 //!
+use crate::prelude::*;
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::log::trace;
 

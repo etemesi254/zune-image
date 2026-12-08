@@ -303,6 +303,7 @@ mod benchmarks {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;
     use zune_image::traits::OperationsTrait;

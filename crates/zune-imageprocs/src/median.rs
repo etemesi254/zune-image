@@ -38,6 +38,7 @@
 //!
 //!
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::log::trace;
 use zune_image::errors::ImageErrors;

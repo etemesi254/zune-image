@@ -1,8 +1,26 @@
 //! Structural similarity (SSIM) between two images.
 //!
 //! See [`SsimDetection`].
-use std::fmt::Write;
-use std::sync::{Arc, Mutex};
+use crate::prelude::*;
+use core::fmt::Write;
+use alloc::sync::Arc;
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
+#[cfg(feature = "std")]
+use std::sync::Mutex;
+
+/// The scores, or `None` if a thread panicked while holding the lock
+#[cfg(feature = "std")]
+fn lock<T>(mutex: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    mutex.lock().ok()
+}
+
+/// The scores
+#[cfg(not(feature = "std"))]
+#[allow(clippy::unnecessary_wraps)] // matches the std version
+fn lock<T>(mutex: &Mutex<T>) -> Option<spin::MutexGuard<'_, T>> {
+    Some(mutex.lock())
+}
 
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_image::errors::ImageErrors;
@@ -197,7 +215,7 @@ impl OperationsTrait for SsimDetection {
         // 5. Final Outputs
         let final_ssim = channel_scores.iter().sum::<f32>() / channel_scores.len() as f32;
 
-        if let Ok(mut scores) = self.output_scores.lock() {
+        if let Some(mut scores) = lock(&self.output_scores) {
             *scores = Some((channel_scores, final_ssim));
         }
 
@@ -205,7 +223,7 @@ impl OperationsTrait for SsimDetection {
     }
 
     fn printable_result(&self) -> Option<String> {
-        if let Ok(guard) = self.output_scores.lock() {
+        if let Some(guard) = lock(&self.output_scores) {
             if let Some((channels, global)) = &*guard {
                 // Calculate decibels: dB = -10 * log10(1 - SSIM)
                 let db = if *global >= 1.0 { 100.0 } else { -10.0 * (1.0 - global).log10() };

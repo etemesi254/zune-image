@@ -14,6 +14,7 @@
 //! The intermediate calculations are carried in `f32`
 //!
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;

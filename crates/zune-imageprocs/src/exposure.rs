@@ -18,6 +18,7 @@
 //!
 //! # Gotchas
 //! -`f32` depth doesn't do any clamping, hence values may get out of range
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;

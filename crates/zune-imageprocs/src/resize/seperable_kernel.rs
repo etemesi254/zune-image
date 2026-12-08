@@ -1,3 +1,4 @@
+use crate::prelude::*;
 use crate::resize::ResizeMethod;
 use crate::traits::NumOps;
 use zune_image::planar_regions::PlanarRegionMut;
@@ -185,7 +186,7 @@ pub fn resample_region_generic<T>(
     kernels: &PrecomputedKernels,
 ) where
     T: Copy + NumOps<T> + Send + Sync,
-    f32: std::convert::From<T>,
+    f32: core::convert::From<T>,
 {
     let out_width = region.width;
     let need_horizontal = kernels.horizontal.is_some();
@@ -476,7 +477,7 @@ fn lanczos_kernel<const A: i32>(x: f32) -> f32 {
     }
     let a = A as f32;
     if x < a {
-        let pi_x = std::f32::consts::PI * x;
+        let pi_x = core::f32::consts::PI * x;
         let pi_x_a = pi_x / a;
         (pi_x.sin() / pi_x) * (pi_x_a.sin() / pi_x_a)
     } else {
@@ -517,7 +518,7 @@ fn sinc_kernel<const A: i32>(x: f32) -> f32 {
     }
     let a = A as f32;
     if x < a {
-        let pi_x = std::f32::consts::PI * x;
+        let pi_x = core::f32::consts::PI * x;
         pi_x.sin() / pi_x
     } else {
         0.0

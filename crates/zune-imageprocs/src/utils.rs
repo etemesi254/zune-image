@@ -5,6 +5,7 @@
  *
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
+use crate::prelude::*;
 use zune_core::colorspace::ColorSpace;
 use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
@@ -27,11 +28,11 @@ use zune_image::image::Image;
 #[inline(always)]
 #[allow(dead_code, unused_variables)]
 pub fn z_prefetch<T>(data: &[T], position: usize) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
-        #[cfg(target_arch = "x86")]
+        #[cfg(all(target_arch = "x86", target_feature = "sse2"))]
         use core::arch::x86::*;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         use core::arch::x86_64::*;
         unsafe {
             // we don't need to worry for this failing
@@ -44,6 +45,7 @@ pub fn z_prefetch<T>(data: &[T], position: usize) {
 
 /// The position of the source image on the destination
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum Gravity {
     /// Place the image so that it seems like it's from the
     /// center of the canvas

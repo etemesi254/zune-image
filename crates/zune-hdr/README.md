@@ -44,6 +44,18 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
+## `no_std`
+
+The crate works with `core` and `alloc` alone: turn off the default `std` feature.
+
+```toml
+zune-hdr = { version = "0.5", default-features = false }
+```
+
+Without `std`, the errors do not implement `std::error::Error`, and extra headers
+are added one at a time with `HdrEncoder::add_header` instead of from a `HashMap`
+with `add_headers`.
+
 ## Performance
 
 The crate boasts an optimized decoder, with it being about 2.5x faster than `image-rs/hdr` decoder,

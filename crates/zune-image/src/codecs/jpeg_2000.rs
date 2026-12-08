@@ -3,6 +3,7 @@
 //! Both JP2 files and raw codestreams are read. There is no encoder.
 #![cfg(feature = "jpeg_2000")]
 
+use crate::prelude::*;
 use crate::channel::Channel;
 use crate::errors::ImageErrors;
 use crate::frame::Frame;
@@ -10,7 +11,7 @@ use crate::image::Image;
 use crate::traits::DecoderTrait;
 use hayro_jpeg2000;
 use hayro_jpeg2000::DecodeSettings;
-use std::num::{NonZero, NonZeroU32};
+use core::num::{NonZero, NonZeroU32};
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZReader};
 use zune_core::colorspace::ColorSpace;

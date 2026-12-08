@@ -139,6 +139,7 @@ where needed, and convert back afterwards.
 
 | Feature                         | Default | Description                                                                                      |
 |---------------------------------|---------|--------------------------------------------------------------------------------------------------|
+| `std`                           | yes     | The standard library. Without it the crate is `no_std` (see below)                               |
 | `threads`                       | yes     | Multithreaded filters. Turn off for targets without threads (e.g. `wasm32-unknown-unknown`)      |
 | `sse2`, `sse3`, `sse41`, `avx2` | yes     | x86 SIMD code paths, picked at runtime from what the CPU supports                                |
 | `cms`                           | yes     | `ColorTransform`: ICC profile conversion via [moxcms](https://crates.io/crates/moxcms)           |
@@ -147,6 +148,22 @@ where needed, and convert back afterwards.
 | `log`                           | no      | Trace logging through the `log` crate                                                            |
 | `portable-simd`                 | no      | Routines written with [portable simd](https://github.com/rust-lang/portable-simd). Needs nightly |
 | `benchmarks`                    | no      | Built-in benchmarks. Needs nightly                                                               |
+
+`threads`, `cms`, `fx` and `exif` need the standard library, so they turn on `std`.
+
+### Without the standard library
+
+With `default-features = false`, zune-imageprocs is `no_std` and needs only `core`
+and `alloc`, like zune-image without its `std` feature:
+
+```toml
+zune-imageprocs = { version = "0.5", default-features = false, features = ["sse2", "sse41", "avx2"] }
+```
+
+Every operation except `ColorTransform` (`cms`), `Fx` (`fx`) and EXIF orientation
+(`exif`) is available. Operations run on one thread, SIMD paths are chosen from the
+target features the crate is compiled with, and float functions come from
+[libm](https://crates.io/crates/libm) through `num-traits`.
 
 ## Benchmarks
 

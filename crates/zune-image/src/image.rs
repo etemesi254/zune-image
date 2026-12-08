@@ -11,8 +11,9 @@
 //! component, plus [metadata](crate::metadata::ImageMetadata). Samples are `u8`,
 //! `u16` or `f32`; `f32` samples are expected to be between `0.0` and `1.0`.
 //!
-use std::fmt::Debug;
-use std::mem::size_of;
+use crate::prelude::*;
+use core::fmt::Debug;
+use core::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
 use zune_core::bit_depth::BitDepth;

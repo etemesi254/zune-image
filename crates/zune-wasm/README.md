@@ -1,32 +1,293 @@
-## Image decoding in WASM
+# zune-wasm
 
-Now with first class support.
+Image processing in WebAssembly with the zune image libraries, through a
+chainable API modelled on [sharp](https://sharp.pixelplumbing.com/).
 
-And it works, on everyone's machine.
+It runs wherever WebAssembly does: browsers, Web Workers, Node, Deno and Bun.
+It has no native dependencies, so there are no install scripts and no
+per-platform binaries.
 
-## Compiling
+```js
+import init, { zune } from "zune-wasm";
 
-You need to have `rustc`, `cargo` and `wasm-pack` installed to compile
+await init();
 
-To compile this, follow the following instructions
-
-```shell
-wasm-pack build
-``` 
-
-will create a new directory called `pkg` which will contain the generated web assembly and
-Javascript and typescript bindings.
-
-To get more speed, one can leverage WASM [fixed width simd](https://github.com/webassembly/simd/)
-which allows the compiler's autovectorizer to write some functions in SIMD
-
-This isn't supported in Safari.
-
-To get SIMD run
-
-```shell
-RUSTFLAGS="-C target-feature=+simd128" wasm-pack build 
+const input = new Uint8Array(await (await fetch("photo.jpg")).arrayBuffer());
+const { data, info } = await zune(input)
+  .resize(320, 240)
+  .rotate(90)
+  .webp()
+  .toBuffer({ resolveWithObject: true });
 ```
 
-One can investigate that SIMD is compiled by loading the WASM into the browser, browser logs
-will contain details about SIMD(and other extra things)
+The method names, their options and the way a pipeline is put together
+follow sharp, so sharp's documentation and habits carry over. The work
+itself is done by [zune-imageprocs](../zune-imageprocs) and the zune codecs,
+so results are zune's own: close to sharp's, not identical to them.
+
+## Contents
+
+- [Building](#building)
+- [Using it](#using-it)
+- [API](#api)
+- [Differences from sharp](#differences-from-sharp)
+- [Performance](#performance)
+- [Examples](#examples)
+- [Tests](#tests)
+
+## Building
+
+Build with [wasm-pack](https://rustwasm.github.io/wasm-pack/), choosing the
+target for where the package will run:
+
+```sh
+cd crates/zune-wasm
+
+wasm-pack build --release --target web     --out-dir pkg-web     # browsers, Deno, plain ES modules
+wasm-pack build --release --target bundler --out-dir pkg-bundler # webpack, Vite, Rollup
+wasm-pack build --release --target nodejs  --out-dir pkg-node    # Node, Bun (CommonJS)
+```
+
+Each output directory is an npm package: `zune_wasm.js`, the `.wasm` file and
+TypeScript declarations.
+
+WebAssembly SIMD makes most operations 10-20% faster and is supported by
+every current browser, Node and Deno:
+
+```sh
+RUSTFLAGS="-C target-feature=+simd128" wasm-pack build --release --target web
+```
+
+Without wasm-pack, build the crate and run `wasm-bindgen` yourself. The
+`wasm-bindgen` CLI version must match the crate's (`cargo tree -p zune-wasm -i wasm-bindgen`):
+
+```sh
+cargo build -p zune-wasm --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir pkg-web target/wasm32-unknown-unknown/release/zune_wasm.wasm
+```
+
+The `.wasm` file is about 5.5 MB: about 1 MB compressed with Brotli, 1.5 MB
+with gzip.
+
+## Using it
+
+### Browser
+
+```html
+<script type="module">
+  import init, { zune } from "./pkg-web/zune_wasm.js";
+
+  await init(); // fetches zune_wasm_bg.wasm next to the script
+
+  const file = document.querySelector("input[type=file]").files[0];
+  const input = new Uint8Array(await file.arrayBuffer());
+
+  const output = await zune(input).resize(800).jpeg({ quality: 80 }).toBuffer();
+  document.querySelector("img").src = URL.createObjectURL(new Blob([output], { type: "image/jpeg" }));
+</script>
+```
+
+Large images take a while, so in a page, run the work in a
+[Web Worker](examples/web/worker.js) to keep the page responsive. Inside a
+worker, `toBufferSync()` returns `{ data, info }` straight away.
+
+### Node and Bun
+
+```js
+const { zune } = require("./pkg-node/zune_wasm.js");
+const { readFile, writeFile } = require("node:fs/promises");
+
+const input = await readFile("photo.jpg"); // a Buffer is a Uint8Array
+await writeFile("thumb.png", await zune(input).resize(200, 200).png().toBuffer());
+```
+
+There are no file paths: pass the file's bytes in, and write the bytes that
+come out.
+
+### Deno
+
+```js
+import init, { zune } from "./pkg-web/zune_wasm.js";
+
+await init({ module_or_path: await Deno.readFile("./pkg-web/zune_wasm_bg.wasm") });
+const output = await zune(await Deno.readFile("photo.jpg")).greyscale().png().toBuffer();
+```
+
+### Bundlers
+
+With the `bundler` build, import it and the bundler loads the WebAssembly:
+
+```js
+import { zune } from "zune-wasm";
+```
+
+Vite needs [`vite-plugin-wasm`](https://github.com/Menci/vite-plugin-wasm).
+Alternatively, use the `web` build and call `init()`.
+
+## API
+
+`zune(input?, options?)` and `new Zune(input?, options?)` create a pipeline.
+Methods record what to do and return the pipeline, so they chain. Nothing
+runs until `toBuffer()`, `metadata()` or `stats()` is called.
+
+```ts
+zune(input: Uint8Array | ArrayBuffer | ArrayBufferView, options?: ZuneOptions): Zune
+zune(options: { create: CreateOptions }): Zune
+```
+
+As in sharp, each method sets one step of a fixed pipeline, and calling a
+method again replaces its earlier settings. So the order steps run in does
+not depend on the order of the calls: `extend(10).resize(100)` resizes, then
+extends. The order is:
+
+1. auto-orientation;
+2. the rotation and flips, if `rotate` came before `resize`, `extract` or `trim`;
+3. trim, then an extract given before `resize`;
+4. flatten, gamma, greyscale;
+5. resize;
+6. otherwise, the rotation and flips;
+7. the crop or embed of `cover` and `contain`;
+8. an extract given after `resize`;
+9. affine, extend, median, threshold, dilate, erode, blur, convolve, recomb, modulate, sharpen;
+10. composite;
+11. linear, normalise, tint, removeAlpha, ensureAlpha;
+12. output colourspace and extractChannel;
+13. negate.
+
+The TypeScript declarations (`zune_wasm.d.ts`) type every method and option.
+
+### Constructor options
+
+| Option | Supported |
+|---|---|
+| `raw: { width, height, channels, pageHeight }` | yes |
+| `create: { width, height, channels, background, pageHeight }` | yes; `noise` is not |
+| `animated`, `pages`, `page` | yes |
+| `autoOrient` | yes |
+| `failOn` | `none` and `truncated` decode leniently; `warning` and `error` strictly |
+| `limitInputPixels` | yes, default 268402689 |
+
+### Methods
+
+Each row names the zune-imageprocs operation behind the method.
+
+| Method | Done by | Notes |
+|---|---|---|
+| `metadata()` | the decoders' headers | format, size, dimensions, space, channels, depth, density, chroma subsampling, progressive, palette, bits per sample, alpha, orientation, pages, delay, loop, background, `icc`, `exif`, `xmp` |
+| `stats()` | | per-channel min, max, mean, stdev; opacity, entropy, sharpness, dominant color |
+| `clone()` | | |
+| `resize(width, height, options)` | `Resize`, `Crop`, `Pad` | `fit`, `position`, `background`, `kernel`, `withoutEnlargement`, `withoutReduction`. `entropy` and `attention` crop from the centre |
+| `extend(...)` | `Pad` | `background` and `copy` |
+| `extract(region)` | `Crop` | |
+| `trim(options)` | `Trim`, `Crop` | `threshold` and `margin`, against the top-left pixel |
+| `rotate`, `autoOrient`, `flip`, `flop` | `Rotate`, `AutoOrient`, `Flip` | |
+| `affine(matrix, options)` | `AffineTransform` | `odx`, `ody`; the uncovered area is black or transparent |
+| `sharpen(options)` | `Sharpen` | `sigma`, `m2` (strength), `x1` (threshold) |
+| `median(size)` | `MedianBlur` | |
+| `blur(sigma)` | `Blur`; `Convolve` for the 3x3 box blur without arguments | |
+| `dilate(width)`, `erode(width)` | `SpatialOps` maximum, minimum | |
+| `flatten(options)` | `Composite` | |
+| `gamma(gamma, gammaOut)` | `Gamma` | by `gamma / gammaOut` |
+| `negate(options)` | `Invert`; `ColorMatrix` with alpha | |
+| `normalise(options)` / `normalize` | `StretchContrast` | between the `lower` and `upper` luminance percentiles |
+| `convolve(kernel)` | `Convolve` | square 3x3, 5x5 or 7x7 |
+| `threshold(value, options)` | `Threshold` | greyscale first unless `greyscale: false` |
+| `linear(a, b)`, `recomb(matrix)` | `ColorMatrix` | |
+| `modulate(options)` | `HsvAdjust`, `Brighten` | `brightness`, `saturation`, `hue`, `lightness` |
+| `tint(color)` | `ColorMatrix` | |
+| `greyscale()` / `grayscale`, `toColourspace` / `toColorspace` | colorspace conversion | `srgb`, `rgb16`, `b-w`, `grey16`, `cmyk` |
+| `removeAlpha`, `ensureAlpha`, `extractChannel` | colorspace conversion, `ColorMatrix` | |
+| `composite(images)` | `Composite` | all of sharp's `blend` modes, `gravity`, `top`/`left`, `tile`; `create` and `raw` inputs |
+| `toBuffer(options)` | the zune encoders | resolves with bytes, or `{ data, info }` with `resolveWithObject` |
+| `toUint8Array()`, `toBufferSync()` | | `{ data, info }`; `toBufferSync` without a promise |
+| `toFormat`, `jpeg`, `png`, `webp`, `gif`, `jxl`, `raw` | the zune encoders | see [formats](#formats) |
+| `keepMetadata`, `withMetadata`, `keepExif`, `keepIccProfile` | | metadata is stripped unless kept |
+| `formats()`, `versions()` | | what the build reads and writes |
+
+Methods that zune has no operation for throw an error that says so:
+`unflatten`, `clahe`, `boolean`, `bandbool`, `joinChannel`, `avif`, `heif`,
+`tiff`, `toFile`.
+
+### Formats
+
+| Format | Read | Write | Write options |
+|---|---|---|---|
+| JPEG | ✅ | ✅ | `quality` (80), `progressive` |
+| PNG, APNG | ✅ | ✅, animated | `compressionLevel` (6) |
+| GIF | ✅ | ✅, animated | `effort` (7), `dither` (1, 0 turns it off), `loop`, `delay` |
+| WebP | ✅ | lossless only | `effort` |
+| JPEG XL | ✅ | lossless only | `effort` |
+| HEIF/HEIC, JPEG 2000, BMP, PSD | ✅ | ✗ | |
+| QOI, PPM, Farbfeld, Radiance HDR | ✅ | ✅ | |
+| raw pixels | ✅ | ✅ | `depth`: `uchar`, `ushort`, `float` |
+
+When no format is chosen, the output format is the input's if zune can write
+it, raw for raw input, and PNG otherwise. Output is 8-bit unless
+`toColourspace("rgb16")` or `toColourspace("grey16")` asks for 16-bit.
+
+## Differences from sharp
+
+The API follows sharp; the image processing is zune's. That means:
+
+- **Results differ in detail.** Resampling, blurs, sharpening, colour
+  conversion and the rest are zune-imageprocs' algorithms, so pixels are close
+  to sharp's but not the same.
+- **Input and output are bytes.** There are no file paths, streams or
+  callbacks. Inputs are `Uint8Array`, `ArrayBuffer` or any typed array (a
+  Node `Buffer` works), and `toBuffer()` resolves with a `Uint8Array`.
+  `metadata()` returns `icc`, `exif` and `xmp` as `Uint8Array`s.
+- **Greyscale has one channel.** `greyscale()` produces a grey image (with
+  alpha if there was some); use `toColourspace("srgb")` for three channels.
+- **Animation.** GIF and PNG output keep every frame (PNG as APNG). Other
+  formats get the first frame.
+- **What the operations offer:**
+  - `extend` has `background` and `copy`;
+  - `convolve` takes square 3, 5 or 7 kernels without an offset;
+  - `affine` fills with black or transparency and has no `idx`/`idy` or interpolator choice;
+  - `trim` compares with the top-left pixel.
+
+  Other values throw an error.
+- **Not available:** `unflatten`, `clahe`, `boolean`, `bandbool`,
+  `joinChannel`, smart crops, ICC colour conversion (profiles are kept or
+  stripped, never applied), AVIF/HEIF/TIFF output, `create.noise` and text
+  input. WebAssembly runs single-threaded, so there are no concurrency
+  settings.
+
+## Performance
+
+These timings come from a 7680 x 4320 progressive JPEG on one core, in Node
+22, with a build without SIMD. The figures are milliseconds per run.
+
+| Pipeline | sharp (native) | zune-wasm |
+|---|---|---|
+| decode, encode JPEG | 857 | 1392 |
+| `resize(800)`, JPEG | 329 | 1277 |
+| `resize(200)`, WebP | 372 | 1363 |
+| `resize(1000).rotate(90)`, PNG | 389 | 1415 |
+| `resize(1000).blur(3)`, JPEG | 435 | 1311 |
+| `resize(1000).greyscale().normalise()`, JPEG | 500 | 1229 |
+
+Native libvips, with threads and shrink-on-load decoding, is 1.6-4x faster on
+images this large. At web sizes the times are short: a 1200 x 800 JPEG takes
+29 ms for `resize(400).webp()` and 50 ms for `resize(800).jpeg()`; a
+1920 x 1080 one 83 and 94 ms.
+
+## Examples
+
+- [`examples/web`](examples/web): a page that edits images in the browser.
+  It runs the pipeline in a Web Worker and shows the chain behind each
+  result. Build the `web` target, serve the crate directory (for example
+  `npx serve` or `python3 -m http.server`), then open `/examples/web/`.
+- [`examples/node/thumbnails.mjs`](examples/node/thumbnails.mjs): thumbnails
+  from the command line. Build the `nodejs` target, then run
+  `node examples/node/thumbnails.mjs photo.jpg`.
+
+## Tests
+
+```sh
+npm run build:node      # or: wasm-pack build --release --target nodejs --out-dir pkg-node
+npm test                # node --test tests/node/*.test.mjs
+cargo test -p zune-wasm # the Rust parts
+```
+
+`ZUNE_WASM_PKG` points the tests at another build.

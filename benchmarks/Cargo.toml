@@ -16,10 +16,6 @@ libheif = ["dep:libheif-rs"]
 # cannot be optional)
 libheif-rs = { version = "2.6", default-features = false, features = ["v1_17"], optional = true }
 
-[build-dependencies]
-# compiles stb_image, the C baseline for the GIF benchmarks
-cc = "1"
-
 [dev-dependencies]
 # GIF benchmarks
 zune-gif = { path = "../crates/zune-gif" }

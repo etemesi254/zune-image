@@ -11,10 +11,10 @@ use crate::core_filters::colorspace::grayscale::scalar::{
     convert_rgb_to_grayscale_scalar_u16
 };
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 mod avx2;
 mod scalar;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 mod sse41;
 
 pub fn rgb_to_grayscale_u16(r: &[u16], g: &[u16], b: &[u16], out: &mut [u16], max_value: u16) {
@@ -22,13 +22,13 @@ pub fn rgb_to_grayscale_u16(r: &[u16], g: &[u16], b: &[u16], out: &mut [u16], ma
 }
 
 pub fn rgb_to_grayscale_u8(r: &[u8], g: &[u8], b: &[u8], out: &mut [u8], max_value: u8) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "avx2")]
         {
             use crate::core_filters::colorspace::grayscale::avx2::convert_rgb_to_grayscale_u8_avx2;
 
-            if is_x86_feature_detected!("avx2") {
+            if x86_feature!("avx2") {
                 unsafe {
                     return convert_rgb_to_grayscale_u8_avx2(r, g, b, out);
                 }
@@ -39,7 +39,7 @@ pub fn rgb_to_grayscale_u8(r: &[u8], g: &[u8], b: &[u8], out: &mut [u8], max_val
         {
             use crate::core_filters::colorspace::grayscale::sse41::convert_rgb_to_grayscale_u8_sse41;
 
-            if is_x86_feature_detected!("sse4.1") {
+            if x86_feature!("sse4.1") {
                 unsafe {
                     return convert_rgb_to_grayscale_u8_sse41(r, g, b, out);
                 }
@@ -60,7 +60,7 @@ mod benchmarks {
 
     use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale_scalar_u16;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     #[bench]
     fn convert_rgb_to_grayscale_sse41_bench(b: &mut test::Bencher) {
@@ -81,7 +81,7 @@ mod benchmarks {
         });
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "avx2")]
     #[bench]
     fn convert_rgb_to_grayscale_avx2_bench(b: &mut test::Bencher) {
@@ -121,6 +121,7 @@ mod benchmarks {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale_scalar;
 
     /// Planar test channels of `len` pixels
@@ -144,16 +145,16 @@ mod tests {
             super::rgb_to_grayscale_u8(&r, &g, &b, &mut out, 255);
             assert_eq!(out, expected, "dispatched kernel, length {len}");
 
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
             {
                 #[cfg(feature = "avx2")]
-                if is_x86_feature_detected!("avx2") {
+                if x86_feature!("avx2") {
                     let mut out = vec![0; len];
                     unsafe { super::avx2::convert_rgb_to_grayscale_u8_avx2(&r, &g, &b, &mut out) };
                     assert_eq!(out, expected, "avx2, length {len}");
                 }
                 #[cfg(feature = "sse41")]
-                if is_x86_feature_detected!("sse4.1") {
+                if x86_feature!("sse4.1") {
                     let mut out = vec![0; len];
                     unsafe { super::sse41::convert_rgb_to_grayscale_u8_sse41(&r, &g, &b, &mut out) };
                     assert_eq!(out, expected, "sse4.1, length {len}");

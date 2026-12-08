@@ -3,6 +3,7 @@
 //! [`open_web`] downloads with a blocking HTTP request, via [ureq], and decodes
 //! the data as it arrives; the response is only read as far as the decoder needs.
 #![cfg(feature = "web")]
+use crate::prelude::*;
 use crate::errors::ImageErrors;
 use crate::image::Image;
 use std::io::BufRead;
@@ -95,7 +96,7 @@ impl Read for WebBuffer {
         }
 
         // Copy from our internal buffer to the caller's buffer
-        let to_read = std::cmp::min(buf.len(), available);
+        let to_read = core::cmp::min(buf.len(), available);
         buf[..to_read].copy_from_slice(&self.buffer[pos..pos + to_read]);
 
         // Advance our internal cursor
@@ -153,7 +154,7 @@ impl Seek for WebBuffer {
         self.pull_until(new_pos)?;
 
         // Update the position, capping it at the actual EOF if the seek was beyond the file size.
-        self.position = std::cmp::min(new_pos, self.buffer.len() as u64);
+        self.position = core::cmp::min(new_pos, self.buffer.len() as u64);
 
         Ok(self.position)
     }

@@ -65,7 +65,7 @@ pub const OPTIONS: &[OptionSpec] = &[
     opt("background", Some(1), Some(0), Setting, "-background color", "background color for -extent", Full),
     opt("bordercolor", Some(1), Some(0), Setting, "-bordercolor color", "border color for -border", Full),
     opt("channel", Some(1), Some(0), Setting, "-channel type / +channel", "limit later operators to some channels (R, G, B, A, C, M, Y, K, RGB, 0,2, …)", Partial("as in ImageMagick 7, operators change alpha too unless `-channel` leaves it out; `sync` is accepted and ignored")),
-    opt("compose", Some(1), Some(0), Setting, "-compose operator", "composition method for -composite", Partial("Over, Src/Copy, Dst, SrcIn, SrcOut, DstIn, DstOut, Xor, Multiply and Screen only")),
+    opt("compose", Some(1), Some(0), Setting, "-compose operator", "composition method for -composite", Partial("Over, Src/Copy, Dst, SrcIn, SrcOut, DstIn, DstOut, Xor, Clear, SrcAtop, DstOver, DstAtop, Plus, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight, Difference and Exclusion only")),
     opt("define", Some(1), Some(1), Setting, "-define key=value", "format and operator hints", Ignored),
     opt("density", Some(1), Some(0), Setting, "-density geometry", "image resolution", Ignored),
     opt("filter", Some(1), Some(0), Setting, "-filter type", "resampling filter for -resize", Partial("Lanczos, Lanczos2, Mitchell, Catrom, Cubic, Spline, Hermite, Sinc and Triangle only")),

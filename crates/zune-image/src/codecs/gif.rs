@@ -24,6 +24,7 @@
 //! The decoder honours
 //! [`DecoderOptions::gif_decode_animated`](zune_core::options::DecoderOptions::gif_decode_animated)
 //! to decode only the first frame.
+use crate::prelude::*;
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait};
 use zune_core::colorspace::ColorSpace;
@@ -248,6 +249,7 @@ fn gif_delay(numerator: usize, denominator: usize) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::bit_depth::BitDepth;
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace;

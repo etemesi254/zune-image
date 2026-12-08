@@ -6,6 +6,7 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 //! Threshold filter: Binarize an image
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::log::warn;
 use zune_image::channel::Channel;
@@ -20,6 +21,7 @@ use crate::utils::execute_on;
 ///
 /// These behaviors mirror the standard thresholding operations found in OpenCV.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum ThresholdMethod {
     /// If the pixel is greater than the threshold, it is set to the maximum value.
     /// Otherwise, it is set to 0.

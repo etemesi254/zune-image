@@ -23,6 +23,7 @@
 //! - For `u8` and `u16` , we use lookup tables to improve speed
 //! - For `f32` naive execution is used
 //!
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::errors::ImageErrors::ImageOperationNotImplemented;
