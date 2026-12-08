@@ -1,0 +1,141 @@
+name: JPEG Benchmark Report
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Base git ref or commit SHA (defaults to workflow ref)"
+        required: false
+        type: string
+        default: ""
+      head_ref:
+        description: "Head git ref or commit SHA (defaults to workflow ref)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  jpeg:
+    name: JPEG Criterion (exact base vs head)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BASE_REF: ${{ inputs.base_ref || github.sha }}
+      HEAD_REF: ${{ inputs.head_ref || github.sha }}
+      RUSTUP_TOOLCHAIN: 1.92.0
+      JPEG_RUSTFLAGS: -C target-cpu=native
+
+    steps:
+      - name: Initialize diagnostics
+        run: |
+          set -euo pipefail
+          mkdir -p benchmark-report
+          uname -a > benchmark-report/runner.txt
+          lscpu >> benchmark-report/runner.txt
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.HEAD_REF }}
+          persist-credentials: false
+          path: benchmark-ci
+
+      - name: Checkout base ref
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.BASE_REF }}
+          persist-credentials: false
+          path: benchmark-base
+
+      - name: Checkout head ref
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.HEAD_REF }}
+          persist-credentials: false
+          path: benchmark-head
+
+      - name: Resolve exact base and head SHAs
+        run: |
+          set -euo pipefail
+          BASE_SHA=$(git -C benchmark-base rev-parse HEAD)
+          HEAD_SHA=$(git -C benchmark-head rev-parse HEAD)
+          printf 'BASE_SHA=%s\nHEAD_SHA=%s\n' "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_ENV"
+          printf 'event=%s\nbase_ref=%s\nhead_ref=%s\nbase=%s\nhead=%s\n' \
+            "$GITHUB_EVENT_NAME" "$BASE_REF" "$HEAD_REF" "$BASE_SHA" "$HEAD_SHA" \
+            > benchmark-report/event.txt
+
+      - name: Install benchmark toolchain
+        uses: dtolnay/rust-toolchain@1.92.0
+
+      - name: Install JPEG benchmark build prerequisites
+        run: |
+          set -euo pipefail
+          {
+            sudo apt-get update
+            sudo apt-get install -y nasm cmake pkg-config zlib1g-dev
+          } 2>&1 | tee benchmark-report/prerequisites.log
+
+      - name: Install pinned comparator
+        run: |
+          set -euo pipefail
+          cargo install critcmp --version 0.1.8 --locked 2>&1 | tee benchmark-report/install.log
+
+      - name: Test export validation and failure propagation
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s benchmark-ci/.github/scripts \
+            -p 'test_*.py' -v 2>&1 | tee benchmark-report/tests.log
+
+      # No shared Cargo target directory, result cache, or PR write token.
+      - name: Measure, export, validate and compare JPEG
+        run: |
+          set -euo pipefail
+          bash benchmark-ci/.github/scripts/jpeg-benchmark.sh \
+            benchmark-base benchmark-head benchmark-report "$BASE_SHA" "$HEAD_SHA" \
+            2>&1 | tee benchmark-report/pipeline.log
+
+      - name: Collect toolchain diagnostics
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            rustc -vV || true
+            cargo -V || true
+            critcmp --version || true
+            printf 'JPEG_RUSTFLAGS=%s\nRUSTUP_TOOLCHAIN=%s\n' \
+              "$JPEG_RUSTFLAGS" "$RUSTUP_TOOLCHAIN"
+          } > benchmark-report/toolchain.txt 2>&1
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo '## JPEG benchmark report'
+            echo "Base: \`${BASE_SHA:-$BASE_REF}\`"
+            echo "Head: \`${HEAD_SHA:-$HEAD_REF}\`"
+            echo 'Informational measurements, not a regression-threshold gate.'
+            echo 'Omitting base_ref/head_ref compares the workflow SHA with itself as a pipeline check.'
+            echo 'See the artifact for validation status, raw results and failure diagnostics.'
+            if [[ -f benchmark-report/comparison.txt ]]; then
+              echo '```text'
+              cat benchmark-report/comparison.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw results and diagnostics (including failures)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jpeg-benchmarks-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            benchmark-report/**
+            !benchmark-report/targets/**
