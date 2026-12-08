@@ -5,13 +5,13 @@
  *
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
-#![allow(dead_code, unused_imports)] // when building for no_std
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use zune_core::colorspace::ColorSpace;
 
 use crate::error::PngDecodeErrors;
+use crate::math::powf;
 use crate::PngInfo;
 
 /// `num_frames` indicates the total number of frames in the animation. This must equal the number of `fcTL` chunks. 0 is not a valid value.
@@ -172,7 +172,6 @@ impl SingleFrame {
     since = "0.5.3",
     note = "renders many APNGs incorrectly and will be removed in 0.6; use ApngContext::process_frame, see the post_process_image docs for how to migrate"
 )]
-#[cfg(feature = "std")]
 pub fn post_process_image(
     info: &PngInfo, colorspace: ColorSpace, frame_info: &FrameInfo, current_frame: &[u8],
     prev_frame: Option<&[u8]>, output: &mut [u8], gamma: Option<f32>
@@ -293,8 +292,8 @@ pub fn post_process_image(
                     .enumerate()
                 {
                     let gam = (i as f32) / max_sample;
-                    let linfg = f32::powf(gam, gamma_inv);
-                    let inv_fg = f32::powf(gam, gamma_value);
+                    let linfg = powf(gam, gamma_inv);
+                    let inv_fg = powf(gam, gamma_value);
                     *c = inv_fg;
                     *item = linfg;
                 }
@@ -326,7 +325,7 @@ pub fn post_process_image(
                         // NB: (cae): This function becomes quite expensive.
                         // I'm not sure if memoization may help us here.
                         //  Anyone with tricks??
-                        let gamout = f32::powf(commpix, gamma_value);
+                        let gamout = powf(commpix, gamma_value);
                         // scale up and output to b
                         let pix = (gamout * max_sample + 0.5) as u8;
                         *b = pix;
@@ -404,8 +403,6 @@ impl PixelDepth for u16 {
 /// `T` is the sample type: `u8` for 8 bit images and `u16` for 16 bit images,
 /// matching what [`PngDecoder::decode`](crate::PngDecoder::decode) returns.
 ///
-/// Requires the `std` feature, for the gamma calculations.
-///
 /// # Example
 ///
 /// ```no_run
@@ -465,8 +462,7 @@ where
     ///   [`PngDecoder::colorspace`](crate::PngDecoder::colorspace).
     ///
     /// This allocates the backup canvas, one canvas worth of samples.
-    #[cfg(feature = "std")]
-    pub fn new(info: &PngInfo, colorspace: ColorSpace) -> Self {
+        pub fn new(info: &PngInfo, colorspace: ColorSpace) -> Self {
         let nc = colorspace.num_components();
         // `info.gamma` is the file gamma from the gAMA chunk (about 0.45455 for
         // images encoded for a 2.2 display); assume that when there is none
@@ -517,8 +513,7 @@ where
     /// - The frame uses `BlendOp::Over` but the image has no alpha channel.
     ///
     /// See the [type documentation](ApngContext) for an example.
-    #[cfg(feature = "std")]
-    pub fn process_frame(
+        pub fn process_frame(
         &mut self, frame_info: &FrameInfo, current_frame: &[T], output: &mut [T],
     ) -> Result<(), PngDecodeErrors> {
         if frame_info.width == 0 || frame_info.height == 0 {
@@ -643,7 +638,7 @@ where
 
                         for (i, item) in gamma_values.iter_mut().enumerate() {
                             let gam = (i as f32) / max_sample;
-                            *item = f32::powf(gam, gamma_inv);
+                            *item = powf(gam, gamma_inv);
                         }
                         self.gamma_values = Some(gamma_values);
                     }
@@ -683,7 +678,7 @@ where
                                         + linbg * background_alpha * (1.0 - foreground_alpha))
                                         / out_alpha;
 
-                                    let gamout = f32::powf(commpix, self.gamma_value);
+                                    let gamout = powf(commpix, self.gamma_value);
 
                                     *b = T::from_linear(gamout);
                                 }
