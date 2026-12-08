@@ -821,6 +821,20 @@ fn parse_compose(s: &str) -> Res<CompositeMethod> {
         "xor" => CompositeMethod::Xor,
         "multiply" => CompositeMethod::Multiply,
         "screen" => CompositeMethod::Screen,
+        "clear" => CompositeMethod::Clear,
+        "srcatop" | "atop" => CompositeMethod::SrcAtop,
+        "dstover" => CompositeMethod::DstOver,
+        "dstatop" => CompositeMethod::DstAtop,
+        "plus" => CompositeMethod::Add,
+        "overlay" => CompositeMethod::Overlay,
+        "darken" => CompositeMethod::Darken,
+        "lighten" => CompositeMethod::Lighten,
+        "colordodge" => CompositeMethod::ColorDodge,
+        "colorburn" => CompositeMethod::ColorBurn,
+        "hardlight" => CompositeMethod::HardLight,
+        "softlight" => CompositeMethod::SoftLight,
+        "difference" => CompositeMethod::Difference,
+        "exclusion" => CompositeMethod::Exclusion,
         _ => return Err(format!("compose method `{s}` is not supported")),
     })
 }
@@ -851,6 +865,11 @@ fn enlarges(image: &Image, dims: ResizeDimensions) -> bool {
         | ResizeDimensions::ShrinkToFit(x, y)
         | ResizeDimensions::EnlargeToFit(x, y) => x > w && y > h,
         ResizeDimensions::Exact(x, y) | ResizeDimensions::Fill(x, y) => x > w || y > h,
+        // dimensions added later: compare the size they resize to
+        other => {
+            let (nw, nh) = other.output_dimensions(image);
+            nw > w || nh > h
+        }
     }
 }
 

@@ -386,6 +386,24 @@ AVAILABLE METHODS (case insensitive):
   Xor      - Shows the source and destination where they do not overlap.
   Multiply - Multiplies colors, darkening the result.
   Screen   - Inverse multiply, lightening the result.
+  Clear    - Clears the destination where the source lies.
+  SrcAtop  - Shows the source only where the destination is opaque, keeping
+             the destination's alpha.
+  DstOver  - Places the destination over the source.
+  DstAtop  - Shows the destination only where the source is opaque, over it.
+  Add      - Adds the colors, clamping at white.
+  Saturate - Adds as much of the source as the destination has room for.
+
+  Blend modes, which respect both images' alpha:
+  Overlay    - Multiply or Screen, depending on the destination.
+  Darken     - The darker of the two colors.
+  Lighten    - The lighter of the two colors.
+  ColorDodge - Brightens the destination to reflect the source.
+  ColorBurn  - Darkens the destination to reflect the source.
+  HardLight  - Multiply or Screen, depending on the source.
+  SoftLight  - A softer HardLight.
+  Difference - The absolute difference of the two colors.
+  Exclusion  - Like Difference, with lower contrast.
 
 POSITION:
 Append :POSITION to place the source, where POSITION is x,y or one of
