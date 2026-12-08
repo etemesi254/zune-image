@@ -1,7 +1,7 @@
 [package]
 name = "zune-wasm"
-description = "Zune image libraries (rust) webassembly version"
-version = "0.0.14"
+description = "Image processing in WebAssembly with the API of sharp, built on the zune image libraries"
+version = "0.1.0"
 rust-version = "1.87.0"
 authors = ["caleb <etemesicaleb@gmail.com>"]
 edition = "2021"
@@ -16,9 +16,12 @@ log = ["zune-core/log"]
 default = ["console_error_panic_hook"]
 
 [dependencies]
-wasm-bindgen = "0.2.63"
-# Time and instant
-web-time = "1.1.0"
+wasm-bindgen = "0.2.106"
+js-sys = "0.3.83"
+serde = { version = "1.0", features = ["derive"] }
+serde-wasm-bindgen = "0.6.5"
+# EXIF orientation for metadata(), the same crate zune-image reads EXIF with
+exif = { package = "kamadak-exif", version = "0.6.1" }
 zune-image = { path = "../zune-image", features = ["image_formats", "serde", "simd"], default-features = false }
 zune-core = { path = "../zune-core", version = "^0.5.0-rc0" }
 zune-imageprocs = { path = "../zune-imageprocs", default-features = false, features = ["cms", "exif", "exmex"] }
@@ -28,7 +31,6 @@ zune-imageprocs = { path = "../zune-imageprocs", default-features = false, featu
 # all the `std::fmt` and `std::panicking` infrastructure, so isn't great for
 # code size when deploying.
 console_error_panic_hook = { version = "0.1.6", optional = true }
-wasm-logger = "0.2.0"
 
 [dev-dependencies]
 

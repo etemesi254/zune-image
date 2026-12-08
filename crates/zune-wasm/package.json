@@ -1,0 +1,13 @@
+{
+  "name": "zune-wasm-dev",
+  "private": true,
+  "description": "Build, test and example scripts for zune-wasm. The package to publish is the one wasm-pack writes to pkg-*/.",
+  "scripts": {
+    "build:web": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --release --target web --out-dir pkg-web",
+    "build:node": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --release --target nodejs --out-dir pkg-node",
+    "build:bundler": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --release --target bundler --out-dir pkg-bundler",
+    "test": "node --test tests/node/*.test.mjs",
+    "example:web": "python3 -m http.server 8080",
+    "example:node": "node examples/node/thumbnails.mjs"
+  }
+}
