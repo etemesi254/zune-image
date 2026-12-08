@@ -32,8 +32,7 @@ fdeflate = "0.3.7"
 zune-inflate = { path = "../crates/zune-inflate" }
 
 # png benchmarks
-png = { version = "0.18.0-rc.3" }
-spng = { version = "0.1.0" }
+png = { version = "0.18.1" }
 zune-png = { path = "../crates/zune-png" }
 
 # JPEG benchmarks
