@@ -1,4 +1,4 @@
-#![cfg(target_arch = "aarch64")]
+#![cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use crate::prelude::*;
 use zune_image::planar_regions::PlanarRegionOut;
 
@@ -146,7 +146,7 @@ pub unsafe fn horizontal_blur_gaussian_inner_u8_neon(
 
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
 pub unsafe fn vertical_blur_region_u8_neon(region: &mut PlanarRegionOut<'_, u8>, radius: usize) {
     const RING_SIZE: usize = 1024;
@@ -330,7 +330,7 @@ pub unsafe fn vertical_blur_region_u8_neon(region: &mut PlanarRegionOut<'_, u8>,
     }
 }
 
-#[cfg(all(test, target_arch = "aarch64"))]
+#[cfg(all(test, all(target_arch = "aarch64", target_feature = "neon")))]
 mod tests {
     use super::*;
     use crate::blur::fast_gaussian_blur::{fast_gaussian_inner_nx, vertical_blur_region_fast_out};

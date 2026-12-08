@@ -10,7 +10,7 @@ use crate::metadata::ImageMetadata;
 
 /// Swizzle three channels optionally using simd intrinsics where possible
 fn swizzle_three_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         // Note that this `unsafe` block is safe because we're testing
         // that the `avx2` feature is indeed available on our CPU.
@@ -18,7 +18,7 @@ fn swizzle_three_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
             return unsafe { swizzle_three_channels_avx(r, y) };
         }
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if aarch64_feature!("neon") {
             return unsafe { swizzle_three_channels_neon(r, y) };
@@ -27,13 +27,13 @@ fn swizzle_three_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_three_channels_fallback(r, y);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
 unsafe fn swizzle_three_channels_neon<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_three_channels_fallback(r, y);
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn swizzle_three_channels_avx<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_three_channels_fallback(r, y); // the function below is inlined here
@@ -57,7 +57,7 @@ fn swizzle_three_channels_fallback<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
 }
 
 fn swizzle_four_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         // Note that this `unsafe` block is safe because we're testing
         // that the `avx2` feature is indeed available on our CPU.
@@ -65,7 +65,7 @@ fn swizzle_four_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
             return unsafe { swizzle_four_channels_avx(r, y) };
         }
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         if aarch64_feature!("neon") {
             return unsafe { swizzle_four_channels_neon(r, y) };
@@ -74,13 +74,13 @@ fn swizzle_four_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_four_channels_fallback(r, y);
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn swizzle_four_channels_avx<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_four_channels_fallback(r, y); // the function below is inlined here
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
 unsafe fn swizzle_four_channels_neon<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_four_channels_fallback(r, y);

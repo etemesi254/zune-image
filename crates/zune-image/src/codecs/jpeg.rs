@@ -19,7 +19,7 @@
 //!
 use crate::prelude::*;
 use jpeg_encoder::{ColorType, EncodingError, JfifWrite};
-use log::{info, trace};
+use zune_core::log::{info, trace};
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{
     ZByteIoError, ZByteReaderTrait, ZByteWriterTrait, ZCursor, ZSeekFrom, ZWriter,

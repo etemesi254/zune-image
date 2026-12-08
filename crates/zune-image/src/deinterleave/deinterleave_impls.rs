@@ -9,7 +9,7 @@
 use crate::deinterleave::scalar;
 
 pub fn de_interleave_three_channels_u8(source: &[u8], c1: &mut [u8], c2: &mut [u8], c3: &mut [u8]) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "simd")]
         {
@@ -48,7 +48,7 @@ pub fn de_interleave_three_channels_u8(source: &[u8], c1: &mut [u8], c2: &mut [u
 pub fn de_interleave_three_channels_u16(
     source: &[u16], c1: &mut [u16], c2: &mut [u16], c3: &mut [u16]
 ) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "simd")]
         {
@@ -73,7 +73,7 @@ pub fn de_interleave_four_channels_u16(
 pub fn deinterleave_four_channels_u8(
     source: &[u8], c1: &mut [u8], c2: &mut [u8], c3: &mut [u8], c4: &mut [u8]
 ) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "simd")]
         {
@@ -111,7 +111,7 @@ pub fn deinterleave_four_channels_u8(
 pub fn de_interleave_three_channels_f32(
     source: &[f32], c1: &mut [f32], c2: &mut [f32], c3: &mut [f32]
 ) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "avx2")]
         {
@@ -130,7 +130,7 @@ pub fn de_interleave_three_channels_f32(
 pub fn de_interleave_four_channels_f32(
     source: &[f32], c1: &mut [f32], c2: &mut [f32], c3: &mut [f32], c4: &mut [f32]
 ) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "avx2")]
         {
@@ -151,7 +151,7 @@ pub fn de_interleave_four_channels_f32(
 mod benchmarks {
     extern crate test;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     #[bench]
     fn de_interleave_3_channels_sse2_bench(b: &mut test::Bencher) {
@@ -189,7 +189,7 @@ mod benchmarks {
         });
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     #[bench]
     fn de_interleave_3_channels_sse41_bench(b: &mut test::Bencher) {
@@ -210,7 +210,7 @@ mod benchmarks {
         });
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "avx2")]
     #[bench]
     fn de_interleave_3_channels_avx2_bench(b: &mut test::Bencher) {
@@ -231,7 +231,7 @@ mod benchmarks {
         });
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     #[bench]
     fn de_interleave_4_channels_sse41_bench(b: &mut test::Bencher) {
@@ -271,7 +271,7 @@ mod benchmarks {
         });
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "avx2")]
     #[bench]
     fn de_interleave_4_channels_avx2_bench(b: &mut test::Bencher) {

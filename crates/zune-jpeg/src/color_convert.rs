@@ -54,7 +54,7 @@ pub use scalar::ycbcr_to_grayscale;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[cfg(feature = "x86")]
 pub use crate::color_convert::avx::{
     ycbcr_to_bgr_avx2, ycbcr_to_bgra_avx2, ycbcr_to_rgb_avx2, ycbcr_to_rgba_avx2
@@ -65,9 +65,9 @@ use crate::decoder::ColorConvert16Ptr;
 pub(crate) mod avx;
 #[cfg(not(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"))))]
 mod avx;
-#[cfg(all(feature = "neon", target_arch = "aarch64"))]
+#[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
 pub(crate) mod neon64;
-#[cfg(not(all(feature = "neon", target_arch = "aarch64")))]
+#[cfg(not(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))))]
 mod neon64;
 mod scalar;
 
@@ -96,7 +96,7 @@ pub(crate) fn choose_ycbcr_to_rgb_row_func(
             _ => None
         };
     }
-    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
     if options.use_neon() {
         use crate::color_convert::neon64::{ycbcr_to_rgb_row_neon, ycbcr_to_rgba_row_neon};
         return match type_need {
@@ -122,7 +122,7 @@ pub(crate) fn choose_ycbcr_to_rgb_row_func(
 pub fn choose_ycbcr_to_rgb_convert_func(
     type_need: ColorSpace, options: &DecoderOptions
 ) -> Option<ColorConvert16Ptr> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "x86")]
     {
         use zune_core::log::debug;
@@ -140,7 +140,7 @@ pub fn choose_ycbcr_to_rgb_convert_func(
             };
         }
     }
-    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
     {
         if options.use_neon() {
             use crate::color_convert::neon64::{
@@ -299,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
     fn avx2_bgr_and_bgra_match_scalar() {
         if !std::is_x86_feature_detected!("avx2") {
             return;
@@ -334,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
     fn neon_bgr_and_bgra_match_scalar() {
         use crate::color_convert::neon64::{ycbcr_to_bgr_neon, ycbcr_to_bgra_neon};
 
@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "neon", target_arch = "aarch64"))]
+    #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
     fn neon_row_and_fused_converters_match_scalar() {
         use crate::color_convert::neon64::{ycbcr_h1v2_pair_neon, ycbcr_h2v2_pair_neon};
         use crate::upsampler::{choose_hv_samp_function, choose_v_samp_function};
@@ -648,7 +648,7 @@ mod tests {
     #[test]
     #[cfg(not(any(
         all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64")),
-        all(feature = "neon", target_arch = "aarch64")
+        all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))
     )))]
     fn no_simd_build_dispatches_bgr_and_bgra_to_scalar() {
         let options = DecoderOptions::default();

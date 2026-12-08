@@ -11,10 +11,10 @@ use crate::core_filters::colorspace::grayscale::scalar::{
     convert_rgb_to_grayscale_scalar_u16
 };
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 mod avx2;
 mod scalar;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 mod sse41;
 
 pub fn rgb_to_grayscale_u16(r: &[u16], g: &[u16], b: &[u16], out: &mut [u16], max_value: u16) {
@@ -22,7 +22,7 @@ pub fn rgb_to_grayscale_u16(r: &[u16], g: &[u16], b: &[u16], out: &mut [u16], ma
 }
 
 pub fn rgb_to_grayscale_u8(r: &[u8], g: &[u8], b: &[u8], out: &mut [u8], max_value: u8) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         #[cfg(feature = "avx2")]
         {
@@ -60,7 +60,7 @@ mod benchmarks {
 
     use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale_scalar_u16;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     #[bench]
     fn convert_rgb_to_grayscale_sse41_bench(b: &mut test::Bencher) {
@@ -81,7 +81,7 @@ mod benchmarks {
         });
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "avx2")]
     #[bench]
     fn convert_rgb_to_grayscale_avx2_bench(b: &mut test::Bencher) {
@@ -145,7 +145,7 @@ mod tests {
             super::rgb_to_grayscale_u8(&r, &g, &b, &mut out, 255);
             assert_eq!(out, expected, "dispatched kernel, length {len}");
 
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
             {
                 #[cfg(feature = "avx2")]
                 if x86_feature!("avx2") {

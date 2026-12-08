@@ -6,7 +6,7 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #![cfg(feature = "sse41")]
 //! The algorithm
 //!
@@ -66,9 +66,9 @@
 //!
 //!
 //!
-#[cfg(target_arch = "x86")]
+#[cfg(all(target_arch = "x86", target_feature = "sse2"))]
 use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use core::arch::x86_64::*;
 
 #[allow(clippy::erasing_op, clippy::identity_op)]
@@ -453,7 +453,7 @@ unsafe fn transpose_sse_float_4x4_inner(
 
 
 #[cfg(test)]
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[cfg(feature = "sse41")]
 mod transpose_equivalence_tests {
     use crate::prelude::*;

@@ -1,4 +1,4 @@
-#![cfg(target_arch = "x86_64")]
+#![cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use crate::prelude::*;
 use crate::blur::fast_gaussian_blur::RING_SIZE;
 use crate::utils::as_mut_array;
@@ -374,7 +374,7 @@ mod tests {
             // Execute specialized SIMD if supported by the host
             let mut simd_executed = false;
 
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             {
                 if x86_feature!("avx2") {
                     unsafe {

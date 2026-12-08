@@ -103,7 +103,7 @@ fn horizontal_blur_region_fast_out_u8(region: &mut PlanarRegionOut<'_, u8>, radi
             let (r1, rest) = rest.split_at_mut(width);
             let (r2, r3) = rest.split_at_mut(width);
             let mut out_rows = [r0, r1, r2, r3];
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             {
                 if aarch64_feature!("neon") {
                     unsafe {
@@ -118,7 +118,7 @@ fn horizontal_blur_region_fast_out_u8(region: &mut PlanarRegionOut<'_, u8>, radi
                     continue;
                 }
             }
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             {
                 if x86_feature!("sse2") {
                     unsafe {
@@ -707,7 +707,7 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
                 image,
                 ignore_alpha,
                 |region| {
-                    #[cfg(target_arch = "aarch64")]
+                    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
                     {
                         if aarch64_feature!("neon") {
                             unsafe {
@@ -716,7 +716,7 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
                             return;
                         }
                     }
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
                     {
                         if x86_feature!("avx2") {
                             unsafe {

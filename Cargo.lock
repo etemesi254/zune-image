@@ -2599,7 +2599,6 @@ dependencies = [
  "jpeg-encoder",
  "jxl-oxide",
  "kamadak-exif",
- "log",
  "moxcms 0.8.1",
  "nanorand",
  "num-complex",

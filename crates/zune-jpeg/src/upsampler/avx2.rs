@@ -6,12 +6,12 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-#[cfg(target_arch = "x86")]
+#[cfg(all(target_arch = "x86", target_feature = "sse2"))]
 use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use core::arch::x86_64::*;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 pub unsafe fn upsample_horizontal_avx2(
     input: &[i16], _in_near: &[i16], _in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
@@ -19,7 +19,7 @@ pub unsafe fn upsample_horizontal_avx2(
     unsafe { upsample_horizontal_filtered::<2, 1, 2>(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const ODD: i16>(
     input: &[i16], output: &mut [i16]
@@ -94,7 +94,7 @@ unsafe fn upsample_horizontal_filtered<const SHIFT: i32, const EVEN: i16, const 
     output[output.len() - 1] = (4 * input[len - 1] + ODD) >> SHIFT;
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 pub unsafe fn upsample_vertical_avx2(
     input: &[i16], in_near: &[i16], in_far: &[i16], _scratch: &mut [i16], output: &mut [i16]
@@ -102,7 +102,7 @@ pub unsafe fn upsample_vertical_avx2(
     unsafe { upsample_vertical_filtered::<true>(input, in_near, in_far, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 unsafe fn upsample_vertical_filtered<const ROUND: bool>(
     input: &[i16], in_near: &[i16], in_far: &[i16], output: &mut [i16]
@@ -187,7 +187,7 @@ unsafe fn upsample_vertical_filtered<const ROUND: bool>(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
 pub unsafe fn upsample_hv_avx2(
     input: &[i16], in_near: &[i16], in_far: &[i16], scratch_space: &mut [i16], output: &mut [i16]

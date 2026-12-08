@@ -58,7 +58,7 @@ mod scaled_basis;
 /// Choose an appropriate IDCT function
 #[allow(unused_variables)]
 pub fn choose_idct_func(options: &DecoderOptions) -> IDCTPtr {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "x86")]
     {
         if options.use_avx2() {
@@ -69,7 +69,7 @@ pub fn choose_idct_func(options: &DecoderOptions) -> IDCTPtr {
             };
         }
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[cfg(feature = "neon")]
     {
         if options.use_neon() {
@@ -93,7 +93,7 @@ pub fn choose_idct_func(options: &DecoderOptions) -> IDCTPtr {
 /// **The callee must uphold that contract on return**
 #[allow(unused_variables)]
 pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "x86")]
     {
         if options.use_avx2() {
@@ -104,7 +104,7 @@ pub fn choose_idct_4x4_func(options: &DecoderOptions) -> IDCTPtr {
             };
         }
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[cfg(feature = "neon")]
     {
         if options.use_neon() {
@@ -131,7 +131,7 @@ pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
             };
         }
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[cfg(feature = "neon")]
     {
         if options.use_neon() {

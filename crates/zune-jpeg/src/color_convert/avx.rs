@@ -28,7 +28,7 @@
 //!
 //! O and ~~subscribe to my youtube channel~~
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #![cfg(feature = "x86")]
 #![allow(
     clippy::wildcard_imports,
@@ -39,9 +39,9 @@
     dead_code
 )]
 
-#[cfg(target_arch = "x86")]
+#[cfg(all(target_arch = "x86", target_feature = "sse2"))]
 use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use core::arch::x86_64::*;
 
 pub union YmmRegister {

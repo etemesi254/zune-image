@@ -196,14 +196,30 @@ fn near(a: (f64, f64), b: (f64, f64)) -> bool {
 
 /// `xy` in millionths.
 fn millionths((x, y): (f64, f64)) -> Xy {
-    let scaled = |v: f64| (v * XY_SCALE).round() as i32;
+    let scaled = |v: f64| round(v * XY_SCALE) as i32;
     (scaled(x), scaled(y))
 }
 
 /// The codestream's gamma for a curve of exponent `exponent`: its
 /// inverse in ten-millionths.
 fn gamma(exponent: f64) -> u32 {
-    (GAMMA_SCALE / exponent).round() as u32
+    round(GAMMA_SCALE / exponent) as u32
+}
+
+/// `x.round()`, which `core` lacks: to the nearest integer, halfway cases away
+/// from zero
+fn round(x: f64) -> f64 {
+    // exact for |x| < 2^52; larger values are integers already, and saturate
+    // to the same integer type as `round` would
+    let truncated = x as i64 as f64;
+    let fraction = x - truncated;
+    if fraction >= 0.5 {
+        truncated + 1.0
+    } else if fraction <= -0.5 {
+        truncated - 1.0
+    } else {
+        truncated
+    }
 }
 
 /// Writes `value` as the codestream's `Enum` field codes it.
@@ -272,6 +288,19 @@ mod tests {
     use zune_core::options::EncoderOptions;
 
     use super::*;
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn round_matches_the_standard_library() {
+        let values = [
+            0.0, 0.4, 0.5, 0.6, 1.5, 2.5, -0.5, -1.5, -2.4999, 0.499_999_999_999_999_94,
+            312_700.5, 4_545_450.0, 1e20, -1e20, f64::INFINITY, f64::NAN,
+        ];
+        for v in values {
+            assert_eq!(round(v) as i64, v.round() as i64, "{v}");
+            assert_eq!(round(v) as u32, v.round() as u32, "{v}");
+        }
+    }
     use crate::JxlSimpleEncoder;
 
     /// The codestream's bits, least significant first.

@@ -28,11 +28,11 @@ use zune_image::image::Image;
 #[inline(always)]
 #[allow(dead_code, unused_variables)]
 pub fn z_prefetch<T>(data: &[T], position: usize) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
-        #[cfg(target_arch = "x86")]
+        #[cfg(all(target_arch = "x86", target_feature = "sse2"))]
         use core::arch::x86::*;
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         use core::arch::x86_64::*;
         unsafe {
             // we don't need to worry for this failing
