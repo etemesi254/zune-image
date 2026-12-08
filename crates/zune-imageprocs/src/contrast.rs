@@ -26,6 +26,7 @@
 //! R' = F(R - 128) + 128
 //! ```
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
 use zune_image::errors::ImageErrors;

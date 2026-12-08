@@ -9,6 +9,7 @@
 #![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #![cfg(feature = "sse41")]
 
+use crate::prelude::*;
 #[test]
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn test_transpose_sse_scalar_identical() {

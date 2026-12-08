@@ -21,6 +21,7 @@ use crate::utils::execute_on;
 pub(crate) mod neon;
 pub(crate) mod scalar;
 pub(crate) mod sse41;
+#[cfg(test)]
 mod tests;
 
 /// Transposes an image by swapping its rows and columns.
@@ -124,7 +125,7 @@ pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, he
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "sse41")]
     {
-        if is_x86_feature_detected!("sse4.1") {
+        if x86_feature!("sse4.1") {
             unsafe {
                 return crate::transpose::sse41::transpose_sse41_u16(in_matrix, out_matrix, width, height);
             }
@@ -133,7 +134,7 @@ pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, he
 
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             unsafe {
                 return crate::transpose::neon::transpose_neon_u16(in_matrix, out_matrix, width, height);
             }
@@ -149,7 +150,7 @@ pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, heigh
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "sse41")]
     {
-        if is_x86_feature_detected!("sse4.1") {
+        if x86_feature!("sse4.1") {
             unsafe {
                 return crate::transpose::sse41::transpose_sse41_u8(in_matrix, out_matrix, width, height);
             }
@@ -158,7 +159,7 @@ pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, heigh
 
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             unsafe {
                 return crate::transpose::neon::transpose_neon_u8(in_matrix, out_matrix, width, height);
             }
@@ -174,7 +175,7 @@ pub fn transpose_float(in_matrix: &[f32], out_matrix: &mut [f32], width: usize, 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[cfg(feature = "sse41")]
     {
-        if is_x86_feature_detected!("sse4.1") {
+        if x86_feature!("sse4.1") {
             unsafe {
                 return crate::transpose::sse41::transpose_sse_float(in_matrix, out_matrix, width, height);
             }
@@ -183,7 +184,7 @@ pub fn transpose_float(in_matrix: &[f32], out_matrix: &mut [f32], width: usize, 
 
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             unsafe {
                 return crate::transpose::neon::transpose_neon_float(in_matrix, out_matrix, width, height);
             }

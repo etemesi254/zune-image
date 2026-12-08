@@ -3,6 +3,7 @@
 //! Requires the `cms` feature. See [`ColorTransform`].
 #![cfg(feature = "cms")]
 
+use crate::prelude::*;
 use moxcms::{ColorProfile, Layout, TransformExecutor, TransformOptions};
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;

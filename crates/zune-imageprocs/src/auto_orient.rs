@@ -12,6 +12,7 @@
 //! it requires the `metadata` feature in order to read exif tags, otherwise
 //! this is a no-op.
 #![allow(unused_variables, unused_imports)]
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::log::warn;
 use zune_image::errors::ImageErrors;

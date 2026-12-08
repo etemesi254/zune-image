@@ -1,4 +1,5 @@
 #![cfg(target_arch = "aarch64")]
+use crate::prelude::*;
 use zune_image::planar_regions::PlanarRegionOut;
 
 use crate::blur::fast_gaussian_blur::RING_SIZE;
@@ -417,7 +418,7 @@ mod tests {
 
         for radius in test_radii {
             // 1. Generate random input data using nanorand
-            let in_data: [Vec<u8>; 4] = std::array::from_fn(|_| {
+            let in_data: [Vec<u8>; 4] = core::array::from_fn(|_| {
                 let mut row = vec![0u8; width];
                 rng.fill(&mut row);
                 row
@@ -428,7 +429,7 @@ mod tests {
 
             // 2. Setup buffers for the NEON function
             let mut ring_buffer_neon = [[0i32; 4]; RING_SIZE];
-            let mut out_data_neon: [Vec<u8>; 4] = std::array::from_fn(|_| vec![0u8; width]);
+            let mut out_data_neon: [Vec<u8>; 4] = core::array::from_fn(|_| vec![0u8; width]);
             // We have to scope the mutable borrows
             let (a, rest) = out_data_neon.split_at_mut(1);
             let (b, rest) = rest.split_at_mut(1);
@@ -438,7 +439,7 @@ mod tests {
 
             // 3. Setup buffers for the Generic function
             let mut ring_buffer_generic = [[0i32; 4]; RING_SIZE];
-            let mut out_data_generic: [Vec<u8>; 4] = std::array::from_fn(|_| vec![0u8; width]);
+            let mut out_data_generic: [Vec<u8>; 4] = core::array::from_fn(|_| vec![0u8; width]);
             // We have to scope the mutable borrows
             let (a, rest) = out_data_generic.split_at_mut(1);
             let (b, rest) = rest.split_at_mut(1);

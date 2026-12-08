@@ -2,7 +2,8 @@
 //!
 //! See [`AffineTransform`]. The transform runs in linear light and premultiplies alpha
 //! when needed, and the canvas grows to fit the transformed image.
-use std::cmp::Ordering;
+use crate::prelude::*;
+use core::cmp::Ordering;
 
 use crate::premul_alpha::PremultiplyAlpha;
 use crate::transfer_curve::{ConversionType, TransferCurve, TransferFunction};

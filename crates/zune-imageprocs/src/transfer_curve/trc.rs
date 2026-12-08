@@ -6,6 +6,9 @@
  */
 #![allow(clippy::excessive_precision)]
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // the tests link std, whose methods take over
+use num_traits::Float;
 use zune_core::colorspace::ColorCharacteristics;
 
 #[inline]

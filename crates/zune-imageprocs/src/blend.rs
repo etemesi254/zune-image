@@ -10,6 +10,7 @@
 //! ```
 //! `src_alpha` is expected to be between 0.0 and 1.0
 //!
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -200,7 +201,7 @@ impl OperationsTrait for Blend {
 fn blend_region<T>(region: &mut PlanarRegionOut<'_, T>, alpha: f32)
 where
     T: Copy + NumOps<T>,
-    f32: std::convert::From<T>,
+    f32: core::convert::From<T>,
 {
     // Calculate the spatial bounds for this specific region chunk
     let start_idx = region.y_offset * region.width;
@@ -228,7 +229,7 @@ where
 /// Both slices must be the same length.
 pub fn blend_single_channel<T>(src: &[T], dest: &mut [T], src_alpha: f32)
 where
-    f32: std::convert::From<T>,
+    f32: core::convert::From<T>,
     T: Copy + NumOps<T>,
 {
     if src_alpha <= 0.0 {

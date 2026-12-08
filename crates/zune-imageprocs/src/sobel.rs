@@ -8,6 +8,9 @@
 #![allow(clippy::items_after_statements)]
 
 //! Sobel derivative filter
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // the tests link std, whose methods take over
+use num_traits::Float;
 use crate::simd_fn;
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
@@ -270,8 +273,8 @@ where
     T: NumOps<T> + Copy + Default + Send + Sync,
     Acc: Copy
         + Default
-        + std::ops::Add<Output = Acc>
-        + std::ops::Mul<Output = Acc>
+        + core::ops::Add<Output = Acc>
+        + core::ops::Mul<Output = Acc>
         + Into<f64>
         + From<T>,
 {

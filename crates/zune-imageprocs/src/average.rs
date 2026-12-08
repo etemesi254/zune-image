@@ -1,6 +1,7 @@
 //! Average a sequence of same-sized images pixel by pixel.
 //!
 //! See [`AverageSequence`].
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -101,7 +102,7 @@ impl OperationsTrait for AverageSequence {
             }
         }
         // 1. Drain the stack. We take ownership of all images.
-        let sequence: Vec<Image> = std::mem::take(images);
+        let sequence: Vec<Image> = core::mem::take(images);
 
         // 2. Separate the first image to use as our output canvas
         let mut iter = sequence.into_iter();

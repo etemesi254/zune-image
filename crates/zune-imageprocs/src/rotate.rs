@@ -9,6 +9,10 @@
 //!
 //! The andlge can  be any arbitrary angle including normal 90,180 260.. and
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // the tests link std, whose methods take over
+use num_traits::Float;
+use crate::prelude::*;
 use crate::affine::AffineTransform;
 use crate::utils::rgba_to_channels;
 
@@ -25,7 +29,7 @@ use zune_image::traits::OperationsTrait;
 /// Normalize an angle in degrees to `0.0..360.0`, so that e.g. `-90.0` and
 /// `450.0` are both treated as `270.0` and `90.0`.
 fn normalize_angle(angle: f32) -> f32 {
-    let angle = angle.rem_euclid(360.0);
+    let angle = num_traits::Euclid::rem_euclid(&angle, &360.0);
     // rem_euclid can round a tiny negative angle up to exactly 360.0
     if angle >= 360.0 {
         0.0
@@ -280,7 +284,7 @@ impl OperationsTrait for Rotate {
                 .iter_mut()
                 .zip(dest_frame.channels_mut(colorspace, false))
             {
-                std::mem::swap(old_chan, new_chan);
+                core::mem::swap(old_chan, new_chan);
             }
         }
 

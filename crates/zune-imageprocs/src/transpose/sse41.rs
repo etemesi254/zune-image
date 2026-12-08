@@ -32,7 +32,7 @@
 //! less operations
 //!
 //! Also fyi you can have in place transposition, it's a simple
-//! std::mem::swap, but not the subject today
+//! core::mem::swap, but not the subject today
 //!
 //! So optimizing for this operation is simple, transposing using SIMD intrinsics
 //!
@@ -67,9 +67,9 @@
 //!
 //!
 #[cfg(target_arch = "x86")]
-use std::arch::x86::*;
+use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::*;
+use core::arch::x86_64::*;
 
 #[allow(clippy::erasing_op, clippy::identity_op)]
 #[rustfmt::skip]
@@ -456,6 +456,7 @@ unsafe fn transpose_sse_float_4x4_inner(
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[cfg(feature = "sse41")]
 mod transpose_equivalence_tests {
+    use crate::prelude::*;
     use super::*;
     use crate::transpose::transpose_scalar;
 
@@ -476,7 +477,7 @@ mod transpose_equivalence_tests {
 
     #[test]
     fn test_transpose_u8_equivalence() {
-        if !is_x86_feature_detected!("sse4.1") {
+        if !x86_feature!("sse4.1") {
             return; // Skip if the runner doesn't support the instruction set
         }
 
@@ -503,7 +504,7 @@ mod transpose_equivalence_tests {
 
     #[test]
     fn test_transpose_u16_equivalence() {
-        if !is_x86_feature_detected!("sse4.1") {
+        if !x86_feature!("sse4.1") {
             return;
         }
 
@@ -529,7 +530,7 @@ mod transpose_equivalence_tests {
 
     #[test]
     fn test_transpose_f32_equivalence() {
-        if !is_x86_feature_detected!("sse4.1") {
+        if !x86_feature!("sse4.1") {
             return;
         }
 

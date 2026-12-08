@@ -1,6 +1,7 @@
 //! Stitch the images on the stack together side by side or top to bottom.
 //!
 //! See [`Append`].
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
@@ -84,7 +85,7 @@ impl OperationsTrait for Append {
             }
         }
         // Take all images out
-        let imgs: Vec<Image> = std::mem::take(images);
+        let imgs: Vec<Image> = core::mem::take(images);
         let first = &imgs[0];
 
         let depth = first.depth();

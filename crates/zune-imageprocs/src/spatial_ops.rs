@@ -6,8 +6,9 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 //! Simple spatial operations implemented for images
-use std::fmt::Debug;
-use std::ops::Sub;
+use crate::prelude::*;
+use core::fmt::Debug;
+use core::ops::Sub;
 
 use crate::traits::NumOps;
 
@@ -96,7 +97,7 @@ where
 pub(crate) fn find_mean<T>(data: &[T]) -> T
 where
     T: Default + Copy + NumOps<T>,
-    u64: std::convert::From<T>,
+    u64: core::convert::From<T>,
 {
     let mut sum = u64::default();
     let len = data.len() as u64;

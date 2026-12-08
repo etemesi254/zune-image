@@ -15,7 +15,10 @@
 //! but the main gist is that instead of converting back and forth, use a simple matrix that allows such calculations
 //! this routine adapts that for use
 //!
-use std::f32::consts::PI;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // the tests link std, whose methods take over
+use num_traits::Float;
+use core::f32::consts::PI;
 
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;

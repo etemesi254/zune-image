@@ -322,7 +322,7 @@ mod neon_transpose_tests {
 
     #[test]
     fn test_transpose_neon_u8_equivalence() {
-        if !std::arch::is_aarch64_feature_detected!("neon") {
+        if !aarch64_feature!("neon") {
             return;
         }
 
@@ -347,7 +347,7 @@ mod neon_transpose_tests {
 
     #[test]
     fn test_transpose_neon_u16_equivalence() {
-        if !std::arch::is_aarch64_feature_detected!("neon") {
+        if !aarch64_feature!("neon") {
             return;
         }
 
@@ -372,7 +372,7 @@ mod neon_transpose_tests {
 
     #[test]
     fn test_transpose_neon_f32_equivalence() {
-        if !std::arch::is_aarch64_feature_detected!("neon") {
+        if !aarch64_feature!("neon") {
             return;
         }
 

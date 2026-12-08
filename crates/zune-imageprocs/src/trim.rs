@@ -8,6 +8,7 @@
 
 //! Remove borders that are the same color as the corner.
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;

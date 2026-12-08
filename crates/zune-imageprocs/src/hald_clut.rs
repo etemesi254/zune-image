@@ -1,6 +1,7 @@
 //! Recolor an image with a Hald color lookup table (CLUT).
 //!
 //! See [`HaldClut`].
+use crate::prelude::*;
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;

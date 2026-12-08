@@ -9,7 +9,8 @@
 //! Resize an image to a new width and height
 //!
 //!
-use std::cmp::PartialEq;
+use crate::prelude::*;
+use core::cmp::PartialEq;
 
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::colorspace::ColorCharacteristics;
@@ -364,7 +365,7 @@ impl OperationsTrait for Resize {
                 .iter_mut()
                 .zip(dest_frame.channels_mut(colorspace, false))
             {
-                std::mem::swap(old_chan, new_chan);
+                core::mem::swap(old_chan, new_chan);
             }
         }
 

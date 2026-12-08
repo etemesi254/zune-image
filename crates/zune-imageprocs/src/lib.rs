@@ -185,6 +185,7 @@
 //!
 //! | Feature | Default | Enables |
 //! |---|---|---|
+//! | `std` | yes | The standard library; without it the crate is `no_std` (see below) |
 //! | `threads` | yes | Multithreaded filters. Turn off where threads are unavailable (e.g. `wasm32-unknown-unknown`) |
 //! | `sse2`, `sse3`, `sse41`, `avx2` | yes | x86 SIMD code paths, chosen at runtime from what the CPU supports |
 //! | `cms` | yes | `color_transform::ColorTransform`, via [moxcms](https://docs.rs/moxcms) |
@@ -193,6 +194,15 @@
 //! | `log` | no | Trace logging through the `log` crate |
 //! | `portable-simd` | no | Routines written with portable SIMD. Needs nightly |
 //! | `benchmarks` | no | Built-in benchmarks. Needs nightly |
+//!
+//! `threads`, `cms`, `fx` and `exif` need the standard library, so they turn on `std`.
+//!
+//! # `no_std`
+//!
+//! With `default-features = false` the crate needs only `core` and `alloc`. Every
+//! operation but `ColorTransform`, `Fx` and `AutoOrient`'s EXIF handling is
+//! available; operations run on one thread, SIMD paths are chosen from the target
+//! features the crate is compiled with, and float functions come from `libm`.
 //!
 //! [`OperationsTrait`]: zune_image::traits::OperationsTrait
 //! [`Image`]: zune_image::image::Image
@@ -226,8 +236,47 @@
     clippy::too_many_lines
 )]
 
+#![cfg_attr(not(feature = "std"), no_std)]
+extern crate alloc;
+// the tests use std even when the library does not
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+/// Whether the CPU supports an x86 feature: detected at run time with `std`,
+/// otherwise known from the target features the crate was compiled with
+#[allow(unused_macros)]
+macro_rules! x86_feature {
+    ($feature:tt) => {{
+        #[cfg(feature = "std")]
+        {
+            std::is_x86_feature_detected!($feature)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = $feature)
+        }
+    }};
+}
+
+/// Whether the CPU supports an aarch64 feature, like [`x86_feature`]
+#[allow(unused_macros)]
+macro_rules! aarch64_feature {
+    ($feature:tt) => {{
+        #[cfg(feature = "std")]
+        {
+            std::arch::is_aarch64_feature_detected!($feature)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = $feature)
+        }
+    }};
+}
+
 pub use filter_ext::FilterExt;
 pub use zune_image;
+
+mod prelude;
 
 pub mod affine;
 pub mod append;

@@ -15,6 +15,7 @@
 //!     .box_blur(3)?;
 //! # Ok::<(), ImageErrors>(())
 //! ```
+use crate::prelude::*;
 use crate::affine::AffineTransform;
 use crate::bilateral_filter::BilateralFilter;
 use crate::blend::Blend;
@@ -925,6 +926,7 @@ impl FilterExt for Image {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::colorspace::ColorSpace;
     use zune_image::errors::ImageErrors;
     use zune_image::image::Image;

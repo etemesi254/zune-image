@@ -1,6 +1,7 @@
 //! Composite one image onto another with Porter-Duff operators and blend modes.
 //!
 //! See [`Composite`] and [`CompositeMethod`].
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
@@ -578,6 +579,7 @@ fn composite_region<T>(
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;
     use zune_image::traits::OperationsTrait;
