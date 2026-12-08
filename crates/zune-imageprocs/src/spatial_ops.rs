@@ -13,6 +13,7 @@ use crate::traits::NumOps;
 
 /// Spatial operations implemented for images
 #[derive(Copy, Clone, Debug, PartialOrd, PartialEq)]
+#[non_exhaustive]
 pub enum SpatialOperations {
     /// Michelson contrast `(max - min) / (max + min)`, scaled to the full sample range
     Contrast,
