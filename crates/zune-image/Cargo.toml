@@ -11,6 +11,23 @@ categories = ["multimedia::images"]
 description = "An image library, containing necessary capabilities to decode, manipulate and encode images"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [features]
+# The standard library: reading and writing files (`Image::open`, `Image::save`, ...),
+# runtime SIMD detection, `std::error::Error` and `std::io` support.
+# Without it the crate works with `core` and `alloc`.
+std = [
+    "zune-core/std",
+    "num-traits/std",
+    "zune-jpeg?/std",
+    "zune-png?/std",
+    "zune-gif?/std",
+    "zune-qoi?/std",
+    "zune-jpegxl?/std",
+    "zune-hdr?/std",
+    "zune-bmp?/std",
+    "zune-heic?/std",
+    "jpeg-encoder?/std",
+    "jpeg-encoder?/simd",
+]
 # Single based image decoders and encoders
 log = ["zune-core/log"]
 ppm = ["zune-ppm"]
@@ -20,36 +37,40 @@ gif = ["zune-gif"]
 psd = ["zune-psd"]
 farbfeld = ["zune-farbfeld"]
 qoi = ["zune-qoi"]
-jpeg-xl = ["zune-jpegxl", "jxl-oxide"]
+# the decoder (jxl-oxide) needs std
+jpeg-xl = ["zune-jpegxl", "jxl-oxide", "std"]
 hdr = ["zune-hdr"]
 bmp = ["zune-bmp"]
 heic = ["zune-heic"]
-webp = ["image-webp"]
-jpeg_2000 = ["hayro-jpeg2000"]
-uhdr = ["gainforge","moxcms"]
+# image-webp needs std
+webp = ["image-webp", "std"]
+jpeg_2000 = ["hayro-jpeg2000", "std"]
+uhdr = ["gainforge", "moxcms", "std"]
 # Serde serialization support
-serde-support = ["zune-core/serde", "serde"]
+serde-support = ["zune-core/serde", "serde", "std"]
 # Common image formats (criteria is browser support)
 common_formats = ["jpeg", "png", "gif", "webp", "bmp"]
 # Extra formats, not commonly present but usually available in some capacity or the other
 extra_formats = ["jpeg-xl", "hdr", "farbfeld", "qoi", "ppm", "heic", "jpeg_2000", "psd"]
+# Formats that work without std
+no_std_formats = ["jpeg", "png", "gif", "bmp", "hdr", "farbfeld", "qoi", "ppm", "heic", "psd"]
 # All image formats
 image_formats = ["common_formats", "extra_formats"]
 # External crates that help us handle metadata
-metadata = ["kamadak-exif"]
+metadata = ["kamadak-exif", "std"]
 # Every supported thing
 default = ["all"]
 # Whether to use threads or not for some operations
-threads = ["zune-jpegxl?/threads", "jxl-oxide?/rayon"]
+threads = ["std", "dep:rayon", "zune-jpegxl?/threads", "jxl-oxide?/rayon"]
 # Simd support
 simd = ["zune-jpeg?/x86", "avx2", "sse41"]
 benchmarks = []
 avx2 = []
 sse41 = []
-web = ["ureq"]
+web = ["ureq", "std"]
 docs = []
 
-all = ["image_formats", "serde-support", "metadata", "threads", "simd", "log", "uhdr"]
+all = ["std", "image_formats", "serde-support", "metadata", "threads", "simd", "log", "uhdr"]
 
 [package.metadata.docs.rs]
 # document the optional URL support too
@@ -57,19 +78,19 @@ features = ["all", "web"]
 
 [dependencies]
 # Core primitives
-zune-core = { path = "../zune-core", version = "^0.5.4", features = ["std"] }
+zune-core = { path = "../zune-core", version = "^0.5.4" }
 # Images
-zune-jpeg = { path = "../zune-jpeg", version = "^0.5.16-rc4", optional = true }
+zune-jpeg = { path = "../zune-jpeg", version = "^0.5.16-rc4", optional = true, default-features = false, features = ["x86", "neon"] }
 zune-ppm = { path = "../zune-ppm", version = "^0.5.1", optional = true }
 zune-psd = { path = "../zune-psd", version = "^0.5.1", optional = true }
 zune-farbfeld = { path = "../zune-farbfeld", version = "^0.5.2", optional = true }
-zune-qoi = { path = "../zune-qoi", version = "^0.5.1", optional = true }
-zune-jpegxl = { path = "../zune-jpegxl", version = "^0.5.2", optional = true }
-zune-hdr = { path = "../zune-hdr", version = "^0.5.2", optional = true }
+zune-qoi = { path = "../zune-qoi", version = "^0.5.1", optional = true, default-features = false }
+zune-jpegxl = { path = "../zune-jpegxl", version = "^0.5.2", optional = true, default-features = false }
+zune-hdr = { path = "../zune-hdr", version = "^0.5.2", optional = true, default-features = false }
 zune-bmp = { path = "../zune-bmp", version = "^0.5.2", optional = true }
-zune-heic = { path = "../zune-heic", version = "0.5.0", optional = true }
-zune-png = { path = "../zune-png", version = "0.5.2", optional = true }
-zune-gif = { path = "../zune-gif", version = "^0.5.0", optional = true }
+zune-heic = { path = "../zune-heic", version = "0.5.0", optional = true, default-features = false }
+zune-png = { path = "../zune-png", version = "0.5.2", optional = true, default-features = false, features = ["sse"] }
+zune-gif = { path = "../zune-gif", version = "^0.5.0", optional = true, default-features = false }
 
 # Channel conversions in a safe way
 bytemuck = { version = "1.25.0", default-features = false }
@@ -78,7 +99,7 @@ bytemuck = { version = "1.25.0", default-features = false }
 serde = { version = "^1.0", optional = true }
 
 # External image APIs
-jpeg-encoder = { version = "0.7.0", optional = true, features = ["simd", "std"] }
+jpeg-encoder = { version = "0.7.0", optional = true, default-features = false }
 jxl-oxide = { version = "0.12.5", optional = true }
 hayro-jpeg2000 = { version = "0.5.0", optional = true }
 image-webp = { version = "0.2.4", optional = true }
@@ -88,10 +109,22 @@ kamadak-exif = { version = "0.6.1", optional = true }
 
 log = "0.4.29"
 ureq = { version = "3.3.0", optional = true }
-rayon = "1.12.0"
+rayon = { version = "1.12.0", optional = true }
+# float functions (floor, powf, ...) without std
+num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
+# locks for the decoder registry without std
+spin = { version = "0.10", default-features = false, features = ["rwlock"] }
 # uhdr support
 gainforge = { version = "0.5", optional = true, features = ["uhdr"] }
 moxcms = { version = "0.8", optional = true }
 [dev-dependencies]
 num-complex = "0.4.6" # Runs generate-fractals
 nanorand = { version = "0.8.0", default-features = false, features = ["wyrand", "entropy"] } # testing purposes.
+
+[[example]]
+name = "converter"
+required-features = ["std"]
+
+[[example]]
+name = "generate_fractals"
+required-features = ["std"]

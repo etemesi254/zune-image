@@ -14,6 +14,7 @@
 //! - encoding: `EncoderTrait`: Implementing this means the image can be saved to a certain format
 //!
 #![allow(unused_variables)]
+use crate::prelude::*;
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::bytestream::ZByteWriterTrait;
 use zune_core::colorspace::{ColorSpace, ALL_COLORSPACES};

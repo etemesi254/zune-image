@@ -9,6 +9,7 @@
 //!
 //! A mask is resolved against a colorspace with [`ChannelMask::positions`], which
 //! gives the indices of the selected channels in that colorspace's storage order.
+use crate::prelude::*;
 use core::fmt;
 
 use zune_core::colorspace::ColorSpace;
@@ -243,6 +244,7 @@ impl fmt::Debug for ChannelMask {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use zune_core::colorspace::ColorSpace;
 
     use super::ChannelMask;

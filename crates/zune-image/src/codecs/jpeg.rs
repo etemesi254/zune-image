@@ -17,6 +17,7 @@
 //! reduced-IDCT output for JPEGs identified as Ultra HDR in their headers:
 //! reduced decoding does not apply the gain map.
 //!
+use crate::prelude::*;
 use jpeg_encoder::{ColorType, EncodingError, JfifWrite};
 use log::{info, trace};
 use zune_core::bit_depth::BitDepth;
@@ -41,6 +42,7 @@ struct TempVt<'a, T: ZByteWriterTrait> {
 impl<'a, T: ZByteWriterTrait> JfifWrite for TempVt<'a, T> {
     fn write_all(&mut self, buf: &[u8]) -> Result<(), EncodingError> {
         self.inner.write_all(buf).map_err(|r| match r {
+            #[cfg(feature = "std")]
             ZByteIoError::StdIoError(e) => EncodingError::IoError(e),
             r => EncodingError::Write(format!("{:?}", r)),
         })

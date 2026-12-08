@@ -44,12 +44,12 @@
 //!     .unwrap();
 //! assert!(image.flatten_to_u8()[0].iter().all(|&s| s == 50));
 //! ```
+use crate::prelude::*;
 use crate::channel::{Channel, ChannelErrors};
 use crate::frame::Frame;
 use crate::image::Image;
 use crate::traits::ZuneInts;
 use bytemuck::Pod;
-use rayon::prelude::*;
 use zune_core::colorspace::ColorSpace;
 
 /// A horizontal strip of a frame, for changing in place, see the
@@ -81,6 +81,25 @@ impl<'a, T> PlanarRegionMut<'a, T> {
 struct ThreadSafePtr<T>(*mut T);
 unsafe impl<T> Send for ThreadSafePtr<T> {}
 unsafe impl<T> Sync for ThreadSafePtr<T> {}
+
+/// The number of threads regions are spread over: 1 without the `threads` feature
+fn num_threads() -> usize {
+    #[cfg(feature = "threads")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "threads"))]
+    return 1;
+}
+
+/// Run `body` for every region index, in parallel with the `threads` feature
+fn for_each_region<F: Fn(usize) + Send + Sync>(num_regions: usize, body: F) {
+    #[cfg(feature = "threads")]
+    {
+        use rayon::prelude::*;
+        (0..num_regions).into_par_iter().for_each(body);
+    }
+    #[cfg(not(feature = "threads"))]
+    (0..num_regions).for_each(body);
+}
 
 // A reasonable upper bound for stack-allocating channel pointers.
 const MAX_SUPPORTED_CHANNELS: usize = 16;
@@ -150,7 +169,7 @@ impl Image {
         T: ZuneInts<T> + Default + Copy + 'static + Pod + Send + Sync,
         F: Fn(&mut PlanarRegionMut<'_, T>) + Send + Sync,
     {
-        let num_threads = rayon::current_num_threads();
+        let num_threads = num_threads();
         let target_regions = num_threads * REGION_DISTRIBUTION_SPLIT;
         let lines_per_region = height.div_ceil(target_regions).max(1);
         let num_regions = height.div_ceil(lines_per_region);
@@ -167,7 +186,7 @@ impl Image {
             MAX_SUPPORTED_CHANNELS
         );
 
-        let mut ptrs = [ThreadSafePtr(std::ptr::null_mut()); MAX_SUPPORTED_CHANNELS];
+        let mut ptrs = [ThreadSafePtr(core::ptr::null_mut()); MAX_SUPPORTED_CHANNELS];
         let mut lengths = [0usize; MAX_SUPPORTED_CHANNELS];
 
         for (i, channel) in channel_slice.iter_mut().enumerate() {
@@ -176,24 +195,24 @@ impl Image {
             lengths[i] = slice.len();
         }
 
-        (0..num_regions).into_par_iter().for_each(|i| {
+        for_each_region(num_regions, |i| {
             let y_offset = i * lines_per_region;
-            let current_height = std::cmp::min(lines_per_region, height - y_offset);
+            let current_height = core::cmp::min(lines_per_region, height - y_offset);
 
             let start_idx = y_offset * width;
             let end_idx = start_idx + (current_height * width);
 
             let mut current_channels: [&mut [T]; MAX_SUPPORTED_CHANNELS] =
-                std::array::from_fn(|_| &mut [] as &mut [T]);
+                core::array::from_fn(|_| &mut [] as &mut [T]);
 
             for c in 0..num_channels {
-                let safe_end = std::cmp::min(end_idx, lengths[c]);
+                let safe_end = core::cmp::min(end_idx, lengths[c]);
                 let slice_len = safe_end.saturating_sub(start_idx);
                 // safety, `i` will always be unique per chunk
 
                 unsafe {
                     current_channels[c] =
-                        std::slice::from_raw_parts_mut(ptrs[c].0.add(start_idx), slice_len);
+                        core::slice::from_raw_parts_mut(ptrs[c].0.add(start_idx), slice_len);
                 }
             }
 
@@ -381,7 +400,7 @@ impl Image {
             return Ok(());
         }
 
-        let num_threads = rayon::current_num_threads();
+        let num_threads = num_threads();
         let target_regions = num_threads * REGION_DISTRIBUTION_SPLIT;
         let lines_per_region = height.div_ceil(target_regions).max(1);
         let num_regions = height.div_ceil(lines_per_region);
@@ -411,7 +430,7 @@ impl Image {
             }
 
             // Extract mutable thread-safe pointers for the destination
-            let mut dest_ptrs = [ThreadSafePtr(std::ptr::null_mut()); MAX_SUPPORTED_CHANNELS];
+            let mut dest_ptrs = [ThreadSafePtr(core::ptr::null_mut()); MAX_SUPPORTED_CHANNELS];
 
             for (i, channel) in dest_slice.iter_mut().enumerate() {
                 let slice = channel.reinterpret_as_mut::<T>()?;
@@ -419,28 +438,28 @@ impl Image {
                 lengths[i] = slice.len();
             }
 
-            (0..num_regions).into_par_iter().for_each(|i| {
+            for_each_region(num_regions, |i| {
                 let y_offset = i * lines_per_region;
-                let current_height = std::cmp::min(lines_per_region, height - y_offset);
+                let current_height = core::cmp::min(lines_per_region, height - y_offset);
 
                 let start_idx = y_offset * width;
                 let end_idx = start_idx + (current_height * width);
 
                 let mut current_src: [&[T]; MAX_SUPPORTED_CHANNELS] =
-                    std::array::from_fn(|_| &[] as &[T]);
+                    core::array::from_fn(|_| &[] as &[T]);
 
                 let mut current_dest: [&mut [T]; MAX_SUPPORTED_CHANNELS] =
-                    std::array::from_fn(|_| &mut [] as &mut [T]);
+                    core::array::from_fn(|_| &mut [] as &mut [T]);
 
                 for c in 0..num_channels {
-                    let safe_end = std::cmp::min(end_idx, lengths[c]);
+                    let safe_end = core::cmp::min(end_idx, lengths[c]);
                     let slice_len = safe_end.saturating_sub(start_idx);
 
                     unsafe {
                         current_src[c] =
                             if let Some(src_slice) = src_ptrs[c] { src_slice } else { &[] };
                         // Dest is strictly chunked
-                        current_dest[c] = std::slice::from_raw_parts_mut(
+                        current_dest[c] = core::slice::from_raw_parts_mut(
                             dest_ptrs[c].0.add(start_idx),
                             slice_len,
                         );
@@ -469,7 +488,7 @@ mod tests {
     fn test_planar_regions() {
         let mut img = Image::fill(128_u8, ColorSpace::RGB, 1000, 1000);
         img.par_process_regions::<u8, _>(true, |x| {
-            println!("{:?},{:?}", x.height, x.y_offset);
+            std::println!("{:?},{:?}", x.height, x.y_offset);
         })
         .unwrap();
     }

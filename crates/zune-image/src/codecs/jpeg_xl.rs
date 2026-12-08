@@ -16,8 +16,9 @@
 //! (modular, no var-dct) with support for 8 bit and
 //! 16 bit images with no palette support
 //!
+use crate::prelude::*;
 use std::io::Read;
-use std::mem::size_of;
+use core::mem::size_of;
 use std::thread::sleep;
 use std::time::Duration;
 

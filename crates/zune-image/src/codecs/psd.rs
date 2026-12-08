@@ -13,6 +13,7 @@
 #![cfg(feature = "psd")]
 #![cfg_attr(feature = "docs", doc(cfg(feature = "psd")))]
 
+use crate::prelude::*;
 use zune_core::bytestream::ZByteReaderTrait;
 use zune_core::colorspace::ColorSpace;
 use zune_core::result::DecodingResult;

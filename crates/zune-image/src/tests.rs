@@ -8,6 +8,7 @@
 
 #![cfg(test)]
 
+use crate::prelude::*;
 use crate::codecs::ImageFormat;
 
 #[test]
@@ -48,6 +49,7 @@ fn test_fractal() {
 }
 
 /// A fresh, empty directory for a test
+#[cfg(feature = "std")]
 fn test_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("zune-image-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -55,6 +57,7 @@ fn test_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn save_with_options_uses_the_options() {
     use zune_core::colorspace::ColorSpace;
@@ -82,6 +85,7 @@ fn save_with_options_uses_the_options() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn save_matches_extensions_without_regard_to_case() {
     use zune_core::colorspace::ColorSpace;
@@ -96,6 +100,7 @@ fn save_matches_extensions_without_regard_to_case() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn saving_to_a_format_without_encoder_keeps_the_existing_file() {
     use zune_core::colorspace::ColorSpace;
@@ -131,6 +136,7 @@ fn encode_with_options_matches_write_to_vec_with_options() {
 }
 
 mod registered_decoders {
+    use crate::prelude::*;
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::DecoderOptions;
@@ -238,6 +244,7 @@ mod registered_decoders {
     }
 
     #[test]
+    #[cfg(feature = "std")]
     fn open_falls_back_to_the_extension() {
         const FORMAT: ImageFormat = ImageFormat::Custom("testext");
         register_decoder(FORMAT, |r, _| {

@@ -7,6 +7,7 @@
 //!
 //!
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::ZByteReaderTrait;
 use zune_core::colorspace::ColorSpace;
@@ -23,6 +24,7 @@ where
     T: ZByteReaderTrait
 {
     fn decode(&mut self) -> Result<Image, ImageErrors> {
+        #[cfg_attr(not(feature = "metadata"), allow(unused_mut))]
         let mut metadata = self.read_headers()?.unwrap();
 
         let pixels = self.decode()?;

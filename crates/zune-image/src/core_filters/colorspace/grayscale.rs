@@ -28,7 +28,7 @@ pub fn rgb_to_grayscale_u8(r: &[u8], g: &[u8], b: &[u8], out: &mut [u8], max_val
         {
             use crate::core_filters::colorspace::grayscale::avx2::convert_rgb_to_grayscale_u8_avx2;
 
-            if is_x86_feature_detected!("avx2") {
+            if x86_feature!("avx2") {
                 unsafe {
                     return convert_rgb_to_grayscale_u8_avx2(r, g, b, out);
                 }
@@ -39,7 +39,7 @@ pub fn rgb_to_grayscale_u8(r: &[u8], g: &[u8], b: &[u8], out: &mut [u8], max_val
         {
             use crate::core_filters::colorspace::grayscale::sse41::convert_rgb_to_grayscale_u8_sse41;
 
-            if is_x86_feature_detected!("sse4.1") {
+            if x86_feature!("sse4.1") {
                 unsafe {
                     return convert_rgb_to_grayscale_u8_sse41(r, g, b, out);
                 }
@@ -121,6 +121,7 @@ mod benchmarks {
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale_scalar;
 
     /// Planar test channels of `len` pixels
@@ -147,13 +148,13 @@ mod tests {
             #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
             {
                 #[cfg(feature = "avx2")]
-                if is_x86_feature_detected!("avx2") {
+                if x86_feature!("avx2") {
                     let mut out = vec![0; len];
                     unsafe { super::avx2::convert_rgb_to_grayscale_u8_avx2(&r, &g, &b, &mut out) };
                     assert_eq!(out, expected, "avx2, length {len}");
                 }
                 #[cfg(feature = "sse41")]
-                if is_x86_feature_detected!("sse4.1") {
+                if x86_feature!("sse4.1") {
                     let mut out = vec![0; len];
                     unsafe { super::sse41::convert_rgb_to_grayscale_u8_sse41(&r, &g, &b, &mut out) };
                     assert_eq!(out, expected, "sse4.1, length {len}");

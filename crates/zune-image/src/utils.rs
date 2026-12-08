@@ -1,9 +1,9 @@
 //! A set of miscellaneous functions that are good to have
 
-use std::cmp::min;
-use std::io::{BufRead, Seek};
+use crate::prelude::*;
+use core::cmp::min;
 
-use zune_core::bytestream::ZByteReaderTrait;
+use crate::codecs::BoxableReader;
 
 use crate::channel::{Channel, ChannelErrors};
 use crate::metadata::ImageMetadata;
@@ -14,13 +14,13 @@ fn swizzle_three_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     {
         // Note that this `unsafe` block is safe because we're testing
         // that the `avx2` feature is indeed available on our CPU.
-        if is_x86_feature_detected!("avx2") {
+        if x86_feature!("avx2") {
             return unsafe { swizzle_three_channels_avx(r, y) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             return unsafe { swizzle_three_channels_neon(r, y) };
         }
     }
@@ -61,13 +61,13 @@ fn swizzle_four_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     {
         // Note that this `unsafe` block is safe because we're testing
         // that the `avx2` feature is indeed available on our CPU.
-        if is_x86_feature_detected!("avx2") {
+        if x86_feature!("avx2") {
             return unsafe { swizzle_four_channels_avx(r, y) };
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
+        if aarch64_feature!("neon") {
             return unsafe { swizzle_four_channels_neon(r, y) };
         }
     }
@@ -217,7 +217,7 @@ pub fn swizzle_channels<T: Copy + Default + 'static>(
 /// Returns the dimensions, colorspace, depth, format and other metadata, or `None`
 /// if the format is unknown, its decoder is not compiled in, or the headers
 /// cannot be read.
-pub fn decode_info<T: ZByteReaderTrait + BufRead + Seek>(bytes: T) -> Option<ImageMetadata> {
+pub fn decode_info<T: BoxableReader>(bytes: T) -> Option<ImageMetadata> {
     match crate::codecs::guess_format(bytes) {
         None => None,
         Some((format, bytes)) => {
