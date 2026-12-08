@@ -24,6 +24,7 @@ use crate::utils::rgba_to_channels;
 
 /// Padding method to use
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum PadMethod {
     /// Create a border with a constant value
     Constant,

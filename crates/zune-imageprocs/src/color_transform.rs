@@ -15,6 +15,7 @@ use zune_image::traits::{OperationColorValues, OperationsTrait};
 /// Target color profiles a [`ColorTransform`] can convert into.
 #[derive(Debug, Clone, Copy)]
 #[allow(non_camel_case_types)]
+#[non_exhaustive]
 pub enum ColorProfiles {
     /// sRGB (IEC 61966-2-1)
     sRGB,

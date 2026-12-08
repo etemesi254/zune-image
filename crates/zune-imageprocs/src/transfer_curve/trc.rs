@@ -312,6 +312,7 @@ pub fn hlg_from_linear(linear: f32) -> f32 {
 /// Declares transfer function for transfer components into a linear colorspace and its inverse
 ///
 /// Checks [info](https://en.wikipedia.org/wiki/Transfer_functions_in_imaging)
+#[non_exhaustive]
 pub enum TransferFunction {
     /// sRGB Transfer function
     Srgb,

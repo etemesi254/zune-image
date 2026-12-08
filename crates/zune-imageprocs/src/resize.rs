@@ -31,6 +31,7 @@ pub(crate) mod seperable_kernel;
 
 /// Resampling algorithms available for image resizing.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ResizeMethod {
     /// Lanczos filter with a window of 3. Provides the highest quality and sharpest
     /// results for both upscaling and downscaling, but is the slowest.
@@ -65,6 +66,7 @@ pub enum ResizeMethod {
 
 /// Geometry constraints for calculating the final resized dimensions.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum ResizeDimensions {
     /// Resizes the image by a percentage of its original width and height (e.g., `50`, `75`).
     Percentage(usize, usize),
@@ -84,6 +86,15 @@ pub enum ResizeDimensions {
     EnlargeToFit(usize, usize),
     /// Scales the image so its total pixel count matches the specified area, maintaining aspect ratio.
     Area(usize),
+}
+
+impl ResizeDimensions {
+    /// The width and height `image` would have after resizing to these
+    /// dimensions.
+    #[must_use]
+    pub fn output_dimensions(self, image: &Image) -> (usize, usize) {
+        calc_absolute_dimensions(self, image)
+    }
 }
 /// Resizes an image to new dimensions using a specified resampling algorithm.
 ///

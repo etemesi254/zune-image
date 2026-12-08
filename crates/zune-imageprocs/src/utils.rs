@@ -44,6 +44,7 @@ pub fn z_prefetch<T>(data: &[T], position: usize) {
 
 /// The position of the source image on the destination
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum Gravity {
     /// Place the image so that it seems like it's from the
     /// center of the canvas

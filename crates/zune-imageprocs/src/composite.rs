@@ -15,8 +15,11 @@ pub use crate::utils::Gravity;
 ///
 /// Each variant corresponds to a Porter-Duff compositing operator or a blend mode.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompositeMethod {
     /// Porter-Duff: place source over destination, blending via source alpha.
+    ///
+    /// Without alpha this copies the source, like [`Src`](Self::Src).
     Over,
     /// Porter-Duff: replace destination entirely with source.
     ///
@@ -51,16 +54,171 @@ pub enum CompositeMethod {
     /// Blend mode: multiply source and destination channel values together.
     ///
     /// The result is always darker than or equal to either input. Works on both
-    /// alpha and non-alpha images.
+    /// alpha and non-alpha images; where the source is transparent the
+    /// destination shows unchanged.
     Multiply,
     /// Blend mode: invert-multiply-invert (complement of Multiply).
     ///
     /// The result is always lighter than or equal to either input. Works on both
-    /// alpha and non-alpha images.
+    /// alpha and non-alpha images; where the source is transparent the
+    /// destination shows unchanged.
     Screen,
+    /// Porter-Duff: clear the destination where the source lies, to
+    /// transparent (or black without alpha).
+    Clear,
+    /// Porter-Duff: source on top of destination, only where the destination
+    /// has content; the destination's alpha is kept.
+    SrcAtop,
+    /// Porter-Duff: destination over source, the reverse of [`Over`](Self::Over).
+    DstOver,
+    /// Porter-Duff: destination on top of source, only where the source has
+    /// content; the source's alpha is used.
+    DstAtop,
+    /// Porter-Duff: add source and destination, clamping at full value.
+    Add,
+    /// Porter-Duff: add as much of the source as the destination has room
+    /// (transparency) for.
+    Saturate,
+    /// Blend mode: [`Multiply`](Self::Multiply) or [`Screen`](Self::Screen)
+    /// depending on the destination, keeping its highlights and shadows.
+    Overlay,
+    /// Blend mode: the darker of source and destination.
+    Darken,
+    /// Blend mode: the lighter of source and destination.
+    Lighten,
+    /// Blend mode: brighten the destination to reflect the source.
+    ColorDodge,
+    /// Blend mode: darken the destination to reflect the source.
+    ColorBurn,
+    /// Blend mode: [`Multiply`](Self::Multiply) or [`Screen`](Self::Screen)
+    /// depending on the source, like a harsh spotlight.
+    HardLight,
+    /// Blend mode: darken or lighten depending on the source, like a diffused
+    /// spotlight.
+    SoftLight,
+    /// Blend mode: the absolute difference of source and destination.
+    Difference,
+    /// Blend mode: like [`Difference`](Self::Difference) with lower contrast.
+    Exclusion,
+}
+
+impl CompositeMethod {
+    /// Whether this is a separable blend mode, composited with the W3C
+    /// formula: `B(Cd, Cs)` where both images have content, each image's own
+    /// color where only one does
+    const fn is_blend_mode(self) -> bool {
+        matches!(
+            self,
+            CompositeMethod::Multiply
+                | CompositeMethod::Screen
+                | CompositeMethod::Overlay
+                | CompositeMethod::Darken
+                | CompositeMethod::Lighten
+                | CompositeMethod::ColorDodge
+                | CompositeMethod::ColorBurn
+                | CompositeMethod::HardLight
+                | CompositeMethod::SoftLight
+                | CompositeMethod::Difference
+                | CompositeMethod::Exclusion
+        )
+    }
+
+    /// The operators that only mean something with an alpha channel, and do
+    /// nothing without one
+    const fn requires_alpha(self) -> bool {
+        matches!(
+            self,
+            CompositeMethod::DstIn
+                | CompositeMethod::DstOut
+                | CompositeMethod::SrcIn
+                | CompositeMethod::SrcOut
+                | CompositeMethod::Xor
+        )
+    }
+
+    /// The Porter-Duff factors `(Fa, Fb)` for source and destination, given
+    /// their alphas: `out = Cs * As * Fa + Cd * Ad * Fb`
+    fn porter_duff_factors(self, a_src: f32, a_dst: f32) -> (f32, f32) {
+        match self {
+            CompositeMethod::Over => (1.0, 1.0 - a_src),
+            CompositeMethod::DstIn => (0.0, a_src),
+            CompositeMethod::DstOut => (0.0, 1.0 - a_src),
+            CompositeMethod::SrcIn => (a_dst, 0.0),
+            CompositeMethod::SrcOut => (1.0 - a_dst, 0.0),
+            CompositeMethod::Xor => (1.0 - a_dst, 1.0 - a_src),
+            CompositeMethod::Clear => (0.0, 0.0),
+            CompositeMethod::SrcAtop => (a_dst, 1.0 - a_src),
+            CompositeMethod::DstOver => (1.0 - a_dst, 1.0),
+            CompositeMethod::DstAtop => (1.0 - a_dst, a_src),
+            CompositeMethod::Saturate => {
+                let fa = if a_src > 0.0 { ((1.0 - a_dst) / a_src).min(1.0) } else { 1.0 };
+                (fa, 1.0)
+            }
+            // Add; the other methods do not use these factors
+            _ => (1.0, 1.0),
+        }
+    }
+}
+
+/// A separable blend function `B(Cd, Cs)` (destination, source), on values
+/// from 0 to 1, as the W3C compositing specification defines them
+fn blend_channel(method: CompositeMethod, cd: f32, cs: f32) -> f32 {
+    let screen = |a: f32, b: f32| a + b - a * b;
+    let hard_light = |cd: f32, cs: f32| {
+        if cs <= 0.5 {
+            cd * 2.0 * cs
+        } else {
+            screen(cd, 2.0 * cs - 1.0)
+        }
+    };
+    match method {
+        CompositeMethod::Multiply => cd * cs,
+        CompositeMethod::Screen => screen(cd, cs),
+        CompositeMethod::Overlay => hard_light(cs, cd),
+        CompositeMethod::Darken => cd.min(cs),
+        CompositeMethod::Lighten => cd.max(cs),
+        CompositeMethod::ColorDodge => {
+            if cd <= 0.0 {
+                0.0
+            } else if cs >= 1.0 {
+                1.0
+            } else {
+                (cd / (1.0 - cs)).min(1.0)
+            }
+        }
+        CompositeMethod::ColorBurn => {
+            if cd >= 1.0 {
+                1.0
+            } else if cs <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - cd) / cs).min(1.0)
+            }
+        }
+        CompositeMethod::HardLight => hard_light(cd, cs),
+        CompositeMethod::SoftLight => {
+            if cs <= 0.5 {
+                cd - (1.0 - 2.0 * cs) * cd * (1.0 - cd)
+            } else {
+                let d = if cd <= 0.25 {
+                    ((16.0 * cd - 12.0) * cd + 4.0) * cd
+                } else {
+                    cd.sqrt()
+                };
+                cd + (2.0 * cs - 1.0) * (d - cd)
+            }
+        }
+        CompositeMethod::Difference => (cd - cs).abs(),
+        CompositeMethod::Exclusion => cd + cs - 2.0 * cd * cs,
+        _ => cs,
+    }
 }
 
 /// Composite one image onto another.
+///
+/// Animations are composited frame by frame: each destination frame gets the
+/// source frame with the same index, and a source with fewer frames repeats
+/// its last one, so a still image is drawn onto every frame.
 ///
 /// The source is drawn onto the destination at a fixed position ([`Composite::new`])
 /// or one given by a [`Gravity`] ([`Composite::new_gravity`]). Both images must share
@@ -216,83 +374,69 @@ impl OperationsTrait for Composite {
     }
 }
 
+/// Draw each frame of the source onto the destination frame with the same
+/// index. A source with fewer frames repeats its last one, so a still image
+/// is drawn onto every frame of an animation; source frames past the
+/// destination's are not used.
 fn composite_two_images(
-    src_image: &Image, dst_image: &mut Image, w: usize, h: usize, method: CompositeMethod,
+    src_image: &Image, dst_image: &mut Image, x: usize, y: usize, method: CompositeMethod,
 ) -> Result<(), ImageErrors> {
-    let (start_x, start_y) = (w, h);
     let (src_width, src_height) = src_image.dimensions();
     let colorspace = dst_image.colorspace();
     let has_alpha = colorspace.has_alpha();
 
-    match dst_image.depth().bit_type() {
-        BitType::U8 => {
-            // Safely extract all immutable source channels upfront
-            let src_channels: Vec<&[u8]> = src_image.frames_ref()[0] // Assuming single frame for brevity
-                .channels_ref(colorspace, false)
+    macro_rules! composite_frames {
+        ($t:ty) => {{
+            // every channel of every source frame, read up front
+            let src_frames = src_image
+                .frames_ref()
                 .iter()
-                .map(|ch| ch.reinterpret_as().unwrap())
-                .collect();
-
-            dst_image.par_process_regions::<u8, _>(false, |region| {
-                composite_region::<u8>(
-                    region,
-                    &src_channels,
-                    src_width,
-                    src_height,
-                    start_x,
-                    start_y,
-                    method,
-                    has_alpha,
-                );
-            })?;
-        }
-        BitType::U16 => {
-            // Safely extract all immutable source channels upfront
-            let src_channels: Vec<&[u16]> = src_image.frames_ref()[0] // Assuming single frame for brevity
-                .channels_ref(colorspace, false)
-                .iter()
-                .map(|ch| ch.reinterpret_as().unwrap())
-                .collect();
-
-            dst_image.par_process_regions::<_, _>(false, |region| {
-                composite_region(
-                    region,
-                    &src_channels,
-                    src_width,
-                    src_height,
-                    start_x,
-                    start_y,
-                    method,
-                    has_alpha,
-                );
-            })?;
-        }
-        BitType::F32 => {
-            // Safely extract all immutable source channels upfront
-            let src_channels: Vec<&[f32]> = src_image.frames_ref()[0] // Assuming single frame for brevity
-                .channels_ref(colorspace, false)
-                .iter()
-                .map(|ch| ch.reinterpret_as().unwrap())
-                .collect();
-
-            dst_image.par_process_regions::<_, _>(false, |region| {
-                composite_region(
-                    region,
-                    &src_channels,
-                    src_width,
-                    src_height,
-                    start_x,
-                    start_y,
-                    method,
-                    has_alpha,
-                );
-            })?;
-        }
-        d => return Err(ImageErrors::ImageOperationNotImplemented("composite", d)),
+                .map(|frame| {
+                    frame
+                        .channels_ref(colorspace, false)
+                        .iter()
+                        .map(|channel| channel.reinterpret_as::<$t>())
+                        .collect::<Result<Vec<&[$t]>, _>>()
+                })
+                .collect::<Result<Vec<Vec<&[$t]>>, _>>()?;
+            if src_frames.is_empty() {
+                return Ok(());
+            }
+            let (width, height) = dst_image.dimensions();
+            for (index, frame) in dst_image.frames_mut().iter_mut().enumerate() {
+                let src_channels = &src_frames[index.min(src_frames.len() - 1)];
+                Image::par_process_frame_regions::<$t, _>(
+                    frame,
+                    width,
+                    height,
+                    colorspace,
+                    false,
+                    |region| {
+                        composite_region::<$t>(
+                            region,
+                            src_channels,
+                            src_width,
+                            src_height,
+                            x,
+                            y,
+                            method,
+                            has_alpha,
+                        );
+                    },
+                )?;
+            }
+        }};
     }
 
+    match dst_image.depth().bit_type() {
+        BitType::U8 => composite_frames!(u8),
+        BitType::U16 => composite_frames!(u16),
+        BitType::F32 => composite_frames!(f32),
+        d => return Err(ImageErrors::ImageOperationNotImplemented("composite", d)),
+    }
     Ok(())
 }
+
 #[allow(clippy::too_many_arguments)]
 fn composite_region<T>(
     region: &mut PlanarRegionMut<'_, T>, src_channels: &[&[T]], src_width: usize,
@@ -361,92 +505,70 @@ fn composite_region<T>(
                 }
             });
         }
-        CompositeMethod::Over => {
-            if let Some(a_idx) = alpha_idx {
-                process_overlap!(|s_idx, d_idx| {
-                    let a_src = (f32::from(src_channels[a_idx][s_idx]) * inv_max).clamp(0.0, 1.0);
-                    let a_dst =
-                        (f32::from(region.channels[a_idx][d_idx]) * inv_max).clamp(0.0, 1.0);
-
-                    // Blend colors: C_out = a_src * C_src + (1 - a_src) * C_dst
-                    for c in 0..num_color_channels {
-                        let c_src = f32::from(src_channels[c][s_idx]);
-                        let c_dst = f32::from(region.channels[c][d_idx]);
-                        let out = a_src * c_src + (1.0 - a_src) * c_dst;
-                        region.channels[c][d_idx] = T::from_f32(out.clamp(0.0, max_val).round());
-                    }
-
-                    // Blend alpha: A_out = A_src + A_dst * (1 - A_src)
-                    let out_alpha = a_src + a_dst * (1.0 - a_src);
-                    region.channels[a_idx][d_idx] =
-                        T::from_f32((out_alpha.clamp(0.0, 1.0) * max_val).round());
-                });
-            } else {
-                // If there is no alpha, `Over` behaves exactly like `Src`
-                process_overlap!(|s_idx, d_idx| {
-                    for c in 0..num_color_channels {
-                        region.channels[c][d_idx] = src_channels[c][s_idx];
-                    }
-                });
-            }
-        }
-        CompositeMethod::DstIn
+        CompositeMethod::Over
+        | CompositeMethod::DstIn
         | CompositeMethod::DstOut
         | CompositeMethod::SrcIn
         | CompositeMethod::SrcOut
-        | CompositeMethod::Xor => {
-            if let Some(a_idx) = alpha_idx {
-                process_overlap!(|s_idx, d_idx| {
-                    let a_src = (f32::from(src_channels[a_idx][s_idx]) * inv_max).clamp(0.0, 1.0);
-                    let a_dst =
-                        (f32::from(region.channels[a_idx][d_idx]) * inv_max).clamp(0.0, 1.0);
-
-                    // Consolidate the math factors for all Alpha-Masked operators
-                    let (color_src_factor, color_dst_factor, out_alpha) = match method {
-                        CompositeMethod::DstIn => (0.0, a_src, a_dst * a_src),
-                        CompositeMethod::DstOut => (0.0, 1.0 - a_src, a_dst * (1.0 - a_src)),
-                        CompositeMethod::SrcIn => (a_dst, 0.0, a_src * a_dst),
-                        CompositeMethod::SrcOut => (1.0 - a_dst, 0.0, a_src * (1.0 - a_dst)),
-                        CompositeMethod::Xor => (
-                            1.0 - a_dst,
-                            1.0 - a_src,
-                            a_src + a_dst - 2.0 * a_src * a_dst,
-                        ),
-                        _ => unreachable!(),
-                    };
-
-                    for c in 0..num_color_channels {
-                        let c_src = f32::from(src_channels[c][s_idx]) * inv_max;
-                        let c_dst = f32::from(region.channels[c][d_idx]) * inv_max;
-                        let out = c_src * color_src_factor + c_dst * color_dst_factor;
-                        region.channels[c][d_idx] =
-                            T::from_f32((out.clamp(0.0, 1.0) * max_val).round());
-                    }
-
-                    region.channels[a_idx][d_idx] =
-                        T::from_f32((out_alpha.clamp(0.0, 1.0) * max_val).round());
-                });
+        | CompositeMethod::Xor
+        | CompositeMethod::Multiply
+        | CompositeMethod::Screen
+        | CompositeMethod::Clear
+        | CompositeMethod::SrcAtop
+        | CompositeMethod::DstOver
+        | CompositeMethod::DstAtop
+        | CompositeMethod::Add
+        | CompositeMethod::Saturate
+        | CompositeMethod::Overlay
+        | CompositeMethod::Darken
+        | CompositeMethod::Lighten
+        | CompositeMethod::ColorDodge
+        | CompositeMethod::ColorBurn
+        | CompositeMethod::HardLight
+        | CompositeMethod::SoftLight
+        | CompositeMethod::Difference
+        | CompositeMethod::Exclusion => {
+            // Colors are mixed premultiplied by their alpha, then divided by
+            // the result's alpha. Without alpha both images count as opaque,
+            // except for the operators that need alpha, which do nothing.
+            if alpha_idx.is_none() && method.requires_alpha() {
+                return;
             }
-        }
-        CompositeMethod::Multiply => {
+            let blend_mode = method.is_blend_mode();
+            // integer samples round to the nearest value; float ones are kept
+            let scale = |v: f32| {
+                let v = v.clamp(0.0, 1.0) * max_val;
+                if max_val > 1.0 { v.round() } else { v }
+            };
             process_overlap!(|s_idx, d_idx| {
+                let (a_src, a_dst) = match alpha_idx {
+                    Some(a_idx) => (
+                        (f32::from(src_channels[a_idx][s_idx]) * inv_max).clamp(0.0, 1.0),
+                        (f32::from(region.channels[a_idx][d_idx]) * inv_max).clamp(0.0, 1.0),
+                    ),
+                    None => (1.0, 1.0),
+                };
+                let (fa, fb) = method.porter_duff_factors(a_src, a_dst);
+                let out_alpha = if blend_mode {
+                    a_src + a_dst - a_src * a_dst
+                } else {
+                    (a_src * fa + a_dst * fb).min(1.0)
+                };
                 for c in 0..num_color_channels {
-                    let s = f32::from(src_channels[c][s_idx]) * inv_max;
-                    let d = f32::from(region.channels[c][d_idx]) * inv_max;
-                    let out = s * d;
-                    region.channels[c][d_idx] =
-                        T::from_f32((out.clamp(0.0, 1.0) * max_val).round());
+                    let c_src = (f32::from(src_channels[c][s_idx]) * inv_max).clamp(0.0, 1.0);
+                    let c_dst = (f32::from(region.channels[c][d_idx]) * inv_max).clamp(0.0, 1.0);
+                    let premultiplied = if blend_mode {
+                        (1.0 - a_dst) * c_src * a_src
+                            + (1.0 - a_src) * c_dst * a_dst
+                            + a_src * a_dst * blend_channel(method, c_dst, c_src)
+                    } else {
+                        (c_src * a_src * fa + c_dst * a_dst * fb).min(1.0)
+                    };
+                    let out = if out_alpha > 0.0 { premultiplied / out_alpha } else { 0.0 };
+                    region.channels[c][d_idx] = T::from_f32(scale(out));
                 }
-            });
-        }
-        CompositeMethod::Screen => {
-            process_overlap!(|s_idx, d_idx| {
-                for c in 0..num_color_channels {
-                    let s = f32::from(src_channels[c][s_idx]) * inv_max;
-                    let d = f32::from(region.channels[c][d_idx]) * inv_max;
-                    let out = 1.0 - (1.0 - s) * (1.0 - d);
-                    region.channels[c][d_idx] =
-                        T::from_f32((out.clamp(0.0, 1.0) * max_val).round());
+                if let Some(a_idx) = alpha_idx {
+                    region.channels[a_idx][d_idx] = T::from_f32(scale(out_alpha));
                 }
             });
         }
@@ -827,6 +949,264 @@ mod tests {
             (i16::from(result_r) - i16::from(expected_r)).abs() <= 1,
             "Expected ~{expected_r}, got {result_r}"
         );
+    }
+
+    // ── Porter-Duff operators and blend modes added for sharp's set ──────────
+
+    /// Composite `src` onto `dst` and return the destination's first pixel.
+    fn run(method: CompositeMethod, dst: Image, src: Image) -> Vec<u8> {
+        let channels = dst.colorspace().num_components();
+        let mut images = vec![dst, src];
+        Composite::new(method, (0, 0))
+            .execute_multiple(&mut images)
+            .unwrap();
+        (0..channels).map(|c| pixel_channel(&images, c)).collect()
+    }
+
+    #[test]
+    fn clear_makes_transparent_black() {
+        let out = run(CompositeMethod::Clear, rgba_pixel(10, 20, 30, 255), rgba_pixel(1, 2, 3, 255));
+        assert_eq!(out, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn dst_over_keeps_an_opaque_destination() {
+        let out = run(CompositeMethod::DstOver, rgba_pixel(255, 0, 0, 255), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn dst_over_shows_the_source_through_a_transparent_destination() {
+        let out = run(CompositeMethod::DstOver, rgba_pixel(0, 0, 0, 0), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out, [0, 0, 255, 255]);
+    }
+
+    /// Colors are divided by the result's alpha: half-transparent red over
+    /// blue is half red, half blue, not a darkened mix.
+    #[test]
+    fn dst_over_with_half_alpha() {
+        let out = run(CompositeMethod::DstOver, rgba_pixel(255, 0, 0, 128), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out, [128, 0, 127, 255]);
+    }
+
+    #[test]
+    fn src_atop_keeps_the_destination_alpha() {
+        let out = run(CompositeMethod::SrcAtop, rgba_pixel(255, 0, 0, 255), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out, [0, 0, 255, 255]);
+        let out = run(CompositeMethod::SrcAtop, rgba_pixel(255, 0, 0, 0), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out[3], 0);
+    }
+
+    #[test]
+    fn dst_atop_uses_the_source_alpha() {
+        let out = run(CompositeMethod::DstAtop, rgba_pixel(255, 0, 0, 255), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out, [255, 0, 0, 255]);
+        let out = run(CompositeMethod::DstAtop, rgba_pixel(255, 0, 0, 255), rgba_pixel(0, 0, 255, 0));
+        assert_eq!(out[3], 0);
+    }
+
+    #[test]
+    fn add_clamps() {
+        assert_eq!(run(CompositeMethod::Add, rgb_pixel(100, 200, 0), rgb_pixel(100, 100, 0)), [200, 255, 0]);
+    }
+
+    #[test]
+    fn saturate_fills_the_transparency_left() {
+        let out = run(CompositeMethod::Saturate, rgba_pixel(0, 0, 0, 128), rgba_pixel(255, 255, 255, 255));
+        assert_eq!(out, [127, 127, 127, 255]);
+    }
+
+    #[test]
+    fn separable_blend_modes() {
+        let blend = |method, d: u8, s: u8| run(method, rgb_pixel(d, d, d), rgb_pixel(s, s, s))[0];
+        assert_eq!(blend(CompositeMethod::Darken, 100, 200), 100);
+        assert_eq!(blend(CompositeMethod::Lighten, 100, 200), 200);
+        assert_eq!(blend(CompositeMethod::Difference, 200, 50), 150);
+        // 128/255 on both sides: 127.498
+        assert_eq!(blend(CompositeMethod::Exclusion, 128, 128), 127);
+        // destination 0.2 is in the shadows: multiply by twice it
+        assert_eq!(blend(CompositeMethod::Overlay, 51, 204), 82);
+        assert_eq!(blend(CompositeMethod::HardLight, 64, 191), 159);
+        assert_eq!(blend(CompositeMethod::SoftLight, 64, 255), 128);
+        assert_eq!(blend(CompositeMethod::ColorDodge, 64, 128), 129);
+        assert_eq!(blend(CompositeMethod::ColorBurn, 192, 128), 129);
+        assert_eq!(blend(CompositeMethod::ColorDodge, 0, 255), 0);
+        assert_eq!(blend(CompositeMethod::ColorBurn, 255, 0), 255);
+    }
+
+    /// A transparent source leaves the destination as it was.
+    #[test]
+    fn blend_modes_respect_source_alpha() {
+        for method in [
+            CompositeMethod::Overlay,
+            CompositeMethod::Darken,
+            CompositeMethod::Lighten,
+            CompositeMethod::ColorDodge,
+            CompositeMethod::ColorBurn,
+            CompositeMethod::HardLight,
+            CompositeMethod::SoftLight,
+            CompositeMethod::Difference,
+            CompositeMethod::Exclusion,
+        ] {
+            let out = run(method, rgba_pixel(100, 150, 200, 255), rgba_pixel(255, 0, 0, 0));
+            assert_eq!(out, [100, 150, 200, 255], "{method:?}");
+        }
+    }
+
+    /// 16-bit and float images go through the same arithmetic.
+    #[test]
+    fn blend_modes_on_other_depths() {
+        let mut dst = Image::fill(0.5_f32, ColorSpace::RGB, 1, 1);
+        let src = Image::fill(0.25_f32, ColorSpace::RGB, 1, 1);
+        Composite::new(CompositeMethod::Difference, (0, 0))
+            .composite(&src, &mut dst)
+            .unwrap();
+        let v = dst.channels_ref(false)[0].reinterpret_as::<f32>().unwrap()[0];
+        assert!((v - 0.25).abs() < 1e-6);
+
+        let mut dst = Image::fill(40_000_u16, ColorSpace::RGB, 1, 1);
+        let src = Image::fill(30_000_u16, ColorSpace::RGB, 1, 1);
+        Composite::new(CompositeMethod::Add, (0, 0))
+            .composite(&src, &mut dst)
+            .unwrap();
+        assert_eq!(dst.channels_ref(false)[0].reinterpret_as::<u16>().unwrap()[0], u16::MAX);
+    }
+
+    // ── Alpha and depth handling of the original operators ───────────────────
+
+    /// A half-transparent source mask keeps the destination's color and
+    /// halves its alpha, rather than darkening the color.
+    #[test]
+    fn dst_in_keeps_color_at_half_alpha() {
+        let out = run(CompositeMethod::DstIn, rgba_pixel(255, 0, 0, 255), rgba_pixel(0, 0, 0, 128));
+        assert_eq!(out, [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn src_in_keeps_color_at_half_alpha() {
+        let out = run(CompositeMethod::SrcIn, rgba_pixel(0, 0, 0, 128), rgba_pixel(0, 255, 0, 255));
+        assert_eq!(out, [0, 255, 0, 128]);
+    }
+
+    #[test]
+    fn dst_out_and_src_out_keep_color() {
+        let out = run(CompositeMethod::DstOut, rgba_pixel(255, 0, 0, 255), rgba_pixel(0, 0, 0, 128));
+        assert_eq!(out, [255, 0, 0, 127]);
+        let out = run(CompositeMethod::SrcOut, rgba_pixel(0, 0, 0, 128), rgba_pixel(0, 0, 255, 255));
+        assert_eq!(out, [0, 0, 255, 127]);
+    }
+
+    #[test]
+    fn xor_keeps_color_where_one_image_shows() {
+        let out = run(CompositeMethod::Xor, rgba_pixel(0, 0, 0, 0), rgba_pixel(0, 0, 255, 128));
+        assert_eq!(out, [0, 0, 255, 128]);
+    }
+
+    /// Over a half-transparent destination, the colors mix by the share each
+    /// contributes to the result.
+    #[test]
+    fn over_half_transparent_destination() {
+        let out = run(CompositeMethod::Over, rgba_pixel(255, 0, 0, 128), rgba_pixel(0, 0, 255, 128));
+        // alpha 0.752 (128/255 is a little over half): blue 0.502 of it, red the rest
+        assert_eq!(out, [85, 0, 170, 192]);
+    }
+
+    /// A transparent source no longer changes the destination.
+    #[test]
+    fn multiply_and_screen_respect_source_alpha() {
+        for method in [CompositeMethod::Multiply, CompositeMethod::Screen] {
+            let out = run(method, rgba_pixel(100, 150, 200, 255), rgba_pixel(0, 255, 0, 0));
+            assert_eq!(out, [100, 150, 200, 255], "{method:?}");
+        }
+    }
+
+    /// The masking operators still need alpha: without it they do nothing.
+    #[test]
+    fn masking_operators_without_alpha_do_nothing() {
+        for method in [
+            CompositeMethod::DstIn,
+            CompositeMethod::DstOut,
+            CompositeMethod::SrcIn,
+            CompositeMethod::SrcOut,
+            CompositeMethod::Xor,
+        ] {
+            assert_eq!(run(method, rgb_pixel(10, 20, 30), rgb_pixel(200, 100, 0)), [10, 20, 30], "{method:?}");
+        }
+    }
+
+    /// Float images keep fractional results instead of snapping to 0 or 1.
+    #[test]
+    fn float_results_are_not_rounded() {
+        let mut dst = Image::fill(0.5_f32, ColorSpace::RGB, 1, 1);
+        let src = Image::fill(0.5_f32, ColorSpace::RGB, 1, 1);
+        Composite::new(CompositeMethod::Multiply, (0, 0))
+            .composite(&src, &mut dst)
+            .unwrap();
+        let v = dst.channels_ref(false)[0].reinterpret_as::<f32>().unwrap()[0];
+        assert!((v - 0.25).abs() < 1e-6, "{v}");
+
+        let mut dst = Image::fill(0.2_f32, ColorSpace::RGBA, 1, 1);
+        let src = Image::fill(0.6_f32, ColorSpace::RGBA, 1, 1);
+        Composite::new(CompositeMethod::Over, (0, 0))
+            .composite(&src, &mut dst)
+            .unwrap();
+        let alpha = dst.channels_ref(false)[3].reinterpret_as::<f32>().unwrap()[0];
+        assert!((alpha - (0.6 + 0.2 * 0.4)).abs() < 1e-6, "{alpha}");
+    }
+
+    // ── Animations ────────────────────────────────────────────────────────────
+
+    /// An RGB animation of 2x2 frames, each one gray `level`.
+    fn animation(levels: &[u8]) -> Image {
+        use zune_core::bit_depth::BitDepth;
+        let frames = levels
+            .iter()
+            .map(|&v| Image::fill(v, ColorSpace::RGB, 2, 2).frames_ref()[0].clone())
+            .collect();
+        Image::new_frames(frames, BitDepth::Eight, 2, 2, ColorSpace::RGB)
+    }
+
+    /// The first sample of each frame
+    fn frame_levels(image: &Image) -> Vec<u8> {
+        image
+            .frames_ref()
+            .iter()
+            .map(|f| f.channels_ref(ColorSpace::RGB, false)[0].reinterpret_as::<u8>().unwrap()[0])
+            .collect()
+    }
+
+    #[test]
+    fn each_frame_gets_the_matching_source_frame() {
+        let mut dst = animation(&[0, 0, 0]);
+        Composite::new(CompositeMethod::Src, (0, 0))
+            .composite(&animation(&[10, 20, 30]), &mut dst)
+            .unwrap();
+        assert_eq!(frame_levels(&dst), [10, 20, 30]);
+    }
+
+    #[test]
+    fn a_still_source_goes_on_every_frame() {
+        let mut dst = animation(&[100, 150, 200]);
+        Composite::new(CompositeMethod::Add, (0, 0))
+            .composite(&animation(&[10]), &mut dst)
+            .unwrap();
+        assert_eq!(frame_levels(&dst), [110, 160, 210]);
+    }
+
+    /// A shorter source repeats its last frame; a longer one is cut short.
+    #[test]
+    fn source_and_destination_frame_counts_differ() {
+        let mut dst = animation(&[0, 0, 0, 0]);
+        Composite::new(CompositeMethod::Src, (0, 0))
+            .composite(&animation(&[10, 20]), &mut dst)
+            .unwrap();
+        assert_eq!(frame_levels(&dst), [10, 20, 20, 20]);
+
+        let mut dst = animation(&[0, 0]);
+        Composite::new(CompositeMethod::Src, (0, 0))
+            .composite(&animation(&[10, 20, 30]), &mut dst)
+            .unwrap();
+        assert_eq!(frame_levels(&dst), [10, 20]);
     }
 
     // ── Error paths ───────────────────────────────────────────────────────────

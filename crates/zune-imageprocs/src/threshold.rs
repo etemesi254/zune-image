@@ -20,6 +20,7 @@ use crate::utils::execute_on;
 ///
 /// These behaviors mirror the standard thresholding operations found in OpenCV.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum ThresholdMethod {
     /// If the pixel is greater than the threshold, it is set to the maximum value.
     /// Otherwise, it is set to 0.
