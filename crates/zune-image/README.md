@@ -32,6 +32,7 @@ zune-imageprocs = "0.5" # optional, for image processing operations
 - [Metadata](#metadata)
 - [Channel masks](#channel-masks)
 - [Operations and pipelines](#operations-and-pipelines)
+- [Custom decoders](#custom-decoders)
 - [Cargo features](#cargo-features)
 
 ## Quick start
@@ -100,9 +101,8 @@ All of them are enabled by default. Formats are detected from the data, not the
 file name ([`ImageFormat::guess_format`]), and you can check at runtime what is
 compiled in with [`ImageFormat::has_decoder`] and [`ImageFormat::has_encoder`].
 
-Your own formats can be plugged in with [`register_decoder`] and
-`ImageFormat::Custom`, after which `Image::open` and friends handle them like the
-built-in ones.
+Your own decoders can be plugged in with [`register_decoder`], for new formats
+or in place of a built-in one; see [Custom decoders](#custom-decoders).
 
 ## The `Image` type
 
@@ -384,6 +384,68 @@ fn main() -> Result<(), ImageErrors> {
 
 Images of the same size, depth and colorspace can also be added and subtracted
 with `+` and `-`.
+
+## Custom decoders
+
+Register a decoder with [`register_decoder`], giving it an `ImageFormat` and a
+function that creates the decoder (a type implementing [`DecoderTrait`]). For an
+`ImageFormat::Custom` format, `Image::open` then decodes files whose extension is
+the format's name. To recognise the format from its contents, wherever the data
+comes from, also register its signature with `register_format_detection_hook`.
+
+```rust
+use zune_core::colorspace::ColorSpace;
+use zune_image::codecs::{
+    register_decoder, register_format_detection_hook, BoxableReader, ImageFormat,
+};
+use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
+use zune_image::traits::DecoderTrait;
+
+// A made-up format: "TINY", the width and height as one byte each, then RGB pixels
+struct TinyDecoder<R> {
+    reader: R,
+}
+
+impl<R: BoxableReader> DecoderTrait for TinyDecoder<R> {
+    fn decode(&mut self) -> Result<Image, ImageErrors> {
+        let mut data = Vec::new();
+        self.reader.read_to_end(&mut data)?;
+
+        let Some(&[width, height]) = data.get(4..6) else {
+            return Err("truncated TINY image".into());
+        };
+        let (width, height) = (width as usize, height as usize);
+        if data.len() != 6 + width * height * 3 {
+            return Err("truncated TINY image".into());
+        }
+        Ok(Image::from_u8(&data[6..], width, height, ColorSpace::RGB))
+    }
+    fn dimensions(&self) -> Option<(usize, usize)> {
+        None
+    }
+    fn out_colorspace(&self) -> ColorSpace {
+        ColorSpace::RGB
+    }
+    fn name(&self) -> &'static str {
+        "tiny"
+    }
+}
+
+fn main() -> Result<(), ImageErrors> {
+    const TINY: ImageFormat = ImageFormat::Custom("tiny");
+    register_decoder(TINY, |reader, _options| Ok(Box::new(TinyDecoder { reader })));
+    // recognise the format from its contents, not only from the extension
+    register_format_detection_hook(TINY, b"TINY", None);
+
+    Image::open("picture.tiny")?.save("picture.png")?;
+    Ok(())
+}
+```
+
+Signatures are checked before the built-in ones. A signature can have a mask to
+ignore some of its bytes, and a format with several signatures registers each
+one. Registering a built-in format such as `ImageFormat::PNG` replaces its decoder.
 
 ## Cargo features
 
