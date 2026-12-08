@@ -82,6 +82,7 @@ impl Display for HdrDecodeErrors {
         writeln!(f, "{self:?}")
     }
 }
+#[cfg(feature = "std")]
 impl std::error::Error for HdrDecodeErrors {}
 
 impl Display for HdrEncodeErrors {
@@ -90,6 +91,7 @@ impl Display for HdrEncodeErrors {
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for HdrEncodeErrors {}
 
 /// HDR encoding errrors

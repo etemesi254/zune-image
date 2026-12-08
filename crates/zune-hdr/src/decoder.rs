@@ -54,11 +54,13 @@ where
     /// # Examples
     ///
     /// ```no_run
+    /// # #[cfg(feature = "std")] { // reading files needs std
     /// use zune_core::bytestream::ZCursor;
     /// use zune_hdr::HdrDecoder;
     /// // read hdr file to memory
     /// let file_data = std::io::BufReader::new(std::fs::File::open("sample.hdr").unwrap());
     /// let decoder = HdrDecoder::new(file_data);
+    /// # }
     /// ```
     pub fn new(data: T) -> HdrDecoder<T> {
         Self::new_with_options(data, DecoderOptions::default())
@@ -76,6 +78,7 @@ where
     /// # Examples
     ///
     /// ```no_run
+    /// # #[cfg(feature = "std")] { // reading files needs std
     /// use std::io::BufReader;
     /// use zune_core::options::DecoderOptions;
     /// use zune_hdr::HdrDecoder;
@@ -86,6 +89,7 @@ where
     /// let options = DecoderOptions::default().set_max_width(50);
     /// // use the options set
     /// let decoder = HdrDecoder::new_with_options(BufReader::new(file_data),options);
+    /// # }
     /// ```
     pub fn new_with_options(data: T, options: DecoderOptions) -> HdrDecoder<T> {
         HdrDecoder {

@@ -6,8 +6,8 @@
 
 //! Radiance HDR encoder
 
+use alloc::vec::Vec;
 use alloc::{format, vec};
-use std::collections::HashMap;
 
 use zune_core::bytestream::{ZByteIoError, ZByteWriterTrait, ZWriter};
 use zune_core::colorspace::ColorSpace;
@@ -21,7 +21,7 @@ use crate::errors::HdrEncodeErrors;
 /// `width*height*3`
 pub struct HdrEncoder<'a> {
     data:    &'a [f32],
-    headers: Option<&'a HashMap<String, String>>,
+    headers: Vec<(&'a str, &'a str)>,
     options: EncoderOptions
 }
 
@@ -35,7 +35,7 @@ impl<'a> HdrEncoder<'a> {
     pub fn new(data: &'a [f32], options: EncoderOptions) -> HdrEncoder<'a> {
         Self {
             data,
-            headers: None,
+            headers: Vec::new(),
             options
         }
     }
@@ -47,8 +47,21 @@ impl<'a> HdrEncoder<'a> {
     /// # Arguments:
     /// - headers: A hashmap containing keys and values, the values will be encoded as key=value
     ///   in the hdr header before encoding
-    pub fn add_headers(&mut self, headers: &'a HashMap<String, String>) {
-        self.headers = Some(headers)
+    ///
+    /// Needs the `std` feature; [`add_header`](Self::add_header) works without it.
+    #[cfg(feature = "std")]
+    pub fn add_headers(&mut self, headers: &'a std::collections::HashMap<String, String>) {
+        for (key, value) in headers {
+            self.add_header(key, value);
+        }
+    }
+
+    /// Add one extra header, encoded as `key=value` in the hdr header
+    ///
+    /// This must be called before you call [`encode`](crate::encoder::HdrEncoder::encode)
+    /// otherwise it will have no effect.
+    pub fn add_header(&mut self, key: &'a str, value: &'a str) {
+        self.headers.push((key, value));
     }
 
     /// Calculate buffer with padding size needed for
@@ -108,6 +121,7 @@ impl<'a> HdrEncoder<'a> {
     ///
     /// - Encode but directly write to a file
     ///```no_run
+    /// # #[cfg(feature = "std")] { // reading files needs std
     /// use std::fs::OpenOptions;
     /// use std::io::{BufReader, BufWriter};
     /// use zune_core::bit_depth::BitDepth;
@@ -125,6 +139,7 @@ impl<'a> HdrEncoder<'a> {
     /// let mut buffered_output = BufWriter::new(output);
     /// let size = encoder.encode(&mut buffered_output).unwrap();
     ///
+    /// # }
     /// ```
     pub fn encode<T: ZByteWriterTrait>(&self, out: T) -> Result<usize, HdrEncodeErrors> {
         let expected = self
@@ -155,10 +170,8 @@ impl<'a> HdrEncoder<'a> {
         {
             writer.write_all(b"#?RADIANCE\n")?;
             writer.write_all(b"SOFTWARE=zune-hdr\n")?;
-            if let Some(headers) = self.headers {
-                for (k, v) in headers {
-                    writer.write_all(format!("{k}={v}\n").as_bytes())?;
-                }
+            for (k, v) in &self.headers {
+                writer.write_all(format!("{k}={v}\n").as_bytes())?;
             }
             writer.write_all(b"FORMAT=32-bit_rle_rgbe\n\n")?;
 
@@ -274,75 +287,69 @@ fn float_to_rgbe(rgb: &[f32; 3], rgbe: &mut [u8; 4]) {
     }
 }
 
-#[rustfmt::skip]
-pub fn abs(num: f32) -> f32
-{
-    // standard compliant
-    // handles NAN and infinity.
-    // pretty cool
-    f32::from_bits(num.to_bits() & (i32::MAX as u32))
-}
-
-/// Implementation of signum that works in no_std
-#[rustfmt::skip]
-pub fn signum(num: f32) -> f32
-{
-    if num.is_nan() { f32::NAN } else if num.is_infinite()
-    {
-        if num.is_sign_positive() { 0.0 } else { -0.0 }
-    } else if num > 0.0 { 1.0 } else { -1.0 }
-}
-
-fn floor(num: f32) -> f32 {
-    if num.is_nan() || num.is_infinite() {
-        /* handle infinities and nan */
-        return num;
-    }
-    let n = num as u64;
-    let d = n as f32;
-
-    if d == num || num >= 0.0 {
-        d
-    } else {
-        d - 1.0
-    }
-}
-
-/// Fast log2 approximation
-/// (we really don't need that accurate)
-#[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
-fn fast_log2(x: f32) -> f32 {
-    /*
-     * Fast log approximation from
-     * https://github.com/romeric/fastapprox
-     *
-     * Some pretty good stuff.
-     */
-    let vx = x.to_bits();
-    let mx = (vx & 0x007F_FFFF) | 0x3f00_0000;
-    let mx_f = f32::from_bits(mx);
-
-    let mut y = vx as f32;
-    // 1/(1<<23)
-    y *= 1.192_092_9e-7;
-
-    y - 124.225_52 - 1.498_030_3 * mx_f - 1.725_88 / (0.352_088_72 + mx_f)
-}
-
-/// non standard frexp implementation
+/// Split `s` into a mantissa in `0.5..1.0` (with the sign of `s`) and a power of
+/// two, so that `s = mantissa * 2^exponent`, like C's `frexp`
+///
+/// Zero, infinities and NaN are returned unchanged with an exponent of 0.
 fn frexp(s: f32) -> (f32, i32) {
-    // from https://stackoverflow.com/a/55696477
-    if 0.0 == s {
-        (s, 0)
-    } else {
-        let lg = fast_log2(abs(s));
-        let lg_floor = floor(lg);
-        // Note: This is the only reason we need the standard library
-        // I haven't found a good exp2 function, fast_exp2 doesn't work
-        // and libm/musl exp2 introduces visible color distortions and is slow, so for
-        // now let's stick to whatever the platform provides
-        let x = (lg - lg_floor - 1.0).exp2();
-        let exp = lg_floor + 1.0;
-        (signum(s) * x, exp as i32)
+    const EXPONENT_MASK: u32 = 0xFF;
+    // the biased exponent of numbers in 0.5..1.0
+    const HALF_EXPONENT: u32 = 126;
+    // 2^25, which makes a subnormal number normal
+    const SUBNORMAL_SCALE: f32 = 33_554_432.0;
+
+    let bits = s.to_bits();
+    let exponent = (bits >> 23) & EXPONENT_MASK;
+
+    if exponent == 0 {
+        if s == 0.0 {
+            return (s, 0);
+        }
+        let (mantissa, exponent) = frexp(s * SUBNORMAL_SCALE);
+        return (mantissa, exponent - 25);
+    }
+    if exponent == EXPONENT_MASK {
+        return (s, 0);
+    }
+    let mantissa = f32::from_bits((bits & !(EXPONENT_MASK << 23)) | (HALF_EXPONENT << 23));
+    (mantissa, exponent as i32 - HALF_EXPONENT as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::EncoderOptions;
+
+    use super::frexp;
+    use crate::{HdrDecoder, HdrEncoder};
+
+    #[test]
+    fn frexp_splits_exactly() {
+        for value in [1.0_f32, 0.5, 3.0, -6.25, 1e-3, 1e-40, 123_456.0, f32::MAX] {
+            let (mantissa, exponent) = frexp(value);
+            assert!((0.5..1.0).contains(&mantissa.abs()), "{value}: {mantissa}");
+            assert_eq!(f64::from(mantissa) * 2_f64.powi(exponent), f64::from(value));
+        }
+        assert_eq!(frexp(0.0), (0.0, 0));
+    }
+
+    #[test]
+    fn small_values_keep_their_precision() {
+        let values = [0.001_f32, 0.01, 0.1, 1.0, 100.0];
+        let data: Vec<f32> = values.iter().flat_map(|&v| [v, v, v]).collect();
+        let options = EncoderOptions::new(values.len(), 1, ColorSpace::RGB, BitDepth::Float32);
+
+        let mut encoded = Vec::new();
+        HdrEncoder::new(&data, options).encode(&mut encoded).unwrap();
+        let decoded = HdrDecoder::new(ZCursor::new(&encoded)).decode().unwrap();
+
+        for (value, pixel) in values.iter().zip(decoded.chunks_exact(3)) {
+            // RGBE keeps 8 bits of mantissa
+            assert!((pixel[0] - value).abs() <= value / 128.0, "{value} -> {}", pixel[0]);
+        }
     }
 }

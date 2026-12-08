@@ -28,10 +28,13 @@
 //! Some important metadata include the image colorspace, which may be present or not,
 //! color primaries, exposure,gamma e.t.c,
 //!
+//! # `no_std`
+//! The crate works with `core` and `alloc` when the default `std` feature is turned
+//! off. `std` adds [`std::error::Error`] for the errors and
+//! [`HdrEncoder::add_headers`] for a `HashMap` of headers.
+//!
 
-// CAE: No std doesn't work because we haven't implemented
-// floor and exp2 for floats, which do not exist in no std land
-// #![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![macro_use]
 extern crate alloc;
