@@ -111,7 +111,7 @@ fn main() -> Result<(), ImageErrors> {
 | QOI                     | zune-qoi         | zune-qoi                      | -         | Yes           |
 | PPM, PGM, PBM, PAM, PFM | zune-ppm         | zune-ppm                      | -         | Yes           |
 | Farbfeld                | zune-farbfeld    | zune-farbfeld                 | -         | Yes           |
-| Radiance HDR            | zune-hdr         | zune-hdr                      | -         | No [^3]       |
+| Radiance HDR            | zune-hdr         | zune-hdr                      | -         | Yes           |
 | BMP                     | zune-bmp         | -                             | -         | Yes           |
 | PSD                     | zune-psd         | -                             | -         | Yes           |
 
@@ -119,9 +119,13 @@ Every format is a Cargo feature of `zune-image`, and all are enabled by default.
 Formats are detected from the data, not the file name. JPEGs with Ultra HDR gain
 maps are supported through the `uhdr` feature.
 
+zune-image and zune-imageprocs work without the standard library too, with `core`
+and `alloc`: turn off their default `std` feature. Images are then read from and
+written to memory, and every format marked `Yes` above is available; see
+[Without the standard library](crates/zune-image/README.md#without-the-standard-library).
+
 [^1]: For the `zune-` crates in the row. Crates from other projects are marked `-`.
 [^2]: The encoder loses its threading support.
-[^3]: `floor` and `exp` are missing from the `core` library.
 
 ## Custom decoders
 
@@ -148,7 +152,7 @@ struct TinyDecoder<R> {
 impl<R: BoxableReader> DecoderTrait for TinyDecoder<R> {
     fn decode(&mut self) -> Result<Image, ImageErrors> {
         let mut data = Vec::new();
-        self.reader.read_to_end(&mut data)?;
+        self.reader.read_remaining(&mut data)?;
 
         let Some(&[width, height]) = data.get(4..6) else {
             return Err("truncated TINY image".into());
