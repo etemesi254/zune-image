@@ -263,24 +263,6 @@ impl ResizeMethod {
     }
 }
 
-impl From<ZResizeMethod> for ResizeMethod {
-    fn from(value: ZResizeMethod) -> Self {
-        match value {
-            ZResizeMethod::Lanczos3 => ResizeMethod::Lanczos3,
-            ZResizeMethod::Lanczos2 => ResizeMethod::Lanczos2,
-            ZResizeMethod::Bilinear => ResizeMethod::Bilinear,
-            ZResizeMethod::Bicubic => ResizeMethod::Bicubic,
-            ZResizeMethod::CatmullRom => ResizeMethod::CatmullRom,
-            ZResizeMethod::Mitchell => ResizeMethod::Mitchell,
-            ZResizeMethod::BSpline => ResizeMethod::BSpline,
-            ZResizeMethod::Hermite => ResizeMethod::Hermite,
-            ZResizeMethod::Sinc => ResizeMethod::Sinc,
-            ZResizeMethod::Box => ResizeMethod::Box,
-            ZResizeMethod::Nearest => ResizeMethod::Nearest
-        }
-    }
-}
-
 /// How `Image.resize` fits the image into the width and height it is given
 #[pyclass(from_py_object)]
 #[derive(Copy, Clone, Debug)]

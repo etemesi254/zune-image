@@ -221,6 +221,7 @@ fn exec_filter<T: OperationsTrait>(
 /// The library supports animated images from the following formats
 /// - png: Animated PNG: The images will be decoded and any blending done,
 /// - jpeg-xl: Animated JXL: Decoding is offloaded to the jxl crate, images are rendered to be individual frames
+/// - gif: Animated Gif is fully supported
 #[pyclass(from_py_object)]
 #[derive(Clone)]
 pub struct Image {
