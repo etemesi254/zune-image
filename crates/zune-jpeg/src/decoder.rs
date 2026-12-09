@@ -3498,11 +3498,11 @@ where
             scan_start_expects_dnl: bool,
             outer_append_snapshot:  HeaderAppendStateSnapshot,
             outer_sos_snapshot:     SosParamsSnapshot,
-            outer_header_snapshot:  Option<ScanHeaderStateSnapshot>,
+            outer_header_snapshot:  Option<Box<ScanHeaderStateSnapshot>>,
             /// Snapshots taken from the checkpoint (if any) so the seek and
             /// SOS-restore steps below do not need to touch `scan_state`.
             checkpoint_view:        Option<CheckpointView>,
-            progressive_view:       Option<ProgressiveCheckpointView>,
+            progressive_view:       Option<Box<ProgressiveCheckpointView>>,
             progressive_fine_view:  Option<ProgressiveFineCheckpointView>
         }
         #[derive(Clone, Copy)]
@@ -3533,8 +3533,9 @@ where
             dc_predictions:  [(i32, i32); MAX_COMPONENTS]
         }
         let scan_plan = self.scan_state.as_deref().map(|state| {
-            // Sequential stripe resumes retain the entropy tables. Copy only the
-            // quantization tables instead of cloning all eight Huffman tables.
+            // Sequential stripe resumes keep the live header state (including
+            // latched quantization tables and entropy tables) instead of
+            // cloning all eight Huffman tables.
             let needs_outer_header = state.scan_checkpoint.is_none()
                 || state.progressive_checkpoint.is_some()
                 || state.progressive_fine_checkpoint.is_some();
@@ -3544,7 +3545,8 @@ where
                 scan_start_expects_dnl: state.scan_start_expects_dnl,
                 outer_append_snapshot:  state.append_snapshot,
                 outer_sos_snapshot:     state.sos_snapshot,
-                outer_header_snapshot:  needs_outer_header.then(|| state.header_snapshot.clone()),
+                outer_header_snapshot:  needs_outer_header
+                    .then(|| Box::new(state.header_snapshot.clone())),
                 checkpoint_view:        state.scan_checkpoint.as_deref().map(|checkpoint| {
                     CheckpointView {
                         append_snapshot: checkpoint.append_snapshot,
@@ -3556,13 +3558,13 @@ where
                     }
                 }),
                 progressive_view:       state.progressive_checkpoint.as_deref().map(|checkpoint| {
-                    ProgressiveCheckpointView {
+                    Box::new(ProgressiveCheckpointView {
                         append_snapshot: checkpoint.append_snapshot,
                         sos_snapshot:    checkpoint.sos_snapshot,
                         header_snapshot: checkpoint.header_snapshot.clone(),
                         stream_position: checkpoint.stream_position,
                         completed_scans: checkpoint.completed_scans
-                    }
+                    })
                 }),
                 progressive_fine_view:  state.progressive_fine_checkpoint.as_deref().map(
                     |checkpoint| ProgressiveFineCheckpointView {
@@ -3639,7 +3641,7 @@ where
             if let Some(view) = progressive_fine_view {
                 let header_snapshot = progressive_view
                     .as_ref()
-                    .map_or_else(|| outer_header_snapshot.as_ref().unwrap(), |view| &view.header_snapshot);
+                    .map_or_else(|| outer_header_snapshot.as_deref().unwrap(), |view| &view.header_snapshot);
                 self.restore_scan_header_state(header_snapshot);
                 self.stream.set_position(view.stream_position)?;
                 self.progressive_completed_scans = view.completed_scans;
@@ -3674,7 +3676,7 @@ where
                     comp.dc_diff = dc_diff;
                 }
             } else {
-                self.restore_scan_header_state(outer_header_snapshot.as_ref().unwrap());
+                self.restore_scan_header_state(outer_header_snapshot.as_deref().unwrap());
                 self.stream.set_position(scan_start_position)?;
                 self.pixels_decoded = 0;
                 if self.is_progressive {
