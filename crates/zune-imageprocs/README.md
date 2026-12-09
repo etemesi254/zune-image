@@ -4,8 +4,7 @@ Image processing routines for [`zune-image`](https://crates.io/crates/zune-image
 
 Every filter implements zune-image's `OperationsTrait`, so it runs on any `Image`
 regardless of colorspace, and most support 8-bit, 16-bit and 32-bit float images.
-Filters are multithreaded with [rayon](https://crates.io/crates/rayon), and hot paths
-have SSE/AVX2 and NEON implementations picked at runtime.
+Filters are multithreaded and hot paths have SSE/AVX2 and NEON implementations picked at runtime.
 
 ## Usage
 
