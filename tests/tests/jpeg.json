@@ -1,8 +1,8 @@
 [
   {
     "name": "incomplete_image.jpg",
-    "hash": 42547575023304585359781883424391926350,
-    "comment": "Truncated input: completed rows plus neutral filler after EOF recovery"
+    "hash": 96647481843294554765194292244315540056,
+    "comment": "Truncated input: completed rows (including flushed delayed boundary rows) plus neutral filler after EOF recovery"
   },
   {
     "name": "weird_components.jpg",
