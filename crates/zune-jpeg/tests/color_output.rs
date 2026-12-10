@@ -136,6 +136,73 @@ fn luma_matches_y_of_ycbcr_for_vertically_sampled_images() {
 }
 
 #[test]
+fn luma_matches_y_of_ycbcr_for_truncated_vertically_sampled_images() {
+    let fixtures: [(&str, &[u8], Option<usize>); 3] = [
+        (
+            "baseline 4:2:0",
+            include_bytes!("../../../test-images/jpeg/2029.jpg"),
+            Some(include_bytes!("../../../test-images/jpeg/2029.jpg").len() / 2)
+        ),
+        (
+            "baseline 4:4:0",
+            include_bytes!("../../../test-images/jpeg/medium_vertical_samp_2500x1786.jpg"),
+            Some(
+                include_bytes!("../../../test-images/jpeg/medium_vertical_samp_2500x1786.jpg")
+                    .len()
+                    / 2
+            )
+        ),
+        (
+            "baseline narrow 4:2:0",
+            include_bytes!("../../../test-images/jpeg/fancy_narrow_420_4x67.jpg"),
+            None
+        )
+    ];
+
+    for (name, jpeg, explicit_cut) in fixtures {
+        let cut = explicit_cut.unwrap_or_else(|| {
+            let mut pos = 2;
+            let entropy_start = loop {
+                assert_eq!(jpeg[pos], 0xff, "{name}: expected marker at {pos}");
+                let marker = jpeg[pos + 1];
+                let len = usize::from(u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]));
+                if marker == 0xda {
+                    break pos + 2 + len;
+                }
+                pos += 2 + len;
+            };
+            entropy_start + (jpeg.len() - entropy_start) / 2
+        });
+        let truncated = &jpeg[..cut];
+        let (luma, luma_dimensions) = decode(truncated, ColorSpace::Luma);
+        let (ycbcr, ycbcr_dimensions) = decode_into(truncated, ColorSpace::YCbCr);
+        let (rgb, rgb_dimensions) = decode(truncated, ColorSpace::RGB);
+
+        assert_eq!(luma_dimensions, ycbcr_dimensions, "{name}");
+        assert_eq!(luma_dimensions, rgb_dimensions, "{name}");
+        assert_eq!(luma.len() * 3, ycbcr.len(), "{name}");
+        assert_eq!(rgb.len(), ycbcr.len(), "{name}");
+
+        for (pixel_index, (luma, ycbcr)) in luma.iter().zip(ycbcr.chunks_exact(3)).enumerate() {
+            assert_eq!(*luma, ycbcr[0], "{name}: pixel {pixel_index}");
+        }
+
+        // Verify RGB also flushed the delayed boundary rows rather than leaving them at 128.
+        let (width, _) = luma_dimensions;
+        let last_non_neutral_luma_row = luma
+            .chunks_exact(width)
+            .rposition(|row| row.iter().any(|&v| v != 128))
+            .expect("truncated image should have decoded rows");
+        let rgb_row = &rgb[last_non_neutral_luma_row * width * 3
+            ..(last_non_neutral_luma_row + 1) * width * 3];
+        assert!(
+            rgb_row.iter().any(|&v| v != 128),
+            "{name}: RGB left delayed boundary row {last_non_neutral_luma_row} at neutral 128"
+        );
+    }
+}
+
+#[test]
 fn unsupported_lumaa_output_is_an_error_for_vertically_subsampled_images() {
     // 4:2:0: vertically subsampled chroma used to panic on carry-over of rows never decoded
     let data = include_bytes!("../../../test-images/jpeg/non_interleaved_420_64x64.jpg");
