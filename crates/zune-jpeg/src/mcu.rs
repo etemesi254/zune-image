@@ -464,6 +464,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             let scan_start_col = resume_col;
             resume_row = 0;
             resume_col = 0;
+            let mut has_delayed_rows =
+                all_components_in_first_scan && scan_start_row > 0 && scan_start_row < mcu_height;
 
             let mut cancel = self.cancel_debounced(mcu_width);
             for i in scan_start_row..scan_mcu_height {
@@ -476,10 +478,23 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         return Err(DecodeErrors::ExhaustedData);
                     }
                     if all_components_in_first_scan {
-                        if let Some(remaining) =
-                            output.pixels_mut().and_then(|pixels| pixels.get_mut(pixels_written..))
-                        {
-                            remaining.fill(128);
+                        if let McuDecodeOutput::Pixels(pixels) = output {
+                            if has_delayed_rows {
+                                let output_stride =
+                                    width * self.options.jpeg_get_out_colorspace().num_components();
+                                self.flush_delayed_rows(
+                                    pixels,
+                                    output_stride,
+                                    width,
+                                    padded_width,
+                                    &mut pixels_written,
+                                    upsampler_scratch_space
+                                )?;
+                                self.pixels_decoded = pixels_written;
+                            }
+                            if let Some(remaining) = pixels.get_mut(pixels_written..) {
+                                remaining.fill(128);
+                            }
                         }
                         return Ok(());
                     }
@@ -646,6 +661,19 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                             &mut pixels_written,
                                             upsampler_scratch_space,
                                         )?;
+                                        has_delayed_rows = i + 1 < mcu_height;
+                                    }
+                                    if has_delayed_rows {
+                                        let output_stride = width
+                                            * self.options.jpeg_get_out_colorspace().num_components();
+                                        self.flush_delayed_rows(
+                                            pixels,
+                                            output_stride,
+                                            width,
+                                            padded_width,
+                                            &mut pixels_written,
+                                            upsampler_scratch_space,
+                                        )?;
                                     }
                                     self.pixels_decoded = pixels_written;
                                     if let Some(remaining) = pixels.get_mut(pixels_written..) {
@@ -692,10 +720,23 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         return Err(DecodeErrors::ExhaustedData);
                     }
                     if all_components_in_first_scan {
-                        if let Some(remaining) =
-                            output.pixels_mut().and_then(|pixels| pixels.get_mut(pixels_written..))
-                        {
-                            remaining.fill(128);
+                        if let McuDecodeOutput::Pixels(pixels) = output {
+                            if has_delayed_rows {
+                                let output_stride =
+                                    width * self.options.jpeg_get_out_colorspace().num_components();
+                                self.flush_delayed_rows(
+                                    pixels,
+                                    output_stride,
+                                    width,
+                                    padded_width,
+                                    &mut pixels_written,
+                                    upsampler_scratch_space
+                                )?;
+                                self.pixels_decoded = pixels_written;
+                            }
+                            if let Some(remaining) = pixels.get_mut(pixels_written..) {
+                                remaining.fill(128);
+                            }
                         }
                         return Ok(());
                     }
@@ -770,6 +811,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 &mut pixels_written,
                                 upsampler_scratch_space,
                             )?;
+                            has_delayed_rows = i + 1 < effective_mcu_height;
                             // A row finished from zero padding past the end of the
                             // input is not stable: a retry with more input decodes it
                             // again with the real bits.
@@ -833,6 +875,21 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             stopped_at_extra_sos = true;
                             break 'sos;
                         }
+                        if let McuDecodeOutput::Pixels(pixels) = output {
+                            if has_delayed_rows {
+                                let output_stride =
+                                    width * self.options.jpeg_get_out_colorspace().num_components();
+                                self.flush_delayed_rows(
+                                    pixels,
+                                    output_stride,
+                                    width,
+                                    padded_width,
+                                    &mut pixels_written,
+                                    upsampler_scratch_space
+                                )?;
+                                self.pixels_decoded = pixels_written;
+                            }
+                        }
                         if let McuDecodeOutput::RawPlanes(raw_planes) = output {
                             self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
                             self.invalidate_scan_checkpoint();
@@ -884,6 +941,21 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     stopped_at_extra_sos = true;
                                     break 'sos;
                                 }
+                                if let McuDecodeOutput::Pixels(pixels) = output {
+                                    if has_delayed_rows {
+                                        let output_stride = width
+                                            * self.options.jpeg_get_out_colorspace().num_components();
+                                        self.flush_delayed_rows(
+                                            pixels,
+                                            output_stride,
+                                            width,
+                                            padded_width,
+                                            &mut pixels_written,
+                                            upsampler_scratch_space
+                                        )?;
+                                        self.pixels_decoded = pixels_written;
+                                    }
+                                }
                                 if let McuDecodeOutput::RawPlanes(raw_planes) = output {
                                     self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
                                     self.invalidate_scan_checkpoint();
@@ -891,7 +963,29 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 return Ok(());
                             }
                             // Hit EOI
-                            InterScanEnd::Eoi => break
+                            InterScanEnd::Eoi => {
+                                if all_components_in_first_scan {
+                                    if let McuDecodeOutput::Pixels(pixels) = output {
+                                        if has_delayed_rows {
+                                            let output_stride = width
+                                                * self
+                                                    .options
+                                                    .jpeg_get_out_colorspace()
+                                                    .num_components();
+                                            self.flush_delayed_rows(
+                                                pixels,
+                                                output_stride,
+                                                width,
+                                                padded_width,
+                                                &mut pixels_written,
+                                                upsampler_scratch_space
+                                            )?;
+                                            self.pixels_decoded = pixels_written;
+                                        }
+                                    }
+                                }
+                                break;
+                            }
                         }
                     }
                     McuContinuation::Terminate(_) => {
@@ -899,11 +993,23 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         if !all_components_in_first_scan {
                             break 'sos;
                         }
-                        if let Some(v) = output
-                            .pixels_mut()
-                            .and_then(|p| p.get_mut(pixels_written..))
-                        {
-                            v.fill(128);
+                        if let McuDecodeOutput::Pixels(pixels) = output {
+                            if has_delayed_rows {
+                                let output_stride =
+                                    width * self.options.jpeg_get_out_colorspace().num_components();
+                                self.flush_delayed_rows(
+                                    pixels,
+                                    output_stride,
+                                    width,
+                                    padded_width,
+                                    &mut pixels_written,
+                                    upsampler_scratch_space
+                                )?;
+                                self.pixels_decoded = pixels_written;
+                            }
+                            if let Some(v) = pixels.get_mut(pixels_written..) {
+                                v.fill(128);
+                            }
                         }
                         return Ok(());
                     }
@@ -2752,6 +2858,112 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             }
         }
 
+        *pixels_written = px;
+        Ok(())
+    }
+
+    /// Flush the vertically-sampled rows held back from the previous MCU row
+    /// when baseline decoding stops early, clamping the lower chroma neighbor
+    /// to the last available chroma row.
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn flush_delayed_rows(
+        &mut self, pixels: &mut [u8], output_stride: usize, width: usize, padded_width: usize,
+        pixels_written: &mut usize, upsampler_scratch_space: &mut [i16]
+    ) -> Result<(), DecodeErrors> {
+        if !self.is_interleaved || self.options.jpeg_get_out_colorspace() == ColorSpace::Luma {
+            return Ok(());
+        }
+        let is_vertically_sampled = self
+            .components
+            .iter()
+            .any(|c| c.sample_ratio == SampleRatios::HV || c.sample_ratio == SampleRatios::V);
+        if !is_vertically_sampled {
+            return Ok(());
+        }
+
+        let out_colorspace_components = self.options.jpeg_get_out_colorspace().num_components();
+        let row_bytes = width
+            .checked_mul(out_colorspace_components)
+            .ok_or(DecodeErrors::FormatStatic("output row size overflow"))?;
+        if output_stride < row_bytes {
+            return Err(DecodeErrors::FormatStatic(
+                "output stride is smaller than the converted row width"
+            ));
+        }
+
+        for component in &mut self.components {
+            if !component.needed {
+                continue;
+            }
+            match component.sample_ratio {
+                SampleRatios::V | SampleRatios::HV => {
+                    let stride_bytes_written =
+                        component.width_stride * component.sample_ratio.sample();
+                    let Some(dest) = component
+                        .first_row_upsample_dest
+                        .get_mut(0..stride_bytes_written)
+                    else {
+                        return Err(DecodeErrors::FormatStatic(
+                            "Upsample carry-over buffer is too small"
+                        ));
+                    };
+                    let row = &component.row[..];
+                    let row_up = &component.row_up[..];
+                    (component.up_sampler)(row, row_up, row, upsampler_scratch_space, dest);
+                }
+                SampleRatios::H | SampleRatios::Generic(_, _) => {
+                    let length = component.first_row_upsample_dest.len();
+                    let start = component
+                        .upsample_dest
+                        .len()
+                        .checked_sub(length)
+                        .ok_or(DecodeErrors::FormatStatic(
+                            "Upsample destination is too small"
+                        ))?;
+                    component
+                        .first_row_upsample_dest
+                        .copy_from_slice(&component.upsample_dest[start..]);
+                }
+                SampleRatios::None => {}
+            }
+        }
+
+        let comp_len = self.components.len().min(MAX_COMPONENTS);
+        let mut samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
+        for (samp, component) in samples.iter_mut().zip(self.components.iter()) {
+            *samp = &component.first_row_upsample_dest;
+        }
+
+        let mut px = *pixels_written;
+        let num_iters = self.coeff * self.v_max;
+        if let Some(remaining) = pixels.get_mut(px..) {
+            for (pos, output) in remaining
+                .chunks_exact_mut(output_stride)
+                .take(num_iters)
+                .enumerate()
+            {
+                let mut raw_samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
+                for (j, samp) in raw_samples.iter_mut().enumerate().take(comp_len) {
+                    let Some(temp) = samples[j].get(pos * padded_width..(pos + 1) * padded_width)
+                    else {
+                        return Err(DecodeErrors::FormatStatic("Missing samples"));
+                    };
+                    *samp = temp;
+                }
+                color_convert(
+                    &raw_samples,
+                    self.color_convert_16,
+                    self.color_convert_row,
+                    self.input_colorspace,
+                    self.options.jpeg_get_out_colorspace(),
+                    &mut output[..row_bytes],
+                    width,
+                    padded_width
+                )?;
+                px += output_stride;
+            }
+        }
         *pixels_written = px;
         Ok(())
     }
