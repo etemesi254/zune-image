@@ -2208,7 +2208,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     pub(crate) fn handle_rst<B: BitStream>(&mut self, stream: &mut B) -> Result<(), DecodeErrors> {
         self.todo = self.restart_interval;
 
-        if let Some(marker) = stream.marker() {
+        if let Some(marker) = *stream.marker() {
             // Found a marker
             // Read stream and see what marker is stored there
             match marker {
@@ -2224,7 +2224,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     // Start iterating again. from position.
                 }
                 // Valid markers that can appear between scans at a restart boundary
-                // (restart interval aligns with end of scan). Leave for caller.
+                // (restart interval aligns with end of scan). Drop buffered
+                // read-ahead bits and leave the marker for the caller.
                 Marker::SOS
                 | Marker::DAC
                 | Marker::DHT
@@ -2233,13 +2234,16 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 | Marker::COM
                 | Marker::APP(_)
                 | Marker::DNL
-                | Marker::EOI => {}
+                | Marker::EOI => {
+                    stream.discard_buffered_bits();
+                }
                 _ => {
                     if self.options.strict_mode() {
                         return Err(DecodeErrors::MCUError(format!(
                             "Unexpected marker {marker:?} at restart boundary"
                         )));
                     }
+                    stream.discard_buffered_bits();
                     warn!("Unexpected marker {marker:?} at restart boundary");
                 }
             }

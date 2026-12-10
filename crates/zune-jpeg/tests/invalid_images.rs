@@ -621,4 +621,116 @@ fn strict_mode_rejects_premature_eoi_at_dri_boundary() {
     )
     .decode()
     .is_ok());
+
+    // Luma output must match YCbCr's Y plane across premature non-RST restart boundaries,
+    // both when `refill()` latches the marker and when `get_marker()` skips extraneous bytes.
+    let base_mjpeg = include_bytes!("../../../test-images/jpeg/mjpeg_huffman.jpg");
+    let mjpeg_sos = base_mjpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xda])
+        .unwrap();
+    let rst1 = mjpeg_sos
+        + base_mjpeg[mjpeg_sos..]
+            .windows(2)
+            .position(|w| w == [0xff, 0xd1])
+            .unwrap();
+    let com_and_eoi = [0xff, 0xfe, 0x00, 0x04, b'a', b'b', 0xff, 0xd9, 0x00, 0x00];
+
+    for (name, prefix) in [
+        ("refill lookahead", &[][..]),
+        ("get_marker fallback", &[0x55u8; 16][..])
+    ] {
+        let mut data = Vec::with_capacity(rst1 + prefix.len() + com_and_eoi.len());
+        data.extend_from_slice(&base_mjpeg[..rst1]);
+        data.extend_from_slice(prefix);
+        data.extend_from_slice(&com_and_eoi);
+
+        for colorspace in [ColorSpace::YCbCr, ColorSpace::Luma] {
+            let strict_err = JpegDecoder::new_with_options(
+                ZCursor::new(&data),
+                DecoderOptions::default()
+                    .jpeg_set_out_colorspace(colorspace)
+                    .set_strict_mode(true)
+            )
+            .decode()
+            .unwrap_err();
+            assert!(
+                matches!(strict_err, DecodeErrors::FormatStatic(m) if m.contains("Premature marker")),
+                "{name}, {colorspace:?}: expected premature marker error in strict mode, got {strict_err:?}"
+            );
+        }
+
+        let luma = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma)
+        )
+        .decode()
+        .unwrap();
+        let ycbcr = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::YCbCr)
+        )
+        .decode()
+        .unwrap();
+        let y_plane: Vec<u8> = ycbcr.chunks_exact(3).map(|px| px[0]).collect();
+        assert_eq!(luma, y_plane, "{name}: luma diverged from YCbCr Y plane");
+    }
+}
+
+#[test]
+fn discard_mcu_block_matches_decode_mcu_block_at_empty_marker_frontier() {
+    // 8x8 4:4:4 YCbCr baseline JPEG (1 MCU, no DRI) with 32 bits of entropy data
+    // followed immediately by COM + EOI + trailing bytes. Y0 consumes all 32 bits,
+    // leaving `bits_left == 0` with `marker == Some(Marker::COM)` right before Cb0.
+    let mut data = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00];
+    data.extend([0x01; 64]);
+    data.extend([
+        0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x08, 0x00, 0x08, 0x03,
+        0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00
+    ]);
+    let mut dc_counts = [0u8; 16];
+    dc_counts[12] = 1;
+    data.extend([0xff, 0xc4, 0x00, 0x14, 0x00]);
+    data.extend(dc_counts);
+    data.push(0x0b);
+    let mut ac_counts = [0u8; 16];
+    ac_counts[7] = 1;
+    data.extend([0xff, 0xc4, 0x00, 0x14, 0x10]);
+    data.extend(ac_counts);
+    data.push(0x00);
+    data.extend([
+        0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x3f, 0x00
+    ]);
+    data.extend([0x00, 0x04, 0x00, 0x00]);
+    data.extend([0xff, 0xfe, 0x00, 0x02, 0xff, 0xd9, 0x00, 0x00]);
+
+    for colorspace in [ColorSpace::YCbCr, ColorSpace::Luma] {
+        let err = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default()
+                .jpeg_set_out_colorspace(colorspace)
+                .set_strict_mode(true)
+        )
+        .decode()
+        .unwrap_err();
+        assert!(
+            matches!(err, DecodeErrors::FormatStatic(m) if m.contains("Premature marker")),
+            "{colorspace:?}: unexpected strict error: {err:?}"
+        );
+    }
+
+    let luma = JpegDecoder::new_with_options(
+        ZCursor::new(&data),
+        DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma)
+    )
+    .decode()
+    .unwrap();
+    let ycbcr = JpegDecoder::new_with_options(
+        ZCursor::new(&data),
+        DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::YCbCr)
+    )
+    .decode()
+    .unwrap();
+    let y_plane: Vec<u8> = ycbcr.chunks_exact(3).map(|px| px[0]).collect();
+    assert_eq!(luma, y_plane);
 }

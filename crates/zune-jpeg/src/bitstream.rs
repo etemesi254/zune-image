@@ -283,6 +283,10 @@ pub(crate) trait BitStream {
         *self.marker() = Some(marker);
     }
 
+    /// Drop buffered entropy bits read ahead past a restart boundary whose
+    /// marker is not an RST marker.
+    fn discard_buffered_bits(&mut self) {}
+
     fn eob_run(&mut self) -> &mut i32;
 
     /// Tell us the bits left the two buffer
@@ -475,9 +479,7 @@ impl BitStreamHuffman {
             return Ok(0);
         }
         if self.strict && self.bits_left < 1 && self.marker.is_some() {
-            return Err(DecodeErrors::Format(
-                "No more bytes left in stream before marker".to_string()
-            ));
+            return Err(DecodeErrors::FormatStatic("Premature marker in JPEG scan"));
         }
         self.decode_dc(reader, dc_table, dc_prediction)?;
         block[0] = dc_prediction.wrapping_mul(qt_table[0]);
@@ -936,6 +938,14 @@ impl BitStream for BitStreamHuffman {
         if self.marker_bits.is_none() {
             self.marker_bits = Some(self.bits_left);
         }
+    }
+    #[inline(always)]
+    fn discard_buffered_bits(&mut self) {
+        self.bits_left = 0;
+        self.buffer = 0;
+        self.aligned_buffer = 0;
+        self.zeros_past_end = 0;
+        self.marker_bits = Some(0);
     }
     #[inline(always)]
     fn eob_run(&mut self) -> &mut i32 {
@@ -1442,6 +1452,9 @@ impl BitStream for BitStreamHuffman {
         let mut pos: usize = 1;
         if self.skip_mcu {
             return Ok(0);
+        }
+        if self.strict && self.bits_left < 1 && self.marker.is_some() {
+            return Err(DecodeErrors::FormatStatic("Premature marker in JPEG scan"));
         }
 
         // decode DC, dc prediction will contain the value

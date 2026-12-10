@@ -136,6 +136,32 @@ fn luma_matches_y_of_ycbcr_for_vertically_sampled_images() {
 }
 
 #[test]
+fn luma_matches_y_of_ycbcr_when_scan_ends_before_next_restart() {
+    let original = include_bytes!("../../../test-images/jpeg/scan_after_complete_scan.jpg");
+    // Trimmed variant removes extraneous bytes between row 5's entropy data (0x1437) and
+    // the following DAC+SOS markers (0x1b23) so `refill()` latches DAC directly instead of
+    // falling back to `get_marker()`.
+    let mut immediate_marker = Vec::with_capacity(0x1437 + (original.len() - 0x1b23));
+    immediate_marker.extend_from_slice(&original[..0x1437]);
+    immediate_marker.extend_from_slice(&original[0x1b23..]);
+
+    for (name, data) in [
+        ("get_marker fallback", original.as_slice()),
+        ("refill lookahead", immediate_marker.as_slice())
+    ] {
+        let (luma, luma_dimensions) = decode(data, ColorSpace::Luma);
+        let (ycbcr, ycbcr_dimensions) = decode_into(data, ColorSpace::YCbCr);
+
+        assert_eq!(luma_dimensions, (65, 65), "{name}");
+        assert_eq!(ycbcr_dimensions, (65, 65), "{name}");
+        assert_eq!(luma.len() * 3, ycbcr.len(), "{name}");
+        for (pixel_index, (luma, ycbcr)) in luma.iter().zip(ycbcr.chunks_exact(3)).enumerate() {
+            assert_eq!(*luma, ycbcr[0], "{name}: pixel {pixel_index}");
+        }
+    }
+}
+
+#[test]
 fn unsupported_lumaa_output_is_an_error_for_vertically_subsampled_images() {
     // 4:2:0: vertically subsampled chroma used to panic on carry-over of rows never decoded
     let data = include_bytes!("../../../test-images/jpeg/non_interleaved_420_64x64.jpg");
