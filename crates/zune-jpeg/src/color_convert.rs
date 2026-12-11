@@ -661,4 +661,37 @@ mod tests {
             ycbcr_to_rgba_inner_16_scalar::<true> as usize
         );
     }
+
+    #[test]
+    fn row_selection_respects_simd_options() {
+        for format in [
+            ColorSpace::RGB,
+            ColorSpace::RGBA,
+            ColorSpace::BGR,
+            ColorSpace::BGRA
+        ] {
+            let disabled = DecoderOptions::default().set_use_unsafe(false);
+            assert!(choose_ycbcr_to_rgb_row_func(format, &disabled).is_none());
+            let enabled = DecoderOptions::default();
+            #[cfg(all(
+                feature = "x86",
+                all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+            ))]
+            let expected = enabled.use_avx2();
+            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
+            let expected = enabled.use_neon();
+            #[cfg(not(any(
+                all(
+                    feature = "x86",
+                    all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+                ),
+                all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))
+            )))]
+            let expected = false;
+            assert_eq!(
+                choose_ycbcr_to_rgb_row_func(format, &enabled).is_some(),
+                expected
+            );
+        }
+    }
 }
