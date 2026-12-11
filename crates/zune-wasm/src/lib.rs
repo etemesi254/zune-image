@@ -40,6 +40,22 @@ mod output;
 mod pipeline;
 
 pub use crate::api::{zune_fn, Zune};
+/// With the `threads` feature, `initThreadPool(threads)` starts the Web Workers
+/// that image operations run on. Call it once, after `init()`, before using the
+/// library; until then operations run on the calling thread.
+#[cfg(feature = "threads")]
+pub use wasm_bindgen_rayon::init_thread_pool;
+
+/// The number of threads image operations run on, like sharp's `concurrency()`:
+/// the size of the pool `initThreadPool` started, or 1 in builds without the
+/// `threads` feature.
+#[wasm_bindgen]
+pub fn concurrency() -> usize {
+    #[cfg(feature = "threads")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "threads"))]
+    return 1;
+}
 
 #[wasm_bindgen(start)]
 fn start() {

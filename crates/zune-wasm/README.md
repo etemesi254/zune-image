@@ -28,6 +28,7 @@ so results are zune's own: close to sharp's, not identical to them.
 ## Contents
 
 - [Building](#building)
+  - [Threads](#threads)
 - [Using it](#using-it)
 - [API](#api)
 - [Differences from sharp](#differences-from-sharp)
@@ -68,6 +69,54 @@ wasm-bindgen --target web --out-dir pkg-web target/wasm32-unknown-unknown/releas
 
 The `.wasm` file is about 5.5 MB: about 1 MB compressed with Brotli, 1.5 MB
 with gzip.
+
+### Threads
+
+With the `threads` feature, image operations (resizing, blurring,
+sharpening, rotating and most others) run on a pool of Web Workers, through
+[wasm-bindgen-rayon](https://github.com/RReverser/wasm-bindgen-rayon) and the
+same rayon thread pool zune uses natively. Decoding and encoding mostly stay
+on one thread (JPEG XL decoding uses the pool too). The output is identical to
+the single-threaded build's.
+
+Building it needs a nightly toolchain, to rebuild the standard library with
+WebAssembly atomics and shared memory, and the `web` target:
+
+```sh
+npm run build:web-threads      # pages that import the package directly: pkg-web-threads
+npm run build:bundler-threads  # webpack, Vite, Parcel: pkg-bundler-threads
+```
+
+Each runs `rustup run nightly wasm-pack build --target web` with
+`--features threads-no-bundler` (or `threads`), `-Z build-std=panic_abort,std`,
+and `RUSTFLAGS` with `+atomics,+bulk-memory` and the linker flags for shared
+memory (`--shared-memory`, `--import-memory`, `--max-memory` and the TLS
+exports); see `package.json` for the full command. Rust no longer turns on
+shared memory with `+atomics` by itself, so the linker flags are needed.
+
+Using it:
+
+- Pages must be cross-origin isolated to share memory between workers: serve
+  them with `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`. `self.crossOriginIsolated`
+  tells whether a page is.
+- Start the pool once, after `init()`:
+
+  ```js
+  import init, { initThreadPool, zune, concurrency } from "./pkg-web-threads/zune_wasm.js";
+
+  await init();
+  await initThreadPool(navigator.hardwareConcurrency);
+  concurrency(); // the number of threads, as in sharp
+  ```
+
+- Call zune from a Web Worker, as the [web example](examples/web) does. It
+  works on the main thread too, but waiting threads spin there, and the
+  page cannot respond until a pipeline finishes.
+- Node is not supported: build the `nodejs` target without `threads`.
+- Ship the single-threaded build as well, for browsers or pages without
+  cross-origin isolation, and pick one at run time: the web example falls back
+  to `pkg-web` when `pkg-web-threads` is missing or the page is not isolated.
 
 ## Using it
 
@@ -203,6 +252,8 @@ Each row names the zune-imageprocs operation behind the method.
 | `toFormat`, `jpeg`, `png`, `webp`, `gif`, `jxl`, `raw` | the zune encoders | see [formats](#formats) |
 | `keepMetadata`, `withMetadata`, `keepExif`, `keepIccProfile` | | metadata is stripped unless kept |
 | `formats()`, `versions()` | | what the build reads and writes |
+| `concurrency()` | | the number of threads operations run on: 1, or the pool size with [threads](#threads) |
+| `initThreadPool(threads)` | | starts the thread pool, in [threads](#threads) builds only |
 
 Methods that zune has no operation for throw an error that says so:
 `unflatten`, `clahe`, `boolean`, `bandbool`, `joinChannel`, `avif`, `heif`,
@@ -250,8 +301,10 @@ The API follows sharp; the image processing is zune's. That means:
 - **Not available:** `unflatten`, `clahe`, `boolean`, `bandbool`,
   `joinChannel`, smart crops, ICC colour conversion (profiles are kept or
   stripped, never applied), AVIF/HEIF/TIFF output, `create.noise` and text
-  input. WebAssembly runs single-threaded, so there are no concurrency
-  settings.
+  input.
+- **Threads:** `concurrency()` reports the thread count but cannot change it:
+  the pool size is set once, by `initThreadPool` in a [threads](#threads)
+  build. Builds without threads run on one thread.
 
 ## Performance
 
@@ -268,16 +321,36 @@ These timings come from a 7680 x 4320 progressive JPEG on one core, in Node
 | `resize(1000).greyscale().normalise()`, JPEG | 500 | 1229 |
 
 Native libvips, with threads and shrink-on-load decoding, is 1.6-4x faster on
-images this large. At web sizes the times are short: a 1200 x 800 JPEG takes
+images this large; a [threads](#threads) build narrows the gap. At web sizes the times are short: a 1200 x 800 JPEG takes
 29 ms for `resize(400).webp()` and 50 ms for `resize(800).jpeg()`; a
 1920 x 1080 one 83 and 94 ms.
+
+With threads, in Chrome on a two-core machine, in a Web Worker, with SIMD.
+Milliseconds per run on a 7680 x 4320 and a 2500 x 1786 JPEG:
+
+| Pipeline | 7680 x 4320, 1 thread | 2 threads | 2500 x 1786, 1 thread | 2 threads |
+|---|---|---|---|---|
+| decode, encode JPEG | 679 | 641 | 121 | 122 |
+| `resize(800)`, JPEG | 691 | 489 | 146 | 124 |
+| `resize(1000).blur(3)`, JPEG | 903 | 571 | 186 | 153 |
+| `blur(5)`, raw | 1308 | 974 | 202 | 141 |
+| `rotate(33)`, raw | 1900 | 1626 | 250 | 207 |
+| `sharpen()`, raw | 1668 | 1021 | 278 | 164 |
+| `resize(4000)`, raw | 1094 | 755 | 472 | 310 |
+
+The operations themselves run up to 1.7 times faster on two cores; decoding
+and encoding, which are single-threaded, set the floor. More cores help the
+operations further.
 
 ## Examples
 
 - [`examples/web`](examples/web): a page that edits images in the browser.
   It runs the pipeline in a Web Worker and shows the chain behind each
-  result. Build the `web` target, serve the crate directory (for example
-  `npx serve` or `python3 -m http.server`), then open `/examples/web/`.
+  result. Build the `web` target (and `web-threads` for threads), run
+  `npm run example:web`, then open http://localhost:8080/examples/web/.
+  [`serve.py`](examples/web/serve.py) serves the crate directory
+  cross-origin isolated, so the worker can use the threaded build; any other
+  static server works with the single-threaded one.
 - [`examples/node/thumbnails.mjs`](examples/node/thumbnails.mjs): thumbnails
   from the command line. Build the `nodejs` target, then run
   `node examples/node/thumbnails.mjs photo.jpg`.

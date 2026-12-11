@@ -208,7 +208,8 @@ pub fn encode(
                 Op::Flatten(Rgba([0.0, 0.0, 0.0, 1.0]))
                     .apply(&mut image, &mut OpReport::default())?;
             }
-            // WebAssembly has no threads: encoders must not try to start any
+            // encoders start threads with std, which WebAssembly lacks even with the
+            // `threads` feature (that runs rayon on Web Workers): they must not try
             let mut options = EncoderOptions::default()
                 .set_strip_metadata(!output.keep_metadata)
                 .set_num_threads(0);

@@ -6,8 +6,10 @@
     "build:web": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --release --target web --out-dir pkg-web",
     "build:node": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --release --target nodejs --out-dir pkg-node",
     "build:bundler": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --release --target bundler --out-dir pkg-bundler",
+    "build:web-threads": "RUSTFLAGS='-C target-feature=+simd128,+atomics,+bulk-memory -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base' rustup run nightly wasm-pack build --release --target web --out-dir pkg-web-threads --features threads-no-bundler -- -Z build-std=panic_abort,std",
+    "build:bundler-threads": "RUSTFLAGS='-C target-feature=+simd128,+atomics,+bulk-memory -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__heap_base' rustup run nightly wasm-pack build --release --target web --out-dir pkg-bundler-threads --features threads -- -Z build-std=panic_abort,std",
     "test": "node --test tests/node/*.test.mjs",
-    "example:web": "python3 -m http.server 8080",
+    "example:web": "python3 examples/web/serve.py 8080",
     "example:node": "node examples/node/thumbnails.mjs"
   }
 }

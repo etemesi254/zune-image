@@ -136,14 +136,14 @@
       status("Working…");
       try {
         // the worker gets its own copy; the original stays here
-        const { data, info, ms } = await call({ type: "process", bytes: source.slice(), settings: s });
+        const { data, info, ms, threads } = await call({ type: "process", bytes: source.slice(), settings: s });
         if (outUrl) URL.revokeObjectURL(outUrl);
         outUrl = URL.createObjectURL(new Blob([data], { type: mime[info.format] }));
         $("out-img").src = outUrl;
         const pages = info.pages ? `, ${info.pages} pages` : "";
         $("out-info").textContent = `${info.format} ${info.width}x${info.pageHeight ?? info.height}${pages}, ${kb(info.size)}`;
         Object.assign($("download"), { href: outUrl, download: `result.${info.format === "jpeg" ? "jpg" : info.format}`, hidden: false });
-        status(`Done in ${ms.toFixed(0)} ms.`);
+        status(`Done in ${ms.toFixed(0)} ms on ${threads} thread${threads === 1 ? "" : "s"}.`);
       } catch (e) {
         status(e.message, true);
       } finally {

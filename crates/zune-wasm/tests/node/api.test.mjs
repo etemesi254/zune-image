@@ -16,7 +16,7 @@ import path from "node:path";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = process.env.ZUNE_WASM_PKG ?? path.join(here, "../../pkg-node");
 const require = createRequire(import.meta.url);
-const { zune, Zune, formats, versions } = require(path.resolve(pkg, "zune_wasm.js"));
+const { zune, Zune, formats, versions, concurrency } = require(path.resolve(pkg, "zune_wasm.js"));
 
 const images = path.join(here, "../../../../test-images");
 const read = (name) => readFileSync(path.join(images, name));
@@ -360,5 +360,9 @@ describe("pipeline object", () => {
     assert.equal(f.jpeg.output.buffer, true);
     assert.equal(f.heif.output.buffer, false);
     assert.match(versions().zune, /^\d+\.\d+\.\d+/);
+  });
+
+  test("concurrency is 1 in a build without threads", () => {
+    assert.equal(concurrency(), 1);
   });
 });
