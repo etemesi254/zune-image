@@ -115,7 +115,13 @@ pub(crate) fn choose_ycbcr_to_rgb_row_func(
             _ => None
         };
     }
-    None
+    match type_need {
+        ColorSpace::RGB => Some(scalar::ycbcr_to_rgb_row_scalar::<3, false>),
+        ColorSpace::RGBA => Some(scalar::ycbcr_to_rgb_row_scalar::<4, false>),
+        ColorSpace::BGR => Some(scalar::ycbcr_to_rgb_row_scalar::<3, true>),
+        ColorSpace::BGRA => Some(scalar::ycbcr_to_rgb_row_scalar::<4, true>),
+        _ => None
+    }
 }
 
 #[allow(unused_variables)]
@@ -641,6 +647,57 @@ mod tests {
                         assert!(act_bot.iter().all(|&b| b == 0xA5));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn scalar_row_converter_matches_block_converter() {
+        let scalar_opts = DecoderOptions::default().set_use_unsafe(false);
+
+        for width in [16usize, 17, 31, 32, 33, 48, 63, 64] {
+            let y: Vec<i16> = (0..width).map(|i| ((i * 17 + 5) % 256) as i16).collect();
+            let cb: Vec<i16> = (0..width).map(|i| ((i * 29 + 11) % 256) as i16).collect();
+            let cr: Vec<i16> = (0..width).map(|i| ((i * 43 + 19) % 256) as i16).collect();
+
+            for (cs, comps, bgr) in [
+                (ColorSpace::RGB, 3usize, false),
+                (ColorSpace::BGR, 3, true),
+                (ColorSpace::RGBA, 4, false),
+                (ColorSpace::BGRA, 4, true)
+            ] {
+                let row_fn = choose_ycbcr_to_rgb_row_func(cs, &scalar_opts).unwrap();
+                let mut got = vec![0x5Au8; width * comps];
+                row_fn(&y, &cb, &cr, &mut got, width);
+
+                let mut expected = vec![0u8; width * comps];
+                for x in 0..width {
+                    let mut y16 = [0i16; 16];
+                    let mut cb16 = [0i16; 16];
+                    let mut cr16 = [0i16; 16];
+                    let mut out16 = [0u8; 64];
+                    y16[0] = y[x];
+                    cb16[0] = cb[x];
+                    cr16[0] = cr[x];
+                    let mut offset = 0;
+                    match (comps, bgr) {
+                        (3, false) => ycbcr_to_rgb_inner_16_scalar::<false>(
+                            &y16, &cb16, &cr16, &mut out16, &mut offset
+                        ),
+                        (3, true) => ycbcr_to_rgb_inner_16_scalar::<true>(
+                            &y16, &cb16, &cr16, &mut out16, &mut offset
+                        ),
+                        (4, false) => ycbcr_to_rgba_inner_16_scalar::<false>(
+                            &y16, &cb16, &cr16, &mut out16, &mut offset
+                        ),
+                        (4, true) => ycbcr_to_rgba_inner_16_scalar::<true>(
+                            &y16, &cb16, &cr16, &mut out16, &mut offset
+                        ),
+                        _ => unreachable!()
+                    }
+                    expected[x * comps..(x + 1) * comps].copy_from_slice(&out16[..comps]);
+                }
+                assert_eq!(got, expected, "scalar row mismatch for {cs:?} width={width}");
             }
         }
     }
