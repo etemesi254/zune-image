@@ -76,12 +76,6 @@ impl<'a, T> PlanarRegionMut<'a, T> {
     }
 }
 
-// A tiny wrapper to allow passing raw pointers across Rayon threads.
-#[derive(Copy, Clone)]
-struct ThreadSafePtr<T>(*mut T);
-unsafe impl<T> Send for ThreadSafePtr<T> {}
-unsafe impl<T> Sync for ThreadSafePtr<T> {}
-
 /// The number of threads regions are spread over: 1 without the `threads` feature
 fn num_threads() -> usize {
     #[cfg(feature = "threads")]
@@ -90,15 +84,38 @@ fn num_threads() -> usize {
     return 1;
 }
 
-/// Run `body` for every region index, in parallel with the `threads` feature
-fn for_each_region<F: Fn(usize) + Send + Sync>(num_regions: usize, body: F) {
+/// Run `body` on every strip with its index, in parallel with the `threads` feature
+fn for_each_strip<S: Send, F: Fn(usize, S) + Send + Sync>(strips: Vec<S>, body: F) {
     #[cfg(feature = "threads")]
     {
         use rayon::prelude::*;
-        (0..num_regions).into_par_iter().for_each(body);
+        strips.into_par_iter().enumerate().for_each(|(i, strip)| body(i, strip));
     }
     #[cfg(not(feature = "threads"))]
-    (0..num_regions).for_each(body);
+    strips.into_iter().enumerate().for_each(|(i, strip)| body(i, strip));
+}
+
+/// Cut every channel into strips of `lines_per_region` rows, and group them by
+/// strip: entry `i` holds strip `i` of each channel, in channel order.
+///
+/// `chunks_mut` hands out strips that cannot overlap, so threads can each own one
+/// without any `unsafe`. Samples past `width * height` are left out; a channel
+/// shorter than that gets short (or empty) strips at the end.
+fn split_into_strips<'a, T>(
+    channels: Vec<&'a mut [T]>, width: usize, height: usize, lines_per_region: usize,
+    num_regions: usize,
+) -> Vec<Vec<&'a mut [T]>> {
+    let mut strips: Vec<Vec<&'a mut [T]>> =
+        (0..num_regions).map(|_| Vec::with_capacity(channels.len())).collect();
+
+    for channel in channels {
+        let used = core::cmp::min(channel.len(), width * height);
+        let mut pieces = channel[..used].chunks_mut((lines_per_region * width).max(1));
+        for strip in &mut strips {
+            strip.push(pieces.next().unwrap_or_default());
+        }
+    }
+    strips
 }
 
 // number of available threads + number of available regions
@@ -169,37 +186,22 @@ impl Image {
         let lines_per_region = height.div_ceil(target_regions).max(1);
         let num_regions = height.div_ceil(lines_per_region);
 
-        let num_channels = channel_slice.len();
-        if num_channels == 0 {
+        if channel_slice.is_empty() {
             return Ok(());
         }
 
-        let mut ptrs = Vec::with_capacity(num_channels);
-        let mut lengths = Vec::with_capacity(num_channels);
+        let channels = channel_slice
+            .iter_mut()
+            .map(|channel| channel.reinterpret_as_mut::<T>())
+            .collect::<Result<Vec<&mut [T]>, _>>()?;
+        let strips = split_into_strips(channels, width, height, lines_per_region, num_regions);
 
-        for channel in channel_slice.iter_mut() {
-            let slice = channel.reinterpret_as_mut::<T>()?;
-            ptrs.push(ThreadSafePtr(slice.as_mut_ptr()));
-            lengths.push(slice.len());
-        }
-
-        for_each_region(num_regions, |i| {
+        for_each_strip(strips, |i, strip| {
+            // moved into a fresh binding, so the borrow of the list can be shorter
+            // than the strips it holds
+            let mut current_channels: Vec<&mut [T]> = strip;
             let y_offset = i * lines_per_region;
             let current_height = core::cmp::min(lines_per_region, height - y_offset);
-
-            let start_idx = y_offset * width;
-            let end_idx = start_idx + (current_height * width);
-
-            // one short list per strip: any number of channels, no stack limit
-            let mut current_channels: Vec<&mut [T]> = (0..num_channels)
-                .map(|c| {
-                    let safe_end = core::cmp::min(end_idx, lengths[c]);
-                    let slice_len = safe_end.saturating_sub(start_idx);
-                    // safety: strips cover disjoint rows, so no two strips
-                    // share a sample
-                    unsafe { core::slice::from_raw_parts_mut(ptrs[c].0.add(start_idx), slice_len) }
-                })
-                .collect();
 
             let mut region = PlanarRegionMut {
                 y_offset,
@@ -396,7 +398,6 @@ impl Image {
                 .filter(|(i, _)| selected.contains(i))
                 .map(|(_, c)| c)
                 .collect();
-            let num_channels = src_slice.len();
 
             // the whole source, which every strip may read
             let src_channels = src_slice
@@ -404,35 +405,20 @@ impl Image {
                 .map(|channel| channel.reinterpret_as::<T>())
                 .collect::<Result<Vec<&[T]>, _>>()?;
 
-            // Extract mutable thread-safe pointers for the destination
-            let mut dest_ptrs = Vec::with_capacity(num_channels);
-            let mut lengths = Vec::with_capacity(num_channels);
+            // the destination, cut into strips that each thread owns
+            let dest_channels = dest_slice
+                .iter_mut()
+                .map(|channel| channel.reinterpret_as_mut::<T>())
+                .collect::<Result<Vec<&mut [T]>, _>>()?;
+            let strips =
+                split_into_strips(dest_channels, width, height, lines_per_region, num_regions);
 
-            for channel in dest_slice.iter_mut() {
-                let slice = channel.reinterpret_as_mut::<T>()?;
-                dest_ptrs.push(ThreadSafePtr(slice.as_mut_ptr()));
-                lengths.push(slice.len());
-            }
-
-            for_each_region(num_regions, |i| {
+            for_each_strip(strips, |i, strip| {
+                // moved into a fresh binding, so the borrow of the list can be shorter
+                // than the strips it holds
+                let mut current_dest: Vec<&mut [T]> = strip;
                 let y_offset = i * lines_per_region;
                 let current_height = core::cmp::min(lines_per_region, height - y_offset);
-
-                let start_idx = y_offset * width;
-                let end_idx = start_idx + (current_height * width);
-
-                // one short list per strip: any number of channels, no stack limit
-                let mut current_dest: Vec<&mut [T]> = (0..num_channels)
-                    .map(|c| {
-                        let safe_end = core::cmp::min(end_idx, lengths[c]);
-                        let slice_len = safe_end.saturating_sub(start_idx);
-                        // safety: the destination is cut into strips of disjoint
-                        // rows, so no two strips share a sample
-                        unsafe {
-                            core::slice::from_raw_parts_mut(dest_ptrs[c].0.add(start_idx), slice_len)
-                        }
-                    })
-                    .collect();
 
                 let mut region = PlanarRegionOut {
                     y_offset,
