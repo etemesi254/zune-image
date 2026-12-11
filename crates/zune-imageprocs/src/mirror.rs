@@ -8,12 +8,11 @@
 //! Rearrange the pixels along a certain axis.
 
 use zune_core::bit_depth::BitType;
-use zune_image::channel::Channel;
+use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
-use crate::utils::execute_on;
 
 /// Supported mirror modes, indicating which half of the image is preserved and reflected.
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -99,43 +98,43 @@ impl OperationsTrait for Mirror {
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         let (width, height) = image.dimensions();
-        let depth = image.depth();
+        let depth = image.depth().bit_type();
+        let mode = self.mode;
 
-        let mirror_fn = |channel: &mut Channel| -> Result<(), ImageErrors> {
-            match depth.bit_type() {
-                BitType::U8 => {
-                    mirror(
-                        channel.reinterpret_as_mut::<u8>()?,
-                        width,
-                        height,
-                        self.mode
-                    );
-                }
-
-                BitType::U16 => {
-                    mirror(
-                        channel.reinterpret_as_mut::<u16>()?,
-                        width,
-                        height,
-                        self.mode
-                    );
-                }
-                BitType::F32 => {
-                    mirror(
-                        channel.reinterpret_as_mut::<f32>()?,
-                        width,
-                        height,
-                        self.mode
-                    );
-                }
-                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
+        if matches!(mode, MirrorMode::East | MirrorMode::West) {
+            // each row is mirrored on its own, so the strips of the region helper
+            // can be processed in parallel, in place
+            match depth {
+                BitType::U8 => image.par_process_regions::<u8, _>(false, |r| mirror_region(r, mode))?,
+                BitType::U16 => image.par_process_regions::<u16, _>(false, |r| mirror_region(r, mode))?,
+                BitType::F32 => image.par_process_regions::<f32, _>(false, |r| mirror_region(r, mode))?,
+                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
             }
-            Ok(())
-        };
-        execute_on(mirror_fn, image, false)
+            return Ok(());
+        }
+
+        // North and South copy rows from one half of the image to the other,
+        // which strips cannot do in place, so they run on one thread
+        for channel in image.channels_mut(false) {
+            match depth {
+                BitType::U8 => mirror(channel.reinterpret_as_mut::<u8>()?, width, height, mode),
+                BitType::U16 => mirror(channel.reinterpret_as_mut::<u16>()?, width, height, mode),
+                BitType::F32 => mirror(channel.reinterpret_as_mut::<f32>()?, width, height, mode),
+                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
+            }
+        }
+        Ok(())
     }
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]
+    }
+}
+
+/// [`mirror`] every channel of a strip, for the modes that work row by row
+/// (East and West)
+fn mirror_region<T: Copy>(region: &mut PlanarRegionMut<'_, T>, mode: MirrorMode) {
+    for channel in region.channels.iter_mut() {
+        mirror(channel, region.width, region.height, mode);
     }
 }
 

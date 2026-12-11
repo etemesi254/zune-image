@@ -1,13 +1,13 @@
 //! Box blur: each pixel becomes the mean of a square window around it.
 //!
 //! See [`BoxBlur`]. Its cost does not depend on the radius.
-use crate::prelude::*;
 use core::f32;
 
 use zune_core::bit_depth::BitType;
 use zune_core::log::trace;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
+use zune_image::planar_regions::PlanarRegionOut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
 use crate::mathops::{compute_mod_u32, fastdiv_u32};
@@ -82,78 +82,46 @@ impl OperationsTrait for BoxBlur {
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         let (width, height) = image.dimensions();
-
-        let depth = image.depth();
-
-        #[cfg(feature = "threads")]
-        {
-            trace!("Running box blur in multithreaded mode");
-            std::thread::scope(|s| {
-                let mut errors = vec![];
-                // blur each channel on a separate thread
-                for channel in image.channels_mut(false) {
-                    let result = s.spawn(|| match depth.bit_type() {
-                        BitType::U16 => {
-                            let mut scratch_space = vec![0; width * height];
-                            let data = channel.reinterpret_as_mut::<u16>()?;
-                            box_blur_u16(data, &mut scratch_space, width, height, self.radius);
-                            Ok(())
-                        }
-                        BitType::U8 => {
-                            let mut scratch_space = vec![0; width * height];
-                            let data = channel.reinterpret_as_mut::<u8>()?;
-                            box_blur_u8(data, &mut scratch_space, width, height, self.radius);
-                            Ok(())
-                        }
-
-                        BitType::F32 => {
-                            let mut scratch_space = vec![0.0; width * height];
-                            let data = channel.reinterpret_as_mut::<f32>()?;
-                            box_blur_f32(data, &mut scratch_space, width, height, self.radius);
-                            Ok(())
-                        }
-                        d => return Err(ImageErrors::ImageOperationNotImplemented("box_blur", d)),
-                    });
-                    errors.push(result);
-                }
-                errors
-                    .into_iter()
-                    .map(|x| x.join().unwrap())
-                    .collect::<Result<Vec<()>, ImageErrors>>()
-            })?;
+        let mut radius = self.radius;
+        if width == 0 || height == 0 || radius <= 1 {
+            return Ok(());
         }
-        #[cfg(not(feature = "threads"))]
-        {
-            trace!("Running box blur in single threaded mode");
+        if radius.is_multiple_of(2) {
+            radius += 1;
+        }
+        trace!("Running box blur, strips of rows in parallel");
 
-            match depth.bit_type() {
-                BitType::U16 => {
-                    let mut scratch_space = vec![0; width * height];
+        // two passes, as in the gaussian blur: horizontal from the image into a
+        // copy of it, then vertical from the copy back into the image. Each pass
+        // reads anywhere in its source and writes only its own strip.
+        let mut scratch = image.clone();
 
-                    for channel in image.channels_mut(false) {
-                        let data = channel.reinterpret_as_mut::<u16>()?;
-                        box_blur_u16(data, &mut scratch_space, width, height, self.radius);
-                    }
-                }
-                BitType::U8 => {
-                    let mut scratch_space = vec![0; width * height];
-
-                    for channel in image.channels_mut(false) {
-                        let data = channel.reinterpret_as_mut::<u8>()?;
-                        box_blur_u8(data, &mut scratch_space, width, height, self.radius);
-                    }
-                }
-
-                BitType::F32 => {
-                    let mut scratch_space = vec![0.0; width * height];
-
-                    for channel in image.channels_mut(false) {
-                        let data = channel.reinterpret_as_mut::<f32>()?;
-                        box_blur_f32(data, &mut scratch_space, width, height, self.radius);
-                    }
-                }
-                d => return Err(ImageErrors::ImageOperationNotImplemented("box_blur", d)),
+        match image.depth().bit_type() {
+            BitType::U8 => {
+                image.par_process_regions_out_of_place::<u8, _>(&mut scratch, false, |region| {
+                    horizontal_region(region, radius);
+                })?;
+                scratch.par_process_regions_out_of_place::<u8, _>(image, false, |region| {
+                    vertical_region(region, radius);
+                })?;
             }
+            BitType::U16 => {
+                image.par_process_regions_out_of_place::<u16, _>(&mut scratch, false, |region| {
+                    horizontal_region(region, radius);
+                })?;
+                scratch.par_process_regions_out_of_place::<u16, _>(image, false, |region| {
+                    vertical_region(region, radius);
+                })?;
+            }
+            BitType::F32 => {
+                image.par_process_regions_out_of_place::<f32, _>(&mut scratch, false, |region| {
+                    horizontal_region_f32(region, radius);
+                })?;
+                scratch.par_process_regions_out_of_place::<f32, _>(image, false, |region| {
+                    vertical_region_f32(region, radius);
+                })?;
+            }
+            d => return Err(ImageErrors::ImageOperationNotImplemented("box_blur", d)),
         }
 
         Ok(())
@@ -226,6 +194,123 @@ pub fn box_blur_f32(
 // --------------------------------------------------------------------------
 // 1D Horizontal Passes
 // --------------------------------------------------------------------------
+
+/// The horizontal pass for one strip: each row of the strip, read from the
+/// source, blurred into the destination strip. Rows are independent.
+fn horizontal_region<T>(region: &mut PlanarRegionOut<'_, T>, radius: usize)
+where
+    T: Copy + NumOps<T>,
+    u32: core::convert::From<T>,
+{
+    let (start, end) = strip_bounds(region);
+    for (src, dest) in region.src_channels.iter().zip(region.dest_channels.iter_mut()) {
+        // a single column is left as it is: the destination already holds it
+        box_blur_inner(&src[start..end], dest, region.width, radius);
+    }
+}
+
+/// [`horizontal_region`] for `f32` samples
+fn horizontal_region_f32(region: &mut PlanarRegionOut<'_, f32>, radius: usize) {
+    let (start, end) = strip_bounds(region);
+    for (src, dest) in region.src_channels.iter().zip(region.dest_channels.iter_mut()) {
+        box_blur_f32_inner(&src[start..end], dest, region.width, radius);
+    }
+}
+
+/// The sample range of a strip's rows in a whole source channel
+fn strip_bounds<T>(region: &PlanarRegionOut<'_, T>) -> (usize, usize) {
+    let start = region.y_offset * region.width;
+    (start, start + region.height * region.width)
+}
+
+/// The vertical pass for one strip: the window around each output row reaches
+/// into the rows of other strips, which the source holds whole
+fn vertical_region<T>(region: &mut PlanarRegionOut<'_, T>, radius: usize)
+where
+    T: Copy + NumOps<T>,
+    u32: core::convert::From<T>,
+{
+    let (width, y_offset, strip_height) = (region.width, region.y_offset, region.height);
+    for (src, dest) in region.src_channels.iter().zip(region.dest_channels.iter_mut()) {
+        box_blur_vertical_strip(src, dest, width, y_offset, strip_height, radius);
+    }
+}
+
+/// [`vertical_region`] for `f32` samples
+fn vertical_region_f32(region: &mut PlanarRegionOut<'_, f32>, radius: usize) {
+    let (width, y_offset, strip_height) = (region.width, region.y_offset, region.height);
+    for (src, dest) in region.src_channels.iter().zip(region.dest_channels.iter_mut()) {
+        box_blur_f32_vertical_strip(src, dest, width, y_offset, strip_height, radius);
+    }
+}
+
+/// The vertical box blur of rows `y_offset..y_offset + strip_height` of
+/// `in_image` (a whole channel), into `out_strip`
+///
+/// Rows above the top and below the bottom of the image repeat the edge rows.
+/// The sums are integers, so the result does not depend on where strips start.
+#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // rows of an image fit in isize
+pub(crate) fn box_blur_vertical_strip<T>(
+    in_image: &[T], out_strip: &mut [T], width: usize, y_offset: usize, strip_height: usize,
+    radius: usize,
+) where
+    T: Copy + NumOps<T>,
+    u32: core::convert::From<T>,
+{
+    if width == 0 || strip_height == 0 {
+        return;
+    }
+    let height = in_image.len() / width;
+    let m_radius = compute_mod_u32(((radius * 2) + 1) as u64);
+    // the row of an offset that may fall outside the image
+    let row = |y: isize| y.clamp(0, height as isize - 1) as usize;
+    let (top, r) = (y_offset as isize, radius as isize);
+
+    for x in 0..width {
+        let mut accumulator: u32 = 0;
+        for y in top - r..=top + r {
+            accumulator += u32::from(in_image[row(y) * width + x]);
+        }
+        out_strip[x] = T::from_u32(fastdiv_u32(accumulator, m_radius));
+
+        for dy in 1..strip_height {
+            let y = top + dy as isize;
+            accumulator += u32::from(in_image[row(y + r) * width + x]);
+            accumulator -= u32::from(in_image[row(y - r - 1) * width + x]);
+            out_strip[dy * width + x] = T::from_u32(fastdiv_u32(accumulator, m_radius));
+        }
+    }
+}
+
+/// [`box_blur_vertical_strip`] for `f32` samples, summed in `f64`
+#[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // rows of an image fit in isize
+pub(crate) fn box_blur_f32_vertical_strip(
+    in_image: &[f32], out_strip: &mut [f32], width: usize, y_offset: usize, strip_height: usize,
+    radius: usize,
+) {
+    if width == 0 || strip_height == 0 {
+        return;
+    }
+    let height = in_image.len() / width;
+    let recip = 1.0 / ((radius * 2) + 1) as f64;
+    let row = |y: isize| y.clamp(0, height as isize - 1) as usize;
+    let (top, r) = (y_offset as isize, radius as isize);
+
+    for x in 0..width {
+        let mut accumulator: f64 = 0.0;
+        for y in top - r..=top + r {
+            accumulator += f64::from(in_image[row(y) * width + x]);
+        }
+        out_strip[x] = (accumulator * recip) as f32;
+
+        for dy in 1..strip_height {
+            let y = top + dy as isize;
+            accumulator += f64::from(in_image[row(y + r) * width + x]);
+            accumulator -= f64::from(in_image[row(y - r - 1) * width + x]);
+            out_strip[dy * width + x] = (accumulator * recip) as f32;
+        }
+    }
+}
 
 pub(crate) fn box_blur_inner<T>(in_image: &[T], out_image: &mut [T], width: usize, radius: usize)
 where
@@ -450,6 +535,84 @@ pub(crate) fn box_blur_f32_vertical_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prelude::*;
+    use zune_core::colorspace::ColorSpace;
+
+    /// The box blur by its definition: the mean of the `(2r + 1)²` window around
+    /// each pixel, with rows and columns past the edges repeating the edge, rounded
+    #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // rows of an image fit in isize
+    fn reference(pixels: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+        let r = radius as isize;
+        let at = |x: isize, y: isize| {
+            let x = x.clamp(0, width as isize - 1) as usize;
+            let y = y.clamp(0, height as isize - 1) as usize;
+            u32::from(pixels[y * width + x])
+        };
+        let diameter = (2 * radius + 1) as u32;
+        let mut out = vec![0; width * height];
+        for y in 0..height as isize {
+            for x in 0..width as isize {
+                // horizontal mean (as the first pass stores it), then vertical
+                let row_mean = |yy: isize| (-r..=r).map(|dx| at(x + dx, yy)).sum::<u32>() / diameter;
+                out[y as usize * width + x as usize] =
+                    ((-r..=r).map(|dy| row_mean(y + dy)).sum::<u32>() / diameter) as u8;
+            }
+        }
+        out
+    }
+
+    fn blur(pixels: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+        let mut image = Image::from_u8(pixels, width, height, ColorSpace::Luma);
+        BoxBlur::new(radius).execute(&mut image).unwrap();
+        image.flatten_to_u8().remove(0)
+    }
+
+    #[test]
+    fn matches_the_definition_for_any_shape() {
+        // a single row and a single column used to come out unblurred or black
+        for (width, height) in [(37, 1), (1, 41), (2, 3), (29, 23), (64, 200)] {
+            let pixels: Vec<u8> = (0..width * height).map(|i| ((i * 37) % 251) as u8).collect();
+            for radius in [3, 5, 9] {
+                assert_eq!(
+                    blur(&pixels, width, height, radius),
+                    reference(&pixels, width, height, radius),
+                    "{width}x{height}, radius {radius}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+    fn f32_matches_the_definition() {
+        // the vertical pass restarts its sums at every strip; in f64 that is exact
+        // for these values, so strips cannot show as seams
+        let (width, height, radius) = (91, 173, 7_usize);
+        let pixels: Vec<f32> =
+            (0..width * height).map(|i| ((i * 7919) % 1000) as f32 / 999.0).collect();
+
+        let mut image = Image::from_f32(&pixels, width, height, ColorSpace::Luma);
+        BoxBlur::new(radius).execute(&mut image).unwrap();
+        let blurred = image.flatten_frames::<f32>().remove(0);
+
+        let r = radius as isize;
+        let at = |x: isize, y: isize| {
+            let x = x.clamp(0, width as isize - 1) as usize;
+            let y = y.clamp(0, height as isize - 1) as usize;
+            f64::from(pixels[y * width + x])
+        };
+        let diameter = f64::from(2 * radius as u32 + 1);
+        for y in 0..height as isize {
+            for x in 0..width as isize {
+                // the horizontal pass stores its means as f32
+                let row_mean =
+                    |yy: isize| f64::from(((-r..=r).map(|dx| at(x + dx, yy)).sum::<f64>() / diameter) as f32);
+                let expected = ((-r..=r).map(|dy| row_mean(y + dy)).sum::<f64>() / diameter) as f32;
+                let got = blurred[y as usize * width + x as usize];
+                assert!((got - expected).abs() <= 1e-6, "({x}, {y}): {got} vs {expected}");
+            }
+        }
+    }
 
     #[test]
     fn test_box_blur_alignment_bug_fixed() {

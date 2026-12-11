@@ -223,8 +223,6 @@ impl OperationsTrait for Fx {
         if let Some(idx) = e_idx {
             args[idx] = core::f64::consts::E;
         }
-        let num_threads = if cfg!(feature = "threads") { 4 } else { 1 };
-
         // Channels the expression may write: the colour channels, narrowed by the
         // image's channel mask (which can also add alpha, as with `-channel A`).
         // Every channel can still be read.
@@ -236,8 +234,7 @@ impl OperationsTrait for Fx {
         let writable = &writable;
 
         for frame in image.frames_mut() {
-            let channels = frame.channels_mut(colorspace, false);
-            let num_channels = channels.len();
+            let num_channels = frame.channels_ref(colorspace, false).len();
 
             macro_rules! eval_loop {
                 ($type:ty, $is_float:expr) => {{
@@ -254,7 +251,7 @@ impl OperationsTrait for Fx {
                         let mut overall_sum = 0.0f64;
                         let total_pixels = (width * height * num_channels) as f64;
 
-                        for ch in channels.iter() {
+                        for ch in frame.channels_ref(colorspace, false) {
                             let slice = ch.reinterpret_as::<$type>().unwrap();
                             for &val in slice.iter() {
                                 let v = f64::from(val) / max_val;
@@ -273,40 +270,16 @@ impl OperationsTrait for Fx {
                     if let Some(idx) = img_max_idx { args_template[idx] = overall_max; }
                     if let Some(idx) = img_mean_idx { args_template[idx] = overall_mean; }
 
-                    // 1. Get safe mutable slices for each channel
-                    let channel_slices: Vec<&mut [$type]> = channels.iter_mut()
-                        .map(|c| c.reinterpret_as_mut::<$type>().unwrap())
-                        .collect();
-
-
-                    let chunk_height = height.div_ceil(num_threads);
-                    let pixels_per_chunk = chunk_height * width;
-
-                    // 3. SAFE SLICING: We split every channel array into `num_threads` disjoint pieces.
-                    // This creates a list of 'bands' (one for each thread) containing the specific rows it owns.
-                    let mut thread_bands: Vec<Vec<&mut [$type]>> = (0..num_threads)
-                        .map(|_| Vec::with_capacity(num_channels))
-                        .collect();
-
-                    for ch_slice in channel_slices {
-                        let mut current_slice = ch_slice;
-                        for t in 0..num_threads {
-                            let take_len = core::cmp::min(pixels_per_chunk, current_slice.len());
-                            // split_at_mut proves to the compiler that the two halves don't overlap!
-                            let (band, rest) = current_slice.split_at_mut(take_len);
-                            thread_bands[t].push(band);
-                            current_slice = rest;
-                        }
-                    }
-
-                    // 4. Define the core processing logic as a closure
-                    let process_chunk = |start_y: usize, end_y: usize, mut local_args: Vec<f64>, mut slices: Vec<&mut [$type]>| {
-                        let mut seed = 0x123456789ABCDEF ^ (start_y as u64);
+                    // Evaluate the expression for rows `start_y..end_y`, which `slices`
+                    // holds: one strip of every channel, starting at row `start_y`
+                    let process_rows = |start_y: usize, end_y: usize, local_args: &mut [f64], slices: &mut [&mut [$type]]| {
                         for y in start_y..end_y {
+                            // noise seeded per row, so it does not depend on how
+                            // the rows are split between threads
+                            let mut seed = (0x123456789ABCDEF ^ y as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
                             if let Some(idx) = j_idx { local_args[idx] = y as f64; }
 
-                            // Because this thread only holds a slice of the full image,
-                            // its internal row index starts at 0, not at start_y!
+                            // the strip starts at row start_y
                             let local_y = y - start_y;
 
                             for x in 0..width {
@@ -365,30 +338,12 @@ impl OperationsTrait for Fx {
                         }
                     };
 
-                    // 5. Execute
-                    if num_threads <= 1 {
-                        // WASM / Single-core execution
-                        let single_band = thread_bands.remove(0);
-                        process_chunk(0, height, args_template, single_band);
-                    } else {
-                        // Multi-core execution
-                        std::thread::scope(|s| {
-                            for (t, band) in thread_bands.into_iter().enumerate() {
-                                let local_args = args_template.clone();
-                                let start_y = t * chunk_height;
-                                let end_y = (start_y + chunk_height).min(height);
-
-                                if start_y >= height { break; }
-
-                                let process_ref = &process_chunk;
-
-                                s.spawn(move || {
-                                    // Give this thread ownership of 'band', which contains only its disjoint slices!
-                                    process_ref(start_y, end_y, local_args, band);
-                                });
-                            }
-                        });
-                    }
+                    // strips of rows in parallel; every pixel only reads and writes
+                    // itself, across all channels
+                    Image::par_process_frame_regions::<$type, _>(frame, width, height, colorspace, false, |region| {
+                        let mut local_args = args_template.clone();
+                        process_rows(region.y_offset, region.y_offset + region.height, &mut local_args, region.channels);
+                    })?;
                 }};
             }
 
@@ -482,6 +437,22 @@ mod tests {
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;
     use zune_image::traits::OperationsTrait;
+
+    #[test]
+    fn rand_does_not_depend_on_how_rows_are_split() {
+        // strips are cut by image height (and thread count), so the same rows fall
+        // into different strips in images of different heights; noise seeded per
+        // row must not notice
+        let noise = |height: usize| {
+            let mut image = Image::fill(0_u8, ColorSpace::RGB, 67, height);
+            Fx::new("rand").execute(&mut image).unwrap();
+            image.flatten_to_u8().remove(0)
+        };
+        let tall = noise(129);
+        let short = noise(40);
+        assert!(tall.iter().any(|&v| v != tall[0]), "rand made noise");
+        assert_eq!(&tall[..short.len()], &short[..]);
+    }
 
     #[test]
     fn test_fx_exact_addition() {

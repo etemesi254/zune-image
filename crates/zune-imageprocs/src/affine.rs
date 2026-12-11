@@ -11,6 +11,7 @@ use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::colorspace::ColorCharacteristics;
 use zune_core::log::{trace, warn};
 use zune_image::channel::Channel;
+use zune_image::frame::Frame;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::metadata::AlphaState;
@@ -268,70 +269,59 @@ impl AffineTransform {
         let depth = image.depth().bit_type();
         // Channel lengths are in bytes
         let pix_size = image.depth().size_of();
-
-        let affine_fn = |channel: &mut Channel, fill: f32| -> Result<(), ImageErrors> {
-            let mut new_channel = Channel::new_with_bit_type(new_w * new_h * pix_size, depth);
-            match depth {
-                BitType::U8 => affine_transform_channel_filled::<u8>(
-                    channel.reinterpret_as()?,
-                    new_channel.reinterpret_as_mut()?,
-                    w,
-                    h,
-                    new_w,
-                    new_h,
-                    self,
-                    (fill * 255.0).round() as u8,
-                ),
-                BitType::U16 => affine_transform_channel_filled::<u16>(
-                    channel.reinterpret_as()?,
-                    new_channel.reinterpret_as_mut()?,
-                    w,
-                    h,
-                    new_w,
-                    new_h,
-                    self,
-                    (fill * 65535.0).round() as u16,
-                ),
-                BitType::F32 => affine_transform_channel_filled::<f32>(
-                    channel.reinterpret_as()?,
-                    new_channel.reinterpret_as_mut()?,
-                    w,
-                    h,
-                    new_w,
-                    new_h,
-                    self,
-                    fill,
-                ),
-                d => return Err(ImageErrors::ImageOperationNotImplemented("affine", d)),
-            }
-            *channel = new_channel;
-            Ok(())
-        };
+        let fill_for = |index: usize| fills.get(index).copied().unwrap_or(0.0);
+        // checked above
+        let inv = self.inverse().unwrap();
+        let (min_x, min_y) = canvas_origin(w, h, new_w, new_h, self);
 
         for frame in image.frames_mut() {
-            let channels = frame.channels_mut(colorspace, false);
-            let fill_for = |index: usize| fills.get(index).copied().unwrap_or(0.0);
-            #[cfg(feature = "threads")]
-            {
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = channels
-                        .iter_mut()
-                        .enumerate()
-                        .map(|(i, channel)| {
-                            let fill = fill_for(i);
-                            let affine_fn = &affine_fn;
-                            s.spawn(move || affine_fn(channel, fill))
-                        })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap())
-                        .collect::<Result<Vec<()>, ImageErrors>>()
-                })?;
+            // the output frame, written strip by strip in parallel; each strip reads
+            // whatever part of the source its pixels map to
+            let num_channels = frame.channels_ref(colorspace, false).len();
+            // zeroed allocations, not clones of one: the pages are touched for the
+            // first time by the threads that write them
+            let mut dest = Frame::new(
+                (0..num_channels)
+                    .map(|_| Channel::new_with_bit_type(new_w * new_h * pix_size, depth))
+                    .collect(),
+            );
+
+            macro_rules! transform_frame {
+                ($type:ty, $to_fill:expr) => {{
+                    let src = frame
+                        .channels_ref(colorspace, false)
+                        .iter()
+                        .map(|c| c.reinterpret_as::<$type>())
+                        .collect::<Result<Vec<&[$type]>, _>>()?;
+                    let fills: Vec<$type> = (0..num_channels).map(|i| $to_fill(fill_for(i))).collect();
+
+                    Image::par_process_frame_regions::<$type, _>(
+                        &mut dest, new_w, new_h, colorspace, false,
+                        |region| {
+                            for (c, out_band) in region.channels.iter_mut().enumerate() {
+                                <$type>::process_rows_filled(
+                                    src[c], out_band, region.y_offset, w, h, new_w, &inv, min_x,
+                                    min_y, fills[c],
+                                );
+                            }
+                        },
+                    )?;
+                }};
             }
-            #[cfg(not(feature = "threads"))]
-            for (i, channel) in channels.iter_mut().enumerate() {
-                affine_fn(channel, fill_for(i))?;
+
+            match depth {
+                BitType::U8 => transform_frame!(u8, |f: f32| (f * 255.0).round() as u8),
+                BitType::U16 => transform_frame!(u16, |f: f32| (f * 65535.0).round() as u16),
+                BitType::F32 => transform_frame!(f32, |f: f32| f),
+                d => return Err(ImageErrors::ImageOperationNotImplemented("affine", d)),
+            }
+
+            for (old, new) in frame
+                .channels_mut(colorspace, false)
+                .iter_mut()
+                .zip(dest.channels_mut(colorspace, false))
+            {
+                core::mem::swap(old, new);
             }
         }
 
@@ -666,21 +656,15 @@ pub fn affine_transform_channel<T>(
     );
 }
 
-/// [`affine_transform_channel`], filling pixels outside the input with `fill`.
-#[allow(clippy::too_many_arguments, unreachable_code)]
-pub(crate) fn affine_transform_channel_filled<T>(
-    in_channel: &[T], out_channel: &mut [T], in_width: usize, in_height: usize, out_width: usize,
-    out_height: usize, transform: &AffineTransform, fill: T,
-) where
-    T: BilinearProcess,
-{
-    let Some(inv) = transform.inverse() else {
-        return;
-    };
-    if out_width == 0 || out_height == 0 {
-        return;
-    }
-
+/// The position in the transformed space of the output canvas's top-left corner
+///
+/// The canvas is the transformed extent of the `in_width × in_height` input,
+/// rounded up to whole pixels (`out_width × out_height`); the image is centred in
+/// it, so the rounding is shared between both sides.
+fn canvas_origin(
+    in_width: usize, in_height: usize, out_width: usize, out_height: usize,
+    transform: &AffineTransform,
+) -> (f32, f32) {
     let corners = [
         (0.0_f32, 0.0_f32),
         (in_width as f32, 0.0),
@@ -698,41 +682,28 @@ pub(crate) fn affine_transform_channel_filled<T>(
         max_x = max_x.max(cx);
         max_y = max_y.max(cy);
     }
-    // The canvas is the transformed extent rounded up to whole pixels; centre the
-    // image in it so the rounding is shared between both sides.
-    min_x -= (out_width as f32 - (max_x - min_x)) / 2.0;
-    min_y -= (out_height as f32 - (max_y - min_y)) / 2.0;
+    (
+        min_x - (out_width as f32 - (max_x - min_x)) / 2.0,
+        min_y - (out_height as f32 - (max_y - min_y)) / 2.0,
+    )
+}
 
-    #[cfg(feature = "threads")]
-    {
-        let rows_per_thread = out_height.div_ceil(4);
-
-        std::thread::scope(|s| {
-            for (chunk_idx, out_band) in out_channel
-                .chunks_mut(rows_per_thread * out_width)
-                .enumerate()
-            {
-                let band_start_y = chunk_idx * rows_per_thread;
-                let inv_ref = &inv;
-
-                s.spawn(move || {
-                    T::process_rows_filled(
-                        in_channel,
-                        out_band,
-                        band_start_y,
-                        in_width,
-                        in_height,
-                        out_width,
-                        inv_ref,
-                        min_x,
-                        min_y,
-                        fill,
-                    );
-                });
-            }
-        });
+/// [`affine_transform_channel`], filling pixels outside the input with `fill`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn affine_transform_channel_filled<T>(
+    in_channel: &[T], out_channel: &mut [T], in_width: usize, in_height: usize, out_width: usize,
+    out_height: usize, transform: &AffineTransform, fill: T,
+) where
+    T: BilinearProcess,
+{
+    let Some(inv) = transform.inverse() else {
+        return;
+    };
+    if out_width == 0 || out_height == 0 {
         return;
     }
+
+    let (min_x, min_y) = canvas_origin(in_width, in_height, out_width, out_height, transform);
 
     T::process_rows_filled(
         in_channel,

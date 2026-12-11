@@ -9,13 +9,11 @@
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::log::warn;
-use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
 use crate::traits::NumOps;
-use crate::utils::execute_on;
 
 /// Thresholding methods available for image binarization and truncation.
 ///
@@ -120,30 +118,35 @@ impl OperationsTrait for Threshold {
         if !image.colorspace().is_grayscale() {
             warn!("Threshold works well with grayscale images, results may be something you don't expect");
         }
-        let depth = image.depth();
-
-        let threshold_fn = |channel: &mut Channel| -> Result<(), ImageErrors> {
-            match depth.bit_type() {
-                BitType::U16 => threshold(
-                    channel.reinterpret_as_mut::<u16>()?,
-                    self.threshold.clamp(0., 65535.) as u16,
-                    self.method
-                ),
-                BitType::U8 => threshold(
-                    channel.reinterpret_as_mut::<u8>()?,
-                    self.threshold.clamp(0., 255.) as u8,
-                    self.method
-                ),
-                BitType::F32 => threshold(
-                    channel.reinterpret_as_mut::<f32>()?,
-                    self.threshold,
-                    self.method
-                ),
-                d => return Err(ImageErrors::ImageOperationNotImplemented("threshold", d))
+        // each sample is thresholded on its own, so the strips of the region
+        // helper can be processed in parallel, in place
+        match image.depth().bit_type() {
+            BitType::U16 => {
+                let value = self.threshold.clamp(0., 65535.) as u16;
+                image.par_process_regions::<u16, _>(true, |region| {
+                    for channel in region.channels.iter_mut() {
+                        threshold(channel, value, self.method);
+                    }
+                })?;
             }
-            Ok(())
-        };
-        execute_on(threshold_fn, image, true)
+            BitType::U8 => {
+                let value = self.threshold.clamp(0., 255.) as u8;
+                image.par_process_regions::<u8, _>(true, |region| {
+                    for channel in region.channels.iter_mut() {
+                        threshold(channel, value, self.method);
+                    }
+                })?;
+            }
+            BitType::F32 => {
+                image.par_process_regions::<f32, _>(true, |region| {
+                    for channel in region.channels.iter_mut() {
+                        threshold(channel, self.threshold, self.method);
+                    }
+                })?;
+            }
+            d => return Err(ImageErrors::ImageOperationNotImplemented("threshold", d)),
+        }
+        Ok(())
     }
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]

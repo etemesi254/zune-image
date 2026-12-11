@@ -101,8 +101,6 @@ fn for_each_region<F: Fn(usize) + Send + Sync>(num_regions: usize, body: F) {
     (0..num_regions).for_each(body);
 }
 
-// A reasonable upper bound for stack-allocating channel pointers.
-const MAX_SUPPORTED_CHANNELS: usize = 16;
 // number of available threads + number of available regions
 const REGION_DISTRIBUTION_SPLIT: usize = 4;
 
@@ -121,9 +119,6 @@ impl Image {
     ///
     /// # Errors
     /// [`ChannelErrors::DifferentType`] if `T` does not match the frame's samples.
-    ///
-    /// # Panics
-    /// If more than 16 channels would be processed.
     ///
     /// # Example
     /// Invert only the first frame of an image:
@@ -179,20 +174,13 @@ impl Image {
             return Ok(());
         }
 
-        assert!(
-            num_channels <= MAX_SUPPORTED_CHANNELS,
-            "Image has {} channels, which exceeds the stack buffer limit of {}",
-            num_channels,
-            MAX_SUPPORTED_CHANNELS
-        );
+        let mut ptrs = Vec::with_capacity(num_channels);
+        let mut lengths = Vec::with_capacity(num_channels);
 
-        let mut ptrs = [ThreadSafePtr(core::ptr::null_mut()); MAX_SUPPORTED_CHANNELS];
-        let mut lengths = [0usize; MAX_SUPPORTED_CHANNELS];
-
-        for (i, channel) in channel_slice.iter_mut().enumerate() {
+        for channel in channel_slice.iter_mut() {
             let slice = channel.reinterpret_as_mut::<T>()?;
-            ptrs[i] = ThreadSafePtr(slice.as_mut_ptr());
-            lengths[i] = slice.len();
+            ptrs.push(ThreadSafePtr(slice.as_mut_ptr()));
+            lengths.push(slice.len());
         }
 
         for_each_region(num_regions, |i| {
@@ -202,25 +190,22 @@ impl Image {
             let start_idx = y_offset * width;
             let end_idx = start_idx + (current_height * width);
 
-            let mut current_channels: [&mut [T]; MAX_SUPPORTED_CHANNELS] =
-                core::array::from_fn(|_| &mut [] as &mut [T]);
-
-            for c in 0..num_channels {
-                let safe_end = core::cmp::min(end_idx, lengths[c]);
-                let slice_len = safe_end.saturating_sub(start_idx);
-                // safety, `i` will always be unique per chunk
-
-                unsafe {
-                    current_channels[c] =
-                        core::slice::from_raw_parts_mut(ptrs[c].0.add(start_idx), slice_len);
-                }
-            }
+            // one short list per strip: any number of channels, no stack limit
+            let mut current_channels: Vec<&mut [T]> = (0..num_channels)
+                .map(|c| {
+                    let safe_end = core::cmp::min(end_idx, lengths[c]);
+                    let slice_len = safe_end.saturating_sub(start_idx);
+                    // safety: strips cover disjoint rows, so no two strips
+                    // share a sample
+                    unsafe { core::slice::from_raw_parts_mut(ptrs[c].0.add(start_idx), slice_len) }
+                })
+                .collect();
 
             let mut region = PlanarRegionMut {
                 y_offset,
                 height: current_height,
                 width,
-                channels: &mut current_channels[..num_channels],
+                channels: &mut current_channels,
             };
 
             op(&mut region);
@@ -247,9 +232,6 @@ impl Image {
     ///
     /// # Errors
     /// [`ChannelErrors::DifferentType`] if `T` does not match the image depth.
-    ///
-    /// # Panics
-    /// If more than 16 channels would be processed.
     ///
     /// # Example
     /// Darken the bottom half of an image. `y_offset` turns a row of the strip into
@@ -343,9 +325,6 @@ impl Image {
     /// [`ChannelErrors::DifferentType`] if `T` does not match the depth of either
     /// image.
     ///
-    /// # Panics
-    /// If more than 16 channels would be processed.
-    ///
     /// # Example
     /// A vertical 3-tap box blur, which reads the rows above and below each pixel:
     /// ```
@@ -419,23 +398,20 @@ impl Image {
                 .collect();
             let num_channels = src_slice.len();
 
-            // Extract immutable raw pointers for the source (so threads can read anywhere)
-            let mut src_ptrs: [Option<&[T]>; MAX_SUPPORTED_CHANNELS] =
-                [None; MAX_SUPPORTED_CHANNELS];
-            let mut lengths = [0usize; MAX_SUPPORTED_CHANNELS];
-
-            for (i, channel) in src_slice.iter().enumerate() {
-                let slice = channel.reinterpret_as::<T>()?;
-                src_ptrs[i] = Some(slice);
-            }
+            // the whole source, which every strip may read
+            let src_channels = src_slice
+                .iter()
+                .map(|channel| channel.reinterpret_as::<T>())
+                .collect::<Result<Vec<&[T]>, _>>()?;
 
             // Extract mutable thread-safe pointers for the destination
-            let mut dest_ptrs = [ThreadSafePtr(core::ptr::null_mut()); MAX_SUPPORTED_CHANNELS];
+            let mut dest_ptrs = Vec::with_capacity(num_channels);
+            let mut lengths = Vec::with_capacity(num_channels);
 
-            for (i, channel) in dest_slice.iter_mut().enumerate() {
+            for channel in dest_slice.iter_mut() {
                 let slice = channel.reinterpret_as_mut::<T>()?;
-                dest_ptrs[i] = ThreadSafePtr(slice.as_mut_ptr());
-                lengths[i] = slice.len();
+                dest_ptrs.push(ThreadSafePtr(slice.as_mut_ptr()));
+                lengths.push(slice.len());
             }
 
             for_each_region(num_regions, |i| {
@@ -445,33 +421,25 @@ impl Image {
                 let start_idx = y_offset * width;
                 let end_idx = start_idx + (current_height * width);
 
-                let mut current_src: [&[T]; MAX_SUPPORTED_CHANNELS] =
-                    core::array::from_fn(|_| &[] as &[T]);
-
-                let mut current_dest: [&mut [T]; MAX_SUPPORTED_CHANNELS] =
-                    core::array::from_fn(|_| &mut [] as &mut [T]);
-
-                for c in 0..num_channels {
-                    let safe_end = core::cmp::min(end_idx, lengths[c]);
-                    let slice_len = safe_end.saturating_sub(start_idx);
-
-                    unsafe {
-                        current_src[c] =
-                            if let Some(src_slice) = src_ptrs[c] { src_slice } else { &[] };
-                        // Dest is strictly chunked
-                        current_dest[c] = core::slice::from_raw_parts_mut(
-                            dest_ptrs[c].0.add(start_idx),
-                            slice_len,
-                        );
-                    }
-                }
+                // one short list per strip: any number of channels, no stack limit
+                let mut current_dest: Vec<&mut [T]> = (0..num_channels)
+                    .map(|c| {
+                        let safe_end = core::cmp::min(end_idx, lengths[c]);
+                        let slice_len = safe_end.saturating_sub(start_idx);
+                        // safety: the destination is cut into strips of disjoint
+                        // rows, so no two strips share a sample
+                        unsafe {
+                            core::slice::from_raw_parts_mut(dest_ptrs[c].0.add(start_idx), slice_len)
+                        }
+                    })
+                    .collect();
 
                 let mut region = PlanarRegionOut {
                     y_offset,
                     height: current_height,
                     width,
-                    src_channels: &current_src[..num_channels],
-                    dest_channels: &mut current_dest[..num_channels],
+                    src_channels: &src_channels,
+                    dest_channels: &mut current_dest,
                 };
 
                 op(&mut region);

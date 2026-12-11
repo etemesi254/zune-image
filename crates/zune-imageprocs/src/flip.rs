@@ -8,12 +8,11 @@
 //! Flip filter: Flip an image by reflecting pixels around the x-axis.
 //!
 use zune_core::bit_depth::BitType;
-use zune_image::channel::Channel;
+use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
-use crate::utils::execute_on;
 
 /// The direction in which to flip the image.
 #[derive(Copy, Clone, Debug)]
@@ -80,53 +79,41 @@ impl OperationsTrait for Flip {
     }
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
-        let depth = image.depth();
+        let depth = image.depth().bit_type();
         let width = image.dimensions().0;
 
-        let flip_fn = |inp: &mut Channel| -> Result<(), ImageErrors> {
-            match self.flip_direction {
-                FlipDirection::Horizontal => match depth.bit_type() {
-                    BitType::U8 => {
-                        flop(inp.reinterpret_as_mut::<u8>()?, width);
-                    }
-                    BitType::U16 => {
-                        flop(inp.reinterpret_as_mut::<u16>()?, width);
-                    }
-                    BitType::F32 => {
-                        flop(inp.reinterpret_as_mut::<f32>()?, width);
-                    }
-                    d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
-                },
-                FlipDirection::Vertical => match depth.bit_type() {
-                    BitType::U8 => {
-                        vertical_flip(inp.reinterpret_as_mut::<u8>()?, width);
-                    }
-                    BitType::U16 => {
-                        vertical_flip(inp.reinterpret_as_mut::<u16>()?, width);
-                    }
-                    BitType::F32 => {
-                        vertical_flip(inp.reinterpret_as_mut::<f32>()?, width);
-                    }
-                    d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
-                },
-                FlipDirection::Rotate180 => match depth.bit_type() {
-                    BitType::U8 => {
-                        flip(inp.reinterpret_as_mut::<u8>()?);
-                    }
-                    BitType::U16 => {
-                        flip(inp.reinterpret_as_mut::<u16>()?);
-                    }
-                    BitType::F32 => {
-                        flip(inp.reinterpret_as_mut::<f32>()?);
-                    }
-                    d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
-                }
+        if matches!(self.flip_direction, FlipDirection::Horizontal) {
+            // each row is reversed on its own, so the strips of the region helper
+            // can be processed in parallel, in place
+            match depth {
+                BitType::U8 => image.par_process_regions::<u8, _>(false, flop_region)?,
+                BitType::U16 => image.par_process_regions::<u16, _>(false, flop_region)?,
+                BitType::F32 => image.par_process_regions::<f32, _>(false, flop_region)?,
+                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
             }
+            return Ok(());
+        }
 
-            Ok(())
-        };
-
-        execute_on(flip_fn, image, false)
+        // vertical flips and 180 degree rotations swap rows from both ends of the
+        // image, which strips cannot do in place, so they run on one thread
+        for channel in image.channels_mut(false) {
+            match (self.flip_direction, depth) {
+                (FlipDirection::Vertical, BitType::U8) => {
+                    vertical_flip(channel.reinterpret_as_mut::<u8>()?, width);
+                }
+                (FlipDirection::Vertical, BitType::U16) => {
+                    vertical_flip(channel.reinterpret_as_mut::<u16>()?, width);
+                }
+                (FlipDirection::Vertical, BitType::F32) => {
+                    vertical_flip(channel.reinterpret_as_mut::<f32>()?, width);
+                }
+                (_, BitType::U8) => flip(channel.reinterpret_as_mut::<u8>()?),
+                (_, BitType::U16) => flip(channel.reinterpret_as_mut::<u16>()?),
+                (_, BitType::F32) => flip(channel.reinterpret_as_mut::<f32>()?),
+                (_, d) => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
+            }
+        }
+        Ok(())
     }
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]
@@ -169,6 +156,13 @@ pub fn vertical_flip<T: Copy>(channel: &mut [T], width: usize) {
     {
         // This swaps the chunks in-place, perfectly safely, with zero allocations.
         t.swap_with_slice(b);
+    }
+}
+
+/// [`flop`] every channel of a strip
+fn flop_region<T: Copy>(region: &mut PlanarRegionMut<'_, T>) {
+    for channel in region.channels.iter_mut() {
+        flop(channel, region.width);
     }
 }
 

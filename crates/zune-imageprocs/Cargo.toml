@@ -42,6 +42,7 @@ benchmarks = []
 portable-simd = []
 log = ["zune-core/log"]
 exif = ["std", "zune-image/metadata", "kamadak-exif"]
+# threads come from zune-image: its region helpers split images into strips
 threads = ["std", "zune-image/threads"]
 default = ["std", "avx2", "sse2", "sse3", "sse41", "threads", "cms", "fx"]
 cms = ["std", "dep:moxcms"]

@@ -50,13 +50,14 @@
 //!
 //!
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::channel::Channel;
+use zune_image::frame::Frame;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
-use crate::utils::execute_on;
 
 /// Extracts a smaller rectangular sub-region from an image.
 ///
@@ -174,55 +175,69 @@ impl OperationsTrait for Crop {
             ));
         }
         let new_dims = self.width * self.height * image.depth().size_of();
-        let (old_width, _) = image.dimensions();
         let depth = image.depth().bit_type();
+        let colorspace = image.colorspace();
 
-        let crop_fn = |channel: &mut Channel| -> Result<(), ImageErrors> {
-            let mut new_vec = Channel::new_with_length_and_type(new_dims, channel.type_id());
+        for frame in image.frames_mut() {
+            // the cropped frame, written strip by strip in parallel: each strip
+            // copies its rows out of the source
+            let num_channels = frame.channels_ref(colorspace, false).len();
+            // zeroed allocations, not clones of one: the pages are touched for the
+            // first time by the threads that write them
+            let mut dest = Frame::new(
+                (0..num_channels)
+                    .map(|_| Channel::new_with_bit_type(new_dims, depth))
+                    .collect(),
+            );
 
-            // since crop is just bytewise copies, we can use the lowest common denominator for it
-            // and it will still work
+            macro_rules! crop_frame {
+                ($type:ty) => {{
+                    let src = frame
+                        .channels_ref(colorspace, false)
+                        .iter()
+                        .map(|c| c.reinterpret_as::<$type>())
+                        .collect::<Result<Vec<&[$type]>, _>>()?;
+
+                    Image::par_process_frame_regions::<$type, _>(
+                        &mut dest,
+                        self.width,
+                        self.height,
+                        colorspace,
+                        false,
+                        |region| {
+                            for (c, out_strip) in region.channels.iter_mut().enumerate() {
+                                crop::<$type>(
+                                    src[c],
+                                    old_width,
+                                    out_strip,
+                                    self.width,
+                                    region.height,
+                                    self.x,
+                                    self.y + region.y_offset
+                                );
+                            }
+                        }
+                    )?;
+                }};
+            }
+
+            // since crop is just bytewise copies, the sample type only needs the
+            // right size
             match depth {
-                BitType::U8 => {
-                    crop::<u8>(
-                        channel.reinterpret_as()?,
-                        old_width,
-                        new_vec.reinterpret_as_mut()?,
-                        self.width,
-                        self.height,
-                        self.x,
-                        self.y
-                    );
-                }
-                BitType::U16 => {
-                    crop::<u16>(
-                        channel.reinterpret_as()?,
-                        old_width,
-                        new_vec.reinterpret_as_mut()?,
-                        self.width,
-                        self.height,
-                        self.x,
-                        self.y
-                    );
-                }
-                BitType::F32 => {
-                    crop::<f32>(
-                        channel.reinterpret_as()?,
-                        old_width,
-                        new_vec.reinterpret_as_mut()?,
-                        self.width,
-                        self.height,
-                        self.x,
-                        self.y
-                    );
-                }
+                BitType::U8 => crop_frame!(u8),
+                BitType::U16 => crop_frame!(u16),
+                BitType::F32 => crop_frame!(f32),
                 d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
             }
-            *channel = new_vec;
 
-            Ok(())
-        };
-        execute_on(crop_fn, image, false)?;
+            for (old, new) in frame
+                .channels_mut(colorspace, false)
+                .iter_mut()
+                .zip(dest.channels_mut(colorspace, false))
+            {
+                core::mem::swap(old, new);
+            }
+        }
 
         // safety: We just changed size of array
         image.set_dimensions(self.width, self.height);

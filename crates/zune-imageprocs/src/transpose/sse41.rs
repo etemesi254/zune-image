@@ -248,7 +248,7 @@ pub unsafe fn transpose_sse41_u16(
     // Split the destination matrix into the main chunk and the bottom fringe
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    // Process the main matrix in parallel, 8 destination rows at a time
+    // Process the main matrix 8 destination rows at a time
     main_dest
         .chunks_mut(BLOCK * dest_w)
         .enumerate()

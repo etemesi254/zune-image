@@ -10,8 +10,9 @@
 //! Image processing routines for [`zune-image`](zune_image).
 //!
 //! Every filter in this crate implements zune-image's [`OperationsTrait`], so it works on
-//! any [`Image`]. Filters are multithreaded with [rayon](https://docs.rs/rayon), hot paths
-//! have SSE/AVX2 and NEON implementations chosen at runtime.
+//! any [`Image`]. Filters are multithreaded through zune-image's region helpers, which
+//! split images into strips of rows; hot paths have SSE/AVX2 and NEON implementations
+//! chosen at runtime.
 //!
 //! # Quick start
 //!
@@ -186,7 +187,7 @@
 //! | Feature | Default | Enables |
 //! |---|---|---|
 //! | `std` | yes | The standard library; without it the crate is `no_std` (see below) |
-//! | `threads` | yes | Multithreaded filters. Turn off where threads are unavailable (e.g. `wasm32-unknown-unknown`) |
+//! | `threads` | yes | Multithreaded filters, through zune-image's `threads` feature. On `wasm32-unknown-unknown` it needs a thread pool from wasm-bindgen-rayon (see zune-wasm); turn it off otherwise |
 //! | `sse2`, `sse3`, `sse41`, `avx2` | yes | x86 SIMD code paths, chosen at runtime from what the CPU supports |
 //! | `cms` | yes | `color_transform::ColorTransform`, via [moxcms](https://docs.rs/moxcms) |
 //! | `fx` | yes | `fx::Fx`, via [exmex](https://docs.rs/exmex) |

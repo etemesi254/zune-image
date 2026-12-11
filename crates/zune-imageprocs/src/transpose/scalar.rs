@@ -10,7 +10,7 @@
 /// The L1 cache-friendly block size.
 const BLOCK_SIZE: usize = 32;
 
-/// A parallel, cache-oblivious scalar transpose using safe Rayon chunks.
+/// A cache-friendly scalar transpose, in bands of destination rows.
 pub fn transpose_scalar<T: Copy + Send + Sync>(
     in_matrix: &[T],
     out_matrix: &mut [T],

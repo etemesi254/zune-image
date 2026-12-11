@@ -75,9 +75,10 @@ impl Clone for Frame {
                 let mut new_channels =
                     vec![Channel::new_with_capacity_and_type(1, size_of, bit_type); channels.len()];
 
-                std::thread::scope(|c| {
+                // each channel on rayon's thread pool
+                rayon::scope(|c| {
                     for (old, new) in channels.iter().zip(new_channels.iter_mut()) {
-                        c.spawn(|| {
+                        c.spawn(|_| {
                             let old_alias = unsafe { old.alias() };
                             // make enough space to fit the new array
                             unsafe {

@@ -27,6 +27,7 @@ std = [
     "zune-heic?/std",
     "jpeg-encoder?/std",
     "jpeg-encoder?/simd",
+    "hayro-jpeg2000?/std"
 ]
 # Single based image decoders and encoders
 log = ["zune-core/log"]
@@ -42,9 +43,10 @@ jpeg-xl = ["zune-jpegxl", "jxl-oxide", "std"]
 hdr = ["zune-hdr"]
 bmp = ["zune-bmp"]
 heic = ["zune-heic"]
+jpeg_2000 = ["hayro-jpeg2000"]
+
 # image-webp needs std
 webp = ["image-webp", "std"]
-jpeg_2000 = ["hayro-jpeg2000", "std"]
 uhdr = ["gainforge", "moxcms", "std"]
 # Serde serialization support
 serde-support = ["zune-core/serde", "serde", "std"]

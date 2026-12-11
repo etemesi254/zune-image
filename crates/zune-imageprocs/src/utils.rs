@@ -86,34 +86,17 @@ pub fn calculate_gravity(src_image: &Image, dst_image: &Image, gravity: Gravity)
         ),
     };
 }
-/// A simple helper function to execute on threads
-pub fn execute_on<T: Fn(&mut Channel) -> Result<(), ImageErrors> + Send + Sync>(
+/// Run `function` on each channel, one after another
+///
+/// For operations that work on whole channels and do not fit the strips of
+/// zune-image's region helpers; those helpers are where the threads are.
+pub fn execute_on<T: Fn(&mut Channel) -> Result<(), ImageErrors>>(
     function: T, image: &mut Image, ignore_alpha: bool,
 ) -> Result<(), ImageErrors> {
-    #[cfg(feature = "threads")]
-    {
-        std::thread::scope(|s| {
-            let mut t_results = vec![];
-            for channel in image.channels_mut(ignore_alpha) {
-                let result = s.spawn(|| function(channel));
-                t_results.push(result);
-            }
-
-            t_results
-                .into_iter()
-                .map(|x| x.join().unwrap())
-                .collect::<Result<Vec<()>, ImageErrors>>()
-        })?;
-
-        Ok(())
+    for channel in image.channels_mut(ignore_alpha) {
+        function(channel)?;
     }
-    #[cfg(not(feature = "threads"))]
-    {
-        for channel in image.channels_mut(ignore_alpha) {
-            function(channel)?;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 /// A mutable array impl that matches core::slice::as_mut_array but can be used on
