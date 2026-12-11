@@ -408,8 +408,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 .max()
                 .unwrap_or(0)
             * 8;
-        upsampler_scratch_space.clear();
-        upsampler_scratch_space.resize(upsampler_scratch_size, 0);
+        if upsampler_scratch_space.len() != upsampler_scratch_size {
+            upsampler_scratch_space.resize(upsampler_scratch_size, 0);
+        }
 
         // Every scan walks the whole image, so bound the number of scans as the
         // progressive decoder does (jpeg_get_max_scans).
