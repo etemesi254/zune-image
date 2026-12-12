@@ -3277,7 +3277,7 @@ where
         }
         let num_markers = self.icc_data.len();
 
-        if num_markers == 0 || num_markers >= 255 {
+        if num_markers == 0 || num_markers > 255 {
             return None;
         }
         // check validity

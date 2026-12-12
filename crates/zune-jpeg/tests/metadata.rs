@@ -189,7 +189,8 @@ fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
         for &(seq_no, num_markers) in chunks {
             data.extend_from_slice(&[0xFF, 0xE2, 0x00, 0x14]);
             data.extend_from_slice(b"ICC_PROFILE\0");
-            data.extend_from_slice(&[seq_no, num_markers, b'i', b'c', b'c', b'0' + seq_no]);
+            let tag = b'0'.wrapping_add(seq_no);
+            data.extend_from_slice(&[seq_no, num_markers, b'i', b'c', b'c', tag]);
         }
         data.extend_from_slice(&base[2..]);
         data
@@ -227,6 +228,15 @@ fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
         decoder.icc_profile().as_deref(),
         Some(b"icc1icc2".as_slice())
     );
+
+    let chunks: Vec<(u8, u8)> = (1..=255).map(|seq_no| (seq_no, 255)).collect();
+    let data = with_icc_chunks(base, &chunks);
+    let mut decoder = JpegDecoder::new(ZCursor::new(&data));
+    decoder.decode_headers().unwrap();
+    let profile: Vec<u8> = (1..=255)
+        .flat_map(|seq_no| [b'i', b'c', b'c', b'0'.wrapping_add(seq_no)])
+        .collect();
+    assert_eq!(decoder.icc_profile(), Some(profile));
 }
 
 #[test]
