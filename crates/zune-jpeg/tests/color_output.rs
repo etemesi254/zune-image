@@ -202,6 +202,105 @@ fn luma_matches_y_of_ycbcr_for_truncated_vertically_sampled_images() {
     }
 }
 
+// Interleaved baseline YCbCr with two Y blocks per MCU (4:4:0 when y_h=1, y_v=2;
+// 4:2:2 when y_h=2, y_v=1): first Y block DC 40, second Y block DC 0, flat chroma, zero AC.
+fn baseline_two_y_block_mcu(width: u16, height: u16, y_h: u8, y_v: u8) -> Vec<u8> {
+    assert_eq!(y_h * y_v, 2);
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    out.extend([1; 64]);
+    out.extend([0xFF, 0xC0, 0, 17, 8]);
+    out.extend(height.to_be_bytes());
+    out.extend(width.to_be_bytes());
+    out.extend([3, 1, (y_h << 4) | y_v, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    // DC: category 0 is `0`, category 6 is `10`. AC: end of block is `0`.
+    out.extend([0xFF, 0xC4, 0, 21, 0x00, 1, 1]);
+    out.extend([0; 14]);
+    out.extend([0x00, 0x06]);
+    out.extend([0xFF, 0xC4, 0, 20, 0x10, 1]);
+    out.extend([0; 15]);
+    out.push(0x00);
+    out.extend([0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0]);
+    // Y: +40, then -40; Cb, Cr: 0; every block then ends.
+    let mcu = "10101000".to_owned() + "0" + "10010111" + "0" + "00" + "00";
+    let mcus = usize::from(width).div_ceil(usize::from(y_h) * 8)
+        * usize::from(height).div_ceil(usize::from(y_v) * 8);
+    let mut bits = mcu.repeat(mcus);
+    while bits.len() % 8 != 0 {
+        bits.push('1');
+    }
+    for chunk in bits.as_bytes().chunks(8) {
+        let byte = u8::from_str_radix(core::str::from_utf8(chunk).unwrap(), 2).unwrap();
+        out.push(byte);
+        if byte == 0xFF {
+            out.push(0);
+        }
+    }
+    out.extend([0xFF, 0xD9]);
+    out
+}
+
+#[test]
+fn strict_luma_matches_y_of_ycbcr_for_interleaved_440_images() {
+    fn decode_strict(data: &[u8], colorspace: ColorSpace) -> Vec<u8> {
+        let options = DecoderOptions::default()
+            .jpeg_set_out_colorspace(colorspace)
+            .set_strict_mode(true);
+        JpegDecoder::new_with_options(ZCursor::new(data), options)
+            .decode()
+            .unwrap()
+    }
+
+    let mut images = vec![(
+        "progressive 65x65".to_owned(),
+        include_bytes!("../../../test-images/jpeg/progressive_440_65x65.jpg").to_vec()
+    )];
+    for (width, height) in [(1, 1), (8, 16), (3, 13), (17, 40)] {
+        let name = format!("baseline {width}x{height}");
+        images.push((name, baseline_two_y_block_mcu(width, height, 1, 2)));
+    }
+    for (name, data) in images {
+        let luma = decode_strict(&data, ColorSpace::Luma);
+        let ycbcr = decode_strict(&data, ColorSpace::YCbCr);
+        let y: Vec<u8> = ycbcr.iter().step_by(3).copied().collect();
+        assert_eq!(luma, y, "{name}");
+    }
+}
+
+#[test]
+fn luma_matches_y_of_ycbcr_for_interleaved_422_images() {
+    fn decode_mode(data: &[u8], colorspace: ColorSpace, strict: bool) -> Vec<u8> {
+        let options = DecoderOptions::default()
+            .jpeg_set_out_colorspace(colorspace)
+            .set_strict_mode(strict);
+        JpegDecoder::new_with_options(ZCursor::new(data), options)
+            .decode()
+            .unwrap()
+    }
+
+    let mut images = vec![
+        (
+            "baseline 4x3 fixture".to_owned(),
+            include_bytes!("../../../test-images/jpeg/fancy_narrow_422_4x3.jpg").to_vec()
+        ),
+        (
+            "progressive 65x67 fixture".to_owned(),
+            include_bytes!("../../../test-images/jpeg/progressive_422_65x67.jpg").to_vec()
+        )
+    ];
+    for (width, height) in [(1, 1), (16, 8), (13, 9), (33, 17)] {
+        let name = format!("baseline {width}x{height}");
+        images.push((name, baseline_two_y_block_mcu(width, height, 2, 1)));
+    }
+    for (name, data) in images {
+        for strict in [false, true] {
+            let luma = decode_mode(&data, ColorSpace::Luma, strict);
+            let ycbcr = decode_mode(&data, ColorSpace::YCbCr, strict);
+            let y: Vec<u8> = ycbcr.iter().step_by(3).copied().collect();
+            assert_eq!(luma, y, "{name} (strict={strict})");
+        }
+    }
+}
+
 #[test]
 fn luma_matches_y_of_ycbcr_when_scan_ends_before_next_restart() {
     let original = include_bytes!("../../../test-images/jpeg/scan_after_complete_scan.jpg");
