@@ -3721,7 +3721,14 @@ where
     pub(crate) fn decode_mcu_output_with_success_cleanup(
         &mut self, output: &mut McuDecodeOutput<'_, '_>
     ) -> Result<(), DecodeErrors> {
-        match self.decode_mcu_output(output) {
+        let result = match self.decode_mcu_output(output) {
+            // A scan that ends before its DNL leaves the frame without rows.
+            Ok(()) if self.expects_dnl => Err(DecodeErrors::FormatStatic(
+                "Scan ended before the DNL marker that defines the image height"
+            )),
+            result => result
+        };
+        match result {
             Ok(()) => {
                 // Drop the scan checkpoint so a post-success replay starts
                 // from scan-start with zeroed DC predictors instead of
