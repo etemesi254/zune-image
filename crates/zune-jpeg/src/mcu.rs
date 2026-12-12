@@ -45,6 +45,16 @@ fn baseline_coefficient_count(
     Ok(len)
 }
 
+/// Whether decoding used bits past the entropy data that ends at the DNL marker.
+fn read_past_dnl<B: BitStream>(stream: &mut B) -> bool {
+    let past_marker = if B::marker_ends_data() {
+        stream.consumed_marker_padding()
+    } else {
+        stream.marker().is_some()
+    };
+    past_marker || stream.overread_by() > 0
+}
+
 fn prepare_baseline_coefficients(
     buffer: &mut Vec<i32>, mcu_width: usize, mcu_height: usize, horizontal_sample: usize,
     vertical_sample: usize, resuming: bool
@@ -2002,7 +2012,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             } else {
                 false
             };
-            if moved || stream.marker().is_some() || stream.overread_by() > 0 {
+            if moved || read_past_dnl(stream) {
                 return Err(DecodeErrors::FormatStatic(
                     "Entropy data ended before the height declared by DNL"
                 ));
@@ -2042,8 +2052,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         Ok(())
     }
 
-    fn handle_pending_dnl(
-        &mut self, mcu_row: usize,
+    fn handle_pending_dnl<B: BitStream>(
+        &mut self, stream: &mut B, mcu_row: usize
     ) -> Result<McuContinuation, DecodeErrors> {
         let height = self
             .pending_dnl_height
@@ -2051,12 +2061,20 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         let decoded_rows = mcu_row + 1;
         let expected_rows = self.dnl_scan_rows(height, true)?;
         if decoded_rows < expected_rows {
+            if B::marker_ends_data() {
+                // Rows are still buffered before the DNL: keep it latched so the
+                // refiller pads them instead of reading the marker after it.
+                stream.latch_marker(Marker::DNL);
+            }
             return Ok(McuContinuation::Ok);
         }
         if decoded_rows > expected_rows {
             return Err(DecodeErrors::Format(format!(
                 "DNL height {height} requires {expected_rows} MCU rows, decoded {decoded_rows}"
             )));
+        }
+        if B::marker_ends_data() && matches!(stream.marker(), Some(Marker::DNL)) {
+            stream.marker().take();
         }
         self.pending_dnl_height = None;
         self.pending_dnl_stream_position = None;
@@ -2077,7 +2095,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // But libjpeg-turbo allows it because of some weird reason. so I'll also
         // allow it because of some weird reason.
         if self.pending_dnl_height.is_some() {
-            return self.handle_pending_dnl(mcu_row);
+            return self.handle_pending_dnl(stream, mcu_row);
         }
         let bits_left = stream.bits_left();
         if let Some(m) = stream.marker() {
@@ -2098,7 +2116,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 }
                 self.pending_dnl_height = Some(height);
                 self.pending_dnl_stream_position = Some(self.stream.position()?);
-                return self.handle_pending_dnl(mcu_row);
+                return self.handle_pending_dnl(stream, mcu_row);
             }
             let ends_scan = matches!(
                 m,
