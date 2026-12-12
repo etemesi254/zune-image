@@ -399,11 +399,7 @@ impl BitStreamHuffman {
         //debug_assert!(self.bits_left >= n);
         //self.bits_left -= n;
         self.bits_left = self.bits_left.saturating_sub(n);
-        self.aligned_buffer = if self.bits_left == 0 {
-            0
-        } else {
-            self.aligned_buffer << n
-        };
+        self.aligned_buffer <<= n;
     }
 
     /// Read `n_bits` from the buffer  and discard them
