@@ -34,3 +34,22 @@ fn offset_subtable_after_length_subtable_does_not_underflow() {
     let out = DeflateDecoder::new(&data).decode_deflate().unwrap();
     assert!(out == expected, "output differs from miniz_oxide");
 }
+
+#[test]
+fn streaming_offset_after_literals_and_length_does_not_underflow() {
+    use zune_inflate::{DecodeStatus, StreamingDecoder};
+
+    let data = stream();
+    let expected = miniz_oxide::inflate::decompress_to_vec(&data).unwrap();
+
+    let mut decoder = StreamingDecoder::new();
+    let mut out = vec![0; expected.len()];
+    match decoder.decode_chunk(&data, true, &mut out) {
+        DecodeStatus::Finished => {}
+        status => panic!("unexpected status {status:?}"),
+    }
+    assert!(
+        out[..decoder.current_dest_offset()] == expected[..],
+        "output differs from miniz_oxide"
+    );
+}
