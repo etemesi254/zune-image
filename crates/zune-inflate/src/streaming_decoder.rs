@@ -907,7 +907,9 @@ impl StreamingDecoder {
 
                 'sequence: loop {
                     // Check if we are approaching the end of the input chunk or output slice
-                    if self.stream.remaining_bytes(chunk) < 8
+                    // 16, not 8: the refill below takes up to 7 bytes and the refill
+                    // before the offset needs 8 more bytes to fill the buffer.
+                    if self.stream.remaining_bytes(chunk) < 16
                         || self.dest_offset + FASTLOOP_MAX_BYTES_WRITTEN > out_block.len()
                     {
                         break 'sequence;
@@ -988,6 +990,11 @@ impl StreamingDecoder {
 
                     // --- FAST MATCH COPY ---
                     let entry_dup = entry;
+                    // Two literals and a length can use up to 42 of the buffered bits,
+                    // while an offset codeword plus its extra bits needs up to 28.
+                    if self.stream.bits_left < 32 {
+                        self.stream.refill(chunk);
+                    }
                     entry = offset_decode_table[self.stream.peek_bits::<{ OFFSET_TABLEBITS }>()];
                     length = (entry_dup >> 16) as usize;
                     let mask = (1 << entry_dup as u8) - 1;
