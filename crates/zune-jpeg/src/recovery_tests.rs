@@ -505,6 +505,93 @@ fn buffered_fast_huffman_recovery_preserves_publication() {
 }
 
 #[test]
+fn clean_multiscan_baseline_skips_fast_huffman_window_peek() {
+    use core::cell::Cell;
+
+    use zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZSeekFrom};
+
+    struct CountingPeekReader<'a> {
+        inner: ZCursor<&'a [u8]>,
+        peeks: &'a Cell<usize>
+    }
+
+    impl ZByteReaderTrait for CountingPeekReader<'_> {
+        fn read_byte_no_error(&mut self) -> u8 {
+            self.inner.read_byte_no_error()
+        }
+        fn read_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), ZByteIoError> {
+            self.inner.read_exact_bytes(buf)
+        }
+        fn read_bytes(&mut self, buf: &mut [u8]) -> Result<usize, ZByteIoError> {
+            self.inner.read_bytes(buf)
+        }
+        fn peek_bytes(&mut self, buf: &mut [u8]) -> Result<usize, ZByteIoError> {
+            self.peeks.set(self.peeks.get() + 1);
+            self.inner.peek_bytes(buf)
+        }
+        fn peek_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), ZByteIoError> {
+            self.peeks.set(self.peeks.get() + 1);
+            self.inner.peek_exact_bytes(buf)
+        }
+        fn z_seek(&mut self, from: ZSeekFrom) -> Result<u64, ZByteIoError> {
+            self.inner.z_seek(from)
+        }
+        fn z_position(&mut self) -> Result<u64, ZByteIoError> {
+            self.inner.z_position()
+        }
+        fn is_eof(&mut self) -> Result<bool, ZByteIoError> {
+            self.inner.is_eof()
+        }
+        fn read_remaining(&mut self, sink: &mut Vec<u8>) -> Result<usize, ZByteIoError> {
+            self.inner.read_remaining(sink)
+        }
+    }
+
+    let mut data = frame(16, 16, &[(1, 0x11), (2, 0x11), (3, 0x11)]);
+    for component in [1, 2, 3] {
+        scan(&mut data, &[component], &[(0, false); 4]);
+    }
+    data.extend_from_slice(&[0xff, 0xd9]);
+
+    let peeks = Cell::new(0);
+    let reader = CountingPeekReader {
+        inner: ZCursor::new(&data),
+        peeks: &peeks
+    };
+    let mut decoder = JpegDecoder::new_with_options(reader, options(false));
+    assert_eq!(decoder.decode().unwrap(), [128; 16 * 16 * 3]);
+    assert_eq!(decoder.buffered_output_rows(), Some(16));
+    assert_eq!(peeks.get(), 0);
+}
+
+#[test]
+fn buffered_unexpected_marker_and_dnl_publication_bounds() {
+    // End-of-scan DNL followed by EOI preserves native full-height publication.
+    let mut end_dnl = frame(8, 8, &[(1, 0x11), (2, 0x11), (3, 0x11)]);
+    scan(&mut end_dnl, &[1], &[(0, false)]);
+    end_dnl.extend_from_slice(&[0xff, 0xdc, 0, 4, 0, 8, 0xff, 0xd9]);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&end_dnl), options(false));
+    assert_eq!(decoder.decode().unwrap().len(), 8 * 8 * 3);
+    assert_eq!(decoder.buffered_output_rows(), Some(8));
+
+    // Mid-scan DNL halts decoding early and must not publish full height.
+    let mut mid_dnl = frame(8, 16, &[(1, 0x11), (2, 0x11), (3, 0x11)]);
+    scan(&mut mid_dnl, &[1], &[(0, false)]);
+    mid_dnl.extend_from_slice(&[0xff, 0xdc, 0, 4, 0, 16, 0xff, 0xd9]);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&mid_dnl), options(false));
+    assert_eq!(decoder.decode().unwrap().len(), 8 * 16 * 3);
+    assert_eq!(decoder.buffered_output_rows(), Some(0));
+
+    // Unexpected marker (SOI) followed by EOI must not publish full height.
+    let mut unexpected = frame(8, 8, &[(1, 0x11), (2, 0x11), (3, 0x11)]);
+    scan(&mut unexpected, &[1], &[(0, false)]);
+    unexpected.extend_from_slice(&[0xff, 0xd8, 0, 2, 0xff, 0xd9]);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&unexpected), options(false));
+    assert_eq!(decoder.decode().unwrap().len(), 8 * 8 * 3);
+    assert_eq!(decoder.buffered_output_rows(), Some(0));
+}
+
+#[test]
 fn malformed_entropy_is_bounded_with_and_without_end_markers() {
     let mut random = 1_u32;
     for length in 0..32 {

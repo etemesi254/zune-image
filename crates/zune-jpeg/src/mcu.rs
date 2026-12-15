@@ -1842,9 +1842,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
 
         for j in start_col..scan_du_width {
-            let native_fast_window = PROGRESSIVE && !self.baseline_corrupt
-                && self.restart_interval == 0 && stream.marker().is_none()
-                && self.native_fast_huffman_window(blocks_in_mcu)?;
             stream.begin_mcu();
             if !PROGRESSIVE
                 && !self.dnl_image
@@ -2087,7 +2084,15 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
             self.check_pending_dnl_entropy(stream)?;
 
-            if native_fast_window && stream.marker().is_none() {
+            if PROGRESSIVE
+                && B::marker_ends_data()
+                && !self.baseline_corrupt
+                && self.restart_interval == 0
+                && stream.has_corrupt_data()
+                && !stream.consumed_marker_padding()
+                && stream.marker().is_none()
+                && self.native_fast_huffman_window(blocks_in_mcu)?
+            {
                 stream.clear_huffman_code_warning();
             }
             self.baseline_corrupt |= stream.has_corrupt_data();
@@ -2499,6 +2504,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     )));
                 }
                 error!("Unexpected DNL marker in Huffman stream, possibly corrupt jpeg");
+                if !is_last_row {
+                    self.baseline_corrupt = true;
+                }
                 stream.marker().take();
                 let length = self.stream.get_u16_be_err()?;
                 let skip = usize::from(length).saturating_sub(2);
@@ -2515,6 +2523,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     )));
                 }
                 error!("Marker `{m:?}` Found within Huffman Stream, possibly corrupt jpeg");
+                self.baseline_corrupt = true;
 
                 self.parse_marker_inner(*m)?;
                 self.reassemble_extended_xmp();
