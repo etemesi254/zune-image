@@ -3,7 +3,10 @@
 //!
 //! See [`TransferCurve`] and [`TransferFunction`].
 use crate::prelude::*;
+pub(crate) mod curve;
 mod trc;
+
+use curve::Curve;
 
 pub use trc::TransferFunction;
 use zune_core::bit_depth::BitType;
@@ -49,7 +52,9 @@ pub enum ConversionType {
 /// | HLG | 19 | 0.12 |
 /// | PQ | 90 | 14 |
 ///
-/// For work in linear light, convert to `f32` first, which round-trips exactly:
+/// For work in linear light, convert to `f32` first, which round-trips every u8 and
+/// u16 value. On large `f32` images the curve is evaluated through a table (see the
+/// `curve` module), within `1e-6` of the exact function:
 ///
 /// ```rust
 /// use zune_core::bit_depth::BitDepth;
@@ -166,20 +171,15 @@ impl OperationsTrait for TransferCurve {
             }
 
             BitType::F32 => {
-                // all of them, slowly by slowly
-                image.par_process_regions::<f32, _>(true, |region| match self.conversion_type {
-                    ConversionType::GammaToLinear => {
-                        for channel in region.channels.iter_mut() {
-                            for x in channel.iter_mut() {
-                                *x = self.transfer_function.linearize(*x);
-                            }
-                        }
-                    }
-                    ConversionType::LinearToGamma => {
-                        for channel in region.channels.iter_mut() {
-                            for x in channel.iter_mut() {
-                                *x = self.transfer_function.gamma(*x);
-                            }
+                // through a table of the curve when there are enough samples to
+                // pay for building it, see `curve`
+                let (w, h) = image.dimensions();
+                let samples = w * h * image.colorspace().num_components() * image.frames_ref().len();
+                let curve = Curve::new(self.transfer_function, self.conversion_type, samples);
+                image.par_process_regions::<f32, _>(true, |region| {
+                    for channel in region.channels.iter_mut() {
+                        for x in channel.iter_mut() {
+                            *x = curve.eval(*x);
                         }
                     }
                 })?;
