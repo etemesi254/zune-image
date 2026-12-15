@@ -699,18 +699,10 @@ mod color_row_tests {
                 for use_simd in [false, true] {
                     let options = DecoderOptions::default().set_use_unsafe(use_simd);
                     let block = choose_ycbcr_to_rgb_convert_func(format, &options).unwrap();
-                    let row = choose_ycbcr_to_rgb_row_func(format, &options);
-                    let has_row = row.is_some();
-                    if !use_simd {
-                        assert!(!has_row);
-                    }
-                    SELECTED.with(|selected| selected.set(row));
+                    // Every format here has a row converter, SIMD or scalar.
+                    let row = choose_ycbcr_to_rgb_row_func(format, &options).unwrap();
+                    SELECTED.with(|selected| selected.set(Some(row)));
                     CALLS.with(|count| count.set(0));
-                    let dispatched_row = if has_row {
-                        Some(observed as ColorConvertRowPtr)
-                    } else {
-                        None
-                    };
                     let padded = (width + 15) & !15;
                     let y = vec![171; padded * 3];
                     let cb = vec![31; padded * 3];
@@ -724,7 +716,7 @@ mod color_row_tests {
                         padded,
                         format,
                         block,
-                        dispatched_row,
+                        Some(observed),
                         &mut actual
                     );
                     let reference_options = options.set_use_unsafe(false);
@@ -740,7 +732,7 @@ mod color_row_tests {
                         &mut expected
                     );
                     CALLS.with(|count| {
-                        assert_eq!(count.get(), if has_row && width >= 16 { 3 } else { 0 });
+                        assert_eq!(count.get(), if width >= 16 { 3 } else { 0 });
                     });
                     assert_eq!(actual, expected);
                     assert_eq!(&actual[actual.len() - 11..], &[0xa5; 11]);

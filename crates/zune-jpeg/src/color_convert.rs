@@ -783,22 +783,32 @@ mod tests {
 
     #[test]
     fn row_selection_respects_simd_options() {
-        for format in [
-            ColorSpace::RGB,
-            ColorSpace::RGBA,
-            ColorSpace::BGR,
-            ColorSpace::BGRA
+        for (format, scalar_row) in [
+            (
+                ColorSpace::RGB,
+                scalar::ycbcr_to_rgb_row_scalar::<3, false> as ColorConvertRowPtr
+            ),
+            (
+                ColorSpace::RGBA,
+                scalar::ycbcr_to_rgb_row_scalar::<4, false>
+            ),
+            (ColorSpace::BGR, scalar::ycbcr_to_rgb_row_scalar::<3, true>),
+            (ColorSpace::BGRA, scalar::ycbcr_to_rgb_row_scalar::<4, true>)
         ] {
+            // Without SIMD, rows fall back to the scalar converter.
             let disabled = DecoderOptions::default().set_use_unsafe(false);
-            assert!(choose_ycbcr_to_rgb_row_func(format, &disabled).is_none());
+            assert_eq!(
+                choose_ycbcr_to_rgb_row_func(format, &disabled).unwrap() as usize,
+                scalar_row as usize
+            );
             let enabled = DecoderOptions::default();
             #[cfg(all(
                 feature = "x86",
                 all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
             ))]
-            let expected = enabled.use_avx2();
+            let expect_simd = enabled.use_avx2();
             #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
-            let expected = enabled.use_neon();
+            let expect_simd = enabled.use_neon();
             #[cfg(not(any(
                 all(
                     feature = "x86",
@@ -806,10 +816,11 @@ mod tests {
                 ),
                 all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon"))
             )))]
-            let expected = false;
+            let expect_simd = false;
             assert_eq!(
-                choose_ycbcr_to_rgb_row_func(format, &enabled).is_some(),
-                expected
+                choose_ycbcr_to_rgb_row_func(format, &enabled).unwrap() as usize
+                    != scalar_row as usize,
+                expect_simd
             );
         }
     }
