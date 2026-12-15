@@ -10,6 +10,7 @@ use zune_image::codecs::jpeg::JpegDecoder;
 use zune_image::codecs::png::PngDecoder;
 use zune_image::codecs::ppm::PPMDecoder;
 use zune_image::codecs::psd::PSDDecoder;
+use zune_image::codecs::qoi::QoiDecoder;
 use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
 
@@ -464,9 +465,25 @@ where
             }
             ImageFormat::QOI => {
                 // just write into buffer
-                let mut decoder = JpegDecoder::new(data);
+                let mut decoder = QoiDecoder::new(data);
+                decoder
+                    .decode_headers()
+                    .map_err(|x| ImageErrors::GenericString(format!("{x:?}")))?;
+                // the decoder treats the whole slice as image pixels, so only hand it
+                // the bytes of the image, `output` may be larger
+                let size = decoder.output_buffer_size().unwrap();
+                if output.len() < size {
+                    return Err(ImageErrors::GenericString(format!(
+                        "Too small of output buffer, expected {} but found {} ",
+                        size,
+                        output.len()
+                    )));
+                }
+                let output = &mut output[..size];
 
-                decoder.decode_into(output)?;
+                decoder
+                    .decode_into(output)
+                    .map_err(|x| ImageErrors::GenericString(format!("{x:?}")))?;
             }
             ImageFormat::JPEG_XL => {
                 let decoder = zune_image::codecs::jpeg_xl::jxl_oxide::JxlImage::builder()
@@ -519,4 +536,29 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::bytestream::ZCursor;
+    use zune_image::codecs::qoi::QoiDecoder;
+
+    use super::imdecode_inner;
+
+    #[test]
+    fn imdecode_decodes_qoi() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-images/qoi/dice.qoi");
+        let data = std::fs::read(path).unwrap();
+
+        let expected = QoiDecoder::new(ZCursor::new(&data)).decode().unwrap();
+
+        let mut output = vec![0_u8; expected.len()];
+        imdecode_inner(ZCursor::new(&data), &mut output).unwrap();
+        assert!(output == expected, "QOI pixels differ from QoiDecoder");
+
+        // zil_imdecode_into accepts output buffers larger than the image
+        let mut output = vec![0_u8; expected.len() + 64];
+        imdecode_inner(ZCursor::new(&data), &mut output).unwrap();
+        assert!(output[..expected.len()] == expected[..], "QOI pixels differ from QoiDecoder");
+    }
 }
