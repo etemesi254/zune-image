@@ -19,7 +19,7 @@
 //! as separate bit depths.
 //! All are seen as u8 to it with the only difference being the latter is twice as big as the former.
 //!
-use alloc::alloc::{alloc_zeroed, dealloc, realloc, Layout};
+use alloc::alloc::{alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout};
 use core::any::TypeId;
 use core::fmt::{Debug, Formatter};
 use core::mem::size_of;
@@ -226,13 +226,26 @@ impl Channel {
     /// It is not unsafe to call this, it's just left as unsafe
     /// to remind one to be careful of what they are doing
     unsafe fn alloc(size: usize) -> (*mut u8, Layout) {
-        let layout = Layout::from_size_align(size, MIN_ALIGNMENT).unwrap();
+        let layout = Self::layout_for(size);
         // Safety
         //  alloc zeroed == alloc + core::mem::zeroed()
         // and we are bound by the zeroed trait, hence we are sure that
         // for whatever type we are going to allocate for,
         // it can be represented with a bit-representation of zero.
-        unsafe { (alloc_zeroed(layout), layout) }
+        //
+        // layout_for never returns a zero sized layout
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            handle_alloc_error(layout);
+        }
+        (ptr, layout)
+    }
+    /// The layout used to store `size` bytes
+    ///
+    /// Allocating zero bytes is undefined behaviour for the global allocator,
+    /// so an empty channel still allocates one byte.
+    fn layout_for(size: usize) -> Layout {
+        Layout::from_size_align(size.max(1), MIN_ALIGNMENT).unwrap()
     }
     /// Reallocate the pointer in place increasing
     /// it's capacity
@@ -249,18 +262,24 @@ impl Channel {
     ///   does not overflow `isize` (i.e., the rounded value must be less than or
     ///   equal to `isize::MAX`).
     pub unsafe fn realloc(&mut self, new_size: usize) {
-        self.ptr = unsafe { realloc(self.ptr, self.layout, new_size) };
+        let new_layout = Self::layout_for(new_size);
+        // self.layout is the layout of the current allocation,
+        // and new_layout.size() is never zero
+        let ptr = unsafe { realloc(self.ptr, self.layout, new_layout.size()) };
+        if ptr.is_null() {
+            handle_alloc_error(new_layout);
+        }
+        self.ptr = ptr;
+        // the next realloc/dealloc must use the layout of this allocation
+        self.layout = new_layout;
         // set capacity to be new size
         self.capacity = new_size;
     }
     /// Deallocate storage allocated for this channel
     unsafe fn dealloc(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, MIN_ALIGNMENT).unwrap();
-
         // safety
-        // - The same layout alignment we used for alloc is the same we are using for
-        //  dealloc
-        unsafe { dealloc(self.ptr, layout) };
+        // - self.layout is the layout the current allocation was made with
+        unsafe { dealloc(self.ptr, self.layout) };
     }
 
     /// Create a new channel
@@ -560,10 +579,15 @@ impl Channel {
         let size = core::mem::size_of::<T>(); // compile time
 
         if !self.has_capacity(size) {
+            // grow by 3/2, but never to less than what we need to store this element,
+            // a small capacity (e.g. 0 or 1 bytes) would otherwise not grow at all
+            let needed = self
+                .length
+                .checked_add(size)
+                .expect("Channel length overflowed usize");
+            let new_capacity = (self.capacity.saturating_mul(3) / 2).max(needed);
             unsafe {
-                // extend
-                // use 3/2 formula
-                self.realloc(self.capacity.saturating_mul(size.saturating_mul(3)) / 2);
+                self.realloc(new_capacity);
             }
         }
         // safety:
@@ -689,6 +713,46 @@ mod tests {
         ch.push(70_u16);
         let expected = [70_u16];
         assert_eq!(ch.reinterpret_as::<u16>().unwrap(), expected);
+    }
+
+    /// Pushing into a channel whose capacity is too small to grow
+    /// by the 3/2 factor must still make room for the element
+    #[test]
+    fn test_push_grows_small_capacity() {
+        let mut ch = Channel::new_with_length::<u8>(1);
+        assert_eq!(ch.capacity(), 1);
+        ch.push(7_u8);
+        ch.push(8_u8);
+        assert!(ch.capacity() >= ch.len());
+        assert_eq!(ch.reinterpret_as::<u8>().unwrap(), &[0, 7, 8]);
+
+        let mut ch = Channel::new_with_capacity::<u32>(1);
+        ch.push(u32::MAX);
+        ch.push(1_u32);
+        assert!(ch.capacity() >= ch.len());
+        assert_eq!(ch.reinterpret_as::<u32>().unwrap(), &[u32::MAX, 1]);
+    }
+
+    /// Data must survive more than one reallocation
+    #[test]
+    fn test_extend_keeps_data_across_reallocations() {
+        let mut ch = Channel::new_with_capacity::<u8>(16);
+        let data: alloc::vec::Vec<u8> = (0..=255).cycle().take(1100).collect();
+        ch.extend(&data[..100]);
+        ch.extend(&data[100..]);
+        assert!(ch.capacity() >= ch.len());
+        assert_eq!(ch.reinterpret_as::<u8>().unwrap(), &data[..]);
+    }
+
+    /// Empty channels can be created, cloned and dropped
+    #[test]
+    fn test_empty_channel() {
+        let mut ch = Channel::new_with_length::<u8>(0);
+        assert!(ch.is_empty());
+        let ch2 = ch.clone();
+        assert_eq!(ch, ch2);
+        ch.push(1_u8);
+        assert_eq!(ch.reinterpret_as::<u8>().unwrap(), &[1]);
     }
 
     #[test]
