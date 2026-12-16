@@ -158,27 +158,37 @@ fn options(color: ColorSpace, strict: bool) -> DecoderOptions {
 }
 
 #[test]
-fn unknown_entropy_markers_remain_fatal_in_permissive_and_incremental_modes() {
+fn unknown_entropy_markers_return_partial_output_unless_strict() {
     let mut bits = Bits::default();
     for _ in 0..99 {
         bits.block();
     }
     let valid = image(9, 11, 1, None, 0, &bits.finish());
+    let expected =
+        JpegDecoder::new_with_options(ZCursor::new(&valid), options(ColorSpace::Luma, true))
+            .decode()
+            .unwrap();
     let sos = valid.windows(2).position(|bytes| bytes == [255, 218]).unwrap();
     let entropy = sos + 2 + usize::from(u16::from_be_bytes([valid[sos + 2], valid[sos + 3]]));
-    for offset in [0, 3, 12] {
+    // Blocks are 6 bits long and nine make a row. Read-ahead finds the marker
+    // early, so up to eight bytes of blocks in front of it may be dropped.
+    for (offset, complete_rows) in [(0, 0), (3, 0), (12, 0), (24, 2)] {
         let mut malformed = valid[..entropy + offset].to_vec();
         malformed.extend([255, 0x4b, 0, 2, 255, 217]);
         for simd in [false, true] {
             for incremental in [false, true] {
-                let options = options(ColorSpace::Luma, false).set_use_unsafe(simd);
-                let mut decoder =
-                    JpegDecoder::new_with_options(ZCursor::new(&malformed), options);
-                decoder.set_incremental_mode(incremental);
-                let error = match decoder.decode() {
-                    Ok(_) => panic!("unknown entropy markers must not publish success"),
-                    Err(error) => error
+                let decode = |strict| {
+                    let options = options(ColorSpace::Luma, strict).set_use_unsafe(simd);
+                    let mut decoder =
+                        JpegDecoder::new_with_options(ZCursor::new(&malformed), options);
+                    decoder.set_incremental_mode(incremental);
+                    decoder.decode()
                 };
+                let output = decode(false).unwrap();
+                assert_eq!(output.len(), expected.len());
+                let intact = complete_rows * 9 * 8 * 8;
+                assert_eq!(output[..intact], expected[..intact]);
+                let error = decode(true).unwrap_err();
                 assert!(!error.is_recoverable_eof(), "{error:?}");
             }
         }
