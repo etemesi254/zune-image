@@ -5018,6 +5018,12 @@ mod planar_layout_helpers {
             data.extend_from_slice(tail);
             inputs.push(data);
         }
+        // Vertically-subsampled 4:2:0 image truncated mid-scan with an unexpected
+        // SOI marker so `McuContinuation::Terminate(_)` fires on a non-final stripe.
+        let v420 = include_bytes!("../../../test-images/jpeg/2029.jpg");
+        let mut terminated_420 = v420[..v420.len() / 2].to_vec();
+        terminated_420.extend_from_slice(&[0xFF, 0xD8, 0x00, 0x02, 0xFF, 0xD9]);
+        inputs.push(terminated_420);
         let mut corrupt = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
         corrupt.extend_from_slice(&[1; 64]);
         corrupt.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8, 0, 65, 0, 8, 1, 1, 0x11, 0]);

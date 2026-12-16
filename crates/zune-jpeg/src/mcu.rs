@@ -971,10 +971,20 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 &mut stripe_written,
                                 upsampler_scratch_space,
                             )?;
-                            scanlines.rows_written = stripe_written / scanlines.stride;
                             if matches!(terminate, McuContinuation::Terminate(_)) {
+                                if i + 1 < mcu_height {
+                                    self.flush_delayed_rows(
+                                        scanlines.pixels,
+                                        scanlines.stride,
+                                        width,
+                                        padded_width,
+                                        &mut stripe_written,
+                                        upsampler_scratch_space
+                                    )?;
+                                }
                                 scanlines.source_complete = true;
                             }
+                            scanlines.rows_written = stripe_written / scanlines.stride;
                         }
                     }
                     if pull_row_ready && !final_pull_row {
