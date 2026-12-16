@@ -879,6 +879,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 }
                 if growing_pull_stripe {
                     if let McuContinuation::Terminate(reason) = &terminate {
+                        if matches!(output, McuDecodeOutput::Scanlines(_))
+                            && !self.options.strict_mode()
+                        {
+                            return Err(DecodeErrors::ExhaustedData);
+                        }
                         return Err(reason.raw_error());
                     }
                 }
@@ -1617,6 +1622,29 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
     }
 
+    #[cold]
+    fn neutralize_remaining_mcu_columns<const SAMPLED: bool>(
+        &mut self, z_scans: &[usize], start_col: usize
+    ) -> Result<(), DecodeErrors> {
+        for &component in z_scans {
+            let component = &mut self.components[component];
+            if !component.needed {
+                continue;
+            }
+            let h_step = if SAMPLED { component.horizontal_sample } else { 1 };
+            let first = start_col
+                .checked_mul(h_step)
+                .and_then(|column| column.checked_mul(8))
+                .ok_or(DecodeErrors::FormatStatic("Missing MCU position overflow"))?;
+            for row in component.raw_coeff.chunks_exact_mut(component.width_stride) {
+                row.get_mut(first..)
+                    .ok_or(DecodeErrors::FormatStatic("Invalid missing MCU geometry"))?
+                    .fill(128);
+            }
+        }
+        Ok(())
+    }
+
     // Inline-never ensures we do get this function optimize on its own, into two different
     // versions, without the optimizer tripping up over the complexity that comes with the
     // constant folding. And constant folding is quite important for performance here as
@@ -1746,18 +1774,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             for j in start_col..scan_du_width {
                 stream.begin_mcu();
                 if !self.dnl_image && stream.remaining_mcus_are_neutral() {
-                    for &component in z_scans {
-                        let component = &mut self.components[component];
-                        let first = j
-                            .checked_mul(component.horizontal_sample)
-                            .and_then(|column| column.checked_mul(8))
-                            .ok_or(DecodeErrors::FormatStatic("Missing MCU position overflow"))?;
-                        for row in component.raw_coeff.chunks_exact_mut(component.width_stride) {
-                            row.get_mut(first..)
-                                .ok_or(DecodeErrors::FormatStatic("Invalid missing MCU geometry"))?
-                                .fill(128);
-                        }
-                    }
+                    self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
                     break;
                 }
                 for blk in fast_blocks {
@@ -1819,6 +1836,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     Err(err)
                                 } else {
                                     error!("{}", err);
+                                    self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
                                     Ok(McuContinuation::Terminate(
                                         TerminationReason::CorruptEntropy
                                     ))
@@ -1920,18 +1938,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 && !is_scaled
                 && stream.remaining_mcus_are_neutral()
             {
-                for &component in z_scans {
-                    let component = &mut self.components[component];
-                    if !component.needed {
-                        continue;
-                    }
-                    let first = j.checked_mul(component.horizontal_sample)
-                        .and_then(|column| column.checked_mul(8))
-                        .ok_or(DecodeErrors::FormatStatic("Missing MCU position overflow"))?;
-                    for row in component.raw_coeff.chunks_exact_mut(component.width_stride) {
-                        row.get_mut(first..).ok_or(DecodeErrors::FormatStatic("Invalid missing MCU geometry"))?.fill(128);
-                    }
-                }
+                self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
                 break;
             }
             // iterate over components
@@ -2048,6 +2055,13 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 Err(err)
                             } else {
                                 error!("{}", err);
+                                #[cfg(feature = "scaled")]
+                                let is_scaled = context.scaled.is_some();
+                                #[cfg(not(feature = "scaled"))]
+                                let is_scaled = false;
+                                if !PROGRESSIVE && !is_scaled {
+                                    self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
+                                }
                                 Ok(McuContinuation::Terminate(
                                     TerminationReason::CorruptEntropy,
                                 ))
