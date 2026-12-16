@@ -1,6 +1,6 @@
 [package]
 name = "zune-jpeg"
-version = "0.5.16-rc4"
+version = "0.5.17"
 rust-version = "1.77.1"
 authors = ["caleb <etemesicaleb@gmail.com>"]
 edition = "2021"
