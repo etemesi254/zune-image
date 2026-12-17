@@ -33,8 +33,8 @@ use crate::utils::{
     copy_rep_matches, copy_rep_matches_slow, fixed_copy_within, make_decode_table_entry,
 };
 
-pub(crate) struct DeflateHeaderTables {
-    pub(crate) litlen_decode_table: [u32; LITLEN_ENOUGH],
+pub(crate) struct DeflateHeaderTables<const LITLEN: usize = LITLEN_ENOUGH> {
+    pub(crate) litlen_decode_table: [u32; LITLEN],
     pub(crate) offset_decode_table: [u32; OFFSET_ENOUGH],
     // temp tables, backed up here to support streaming decoding
     pub(crate) precode_decode_table: [u32; PRECODE_ENOUGH],
@@ -43,10 +43,10 @@ pub(crate) struct DeflateHeaderTables {
         [u8; DEFLATE_NUM_LITLEN_SYMS + DEFLATE_NUM_OFFSET_SYMS + DELFATE_MAX_LENS_OVERRUN],
 }
 
-impl Default for DeflateHeaderTables {
+impl<const LITLEN: usize> Default for DeflateHeaderTables<LITLEN> {
     fn default() -> Self {
         DeflateHeaderTables {
-            litlen_decode_table: [0; LITLEN_ENOUGH],
+            litlen_decode_table: [0; LITLEN],
             offset_decode_table: [0; OFFSET_ENOUGH],
             precode_decode_table: [0; PRECODE_ENOUGH],
             precode_lens: [0; DEFLATE_NUM_PRECODE_SYMS],

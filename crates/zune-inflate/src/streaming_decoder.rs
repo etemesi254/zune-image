@@ -3,16 +3,18 @@ use crate::constants::{
     DEFLATE_MAX_CODEWORD_LENGTH, DEFLATE_MAX_LITLEN_CODEWORD_LENGTH,
     DEFLATE_MAX_OFFSET_CODEWORD_LENGTH, DEFLATE_MAX_PRE_CODEWORD_LEN, DEFLATE_NUM_LITLEN_SYMS,
     DEFLATE_NUM_OFFSET_SYMS, DEFLATE_NUM_PRECODE_SYMS, DEFLATE_PRECODE_LENS_PERMUTATION,
-    DELFATE_MAX_LENS_OVERRUN, FASTCOPY_BYTES, FASTLOOP_MAX_BYTES_WRITTEN, HUFFDEC_END_OF_BLOCK,
-    HUFFDEC_EXCEPTIONAL, HUFFDEC_LITERAL, HUFFDEC_SUITABLE_POINTER, LITLEN_DECODE_BITS,
-    LITLEN_DECODE_RESULTS, LITLEN_ENOUGH, LITLEN_TABLE_BITS, OFFSET_DECODE_RESULTS, OFFSET_ENOUGH,
-    OFFSET_TABLEBITS, PRECODE_DECODE_RESULTS, PRECODE_ENOUGH, PRECODE_TABLE_BITS,
+    DELFATE_MAX_LENS_OVERRUN, HUFFDEC_END_OF_BLOCK, HUFFDEC_EXCEPTIONAL,
+    HUFFDEC_SUITABLE_POINTER, OFFSET_DECODE_RESULTS, OFFSET_ENOUGH, OFFSET_TABLEBITS,
+    PRECODE_DECODE_RESULTS, PRECODE_ENOUGH, PRECODE_TABLE_BITS, STREAM_LITERAL,
+    STREAM_LITERAL_PAIR, STREAM_LITLEN_BITS, STREAM_LITLEN_DECODE_RESULTS, STREAM_LITLEN_ENOUGH,
 };
 use crate::decoder::{build_decode_table_inner, DeflateHeaderTables};
 use crate::errors::{DecodeErrorStatus, InflateDecodeErrors};
+use crate::streaming_decoder::fast_loop::{pair_literals, FastLoopExit};
 use crate::streaming_decoder::streaming_bitstream::StreamingBitStreamReader;
-use crate::utils::{copy_rep_matches_slow, fixed_copy_within};
+use crate::utils::copy_rep_matches_slow;
 
+mod fast_loop;
 mod streaming_bitstream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -116,7 +118,7 @@ pub(crate) enum DeflateState {
 pub struct StreamingDecoder {
     is_last_block: bool,
     static_codes_loaded: bool,
-    deflate_header_tables: DeflateHeaderTables,
+    deflate_header_tables: DeflateHeaderTables<STREAM_LITLEN_ENOUGH>,
     state: DeflateState,
     stream: StreamingBitStreamReader,
     dest_offset: usize,
@@ -153,6 +155,16 @@ impl StreamingDecoder {
             window_slid_bytes: 0,
             stored_clamped: false,
         }
+    }
+    /// Whether to merge literals in a new table, see [`pair_literals`].
+    ///
+    /// That visits every entry of the table, with little output left it takes longer than
+    /// the lookups it saves. Both kinds of table decode to the same bytes
+    fn is_pairing_worth_it(&self) -> bool {
+        const MIN_BYTES_LEFT: usize = 4 << STREAM_LITLEN_BITS;
+
+        let decoded = self.window_slid_bytes.saturating_add(self.dest_offset);
+        self.max_bytes.saturating_sub(decoded) >= MIN_BYTES_LEFT
     }
     /// Set the most bytes the stream may decompress to, counted over the whole
     /// stream (bytes moved out with [`slide_window`](Self::slide_window) count too).
@@ -206,7 +218,7 @@ impl StreamingDecoder {
         let mut lens = [0_u8; COUNT];
         let mut precode_lens = [0; DEFLATE_NUM_PRECODE_SYMS];
         let mut precode_decode_table = [0_u32; PRECODE_ENOUGH];
-        let mut litlen_decode_table = [0_u32; LITLEN_ENOUGH];
+        let mut litlen_decode_table = [0_u32; STREAM_LITLEN_ENOUGH];
         let mut offset_decode_table = [0; OFFSET_ENOUGH];
 
         let mut num_litlen_syms = 0;
@@ -384,12 +396,16 @@ impl StreamingDecoder {
 
         build_decode_table_inner(
             &lens,
-            &LITLEN_DECODE_RESULTS,
+            &STREAM_LITLEN_DECODE_RESULTS,
             &mut litlen_decode_table,
-            LITLEN_TABLE_BITS,
+            STREAM_LITLEN_BITS,
             num_litlen_syms,
             DEFLATE_MAX_LITLEN_CODEWORD_LENGTH,
         )?;
+
+        if self.is_pairing_worth_it() {
+            pair_literals(&mut litlen_decode_table);
+        }
 
         self.deflate_header_tables.offset_decode_table = offset_decode_table;
         self.deflate_header_tables.litlen_decode_table = litlen_decode_table;
@@ -836,13 +852,17 @@ impl StreamingDecoder {
 
                             if let Err(e) = build_decode_table_inner(
                                 &self.deflate_header_tables.lens,
-                                &LITLEN_DECODE_RESULTS,
+                                &STREAM_LITLEN_DECODE_RESULTS,
                                 &mut self.deflate_header_tables.litlen_decode_table,
-                                LITLEN_TABLE_BITS,
+                                STREAM_LITLEN_BITS,
                                 num_litlen,
                                 DEFLATE_MAX_LITLEN_CODEWORD_LENGTH,
                             ) {
                                 return DecodeStatus::Error(InflateDecodeErrors::from_slice(e, &out_block[..self.dest_offset.min(out_block.len())]));
+                            }
+
+                            if self.is_pairing_worth_it() {
+                                pair_literals(&mut self.deflate_header_tables.litlen_decode_table);
                             }
 
                             // Tables built successfully! Move to decoding actual data.
@@ -884,10 +904,6 @@ impl StreamingDecoder {
     pub(crate) fn decode_data(
         &mut self, chunk: &[u8], out_block: &mut [u8],
     ) -> Result<(), DecodeStatus> {
-        let litlen_decode_table = &self.deflate_header_tables.litlen_decode_table;
-        let offset_decode_table = &self.deflate_header_tables.offset_decode_table;
-
-        let mut literal: u32;
         let mut length: usize;
         let mut offset: usize;
         let mut entry: u32;
@@ -895,185 +911,12 @@ impl StreamingDecoder {
 
         'decode: loop {
             // --- THE FAST LOOP ---
-            // Ensure we have enough input bytes AND enough output space to safely perform sloppy copies
-            let close_src = self.stream.remaining_bytes(chunk) > 3 * FASTCOPY_BYTES;
-            let close_dest = self.dest_offset + FASTLOOP_MAX_BYTES_WRITTEN <= out_block.len();
-
-            if close_src && close_dest {
-                self.stream.refill(chunk);
-
-                let lit_mask = self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>();
-                entry = litlen_decode_table[lit_mask];
-
-                'sequence: loop {
-                    // Check if we are approaching the end of the input chunk or output slice
-                    // 16, not 8: the refill below takes up to 7 bytes and the refill
-                    // before the offset needs 8 more bytes to fill the buffer.
-                    if self.stream.remaining_bytes(chunk) < 16
-                        || self.dest_offset + FASTLOOP_MAX_BYTES_WRITTEN > out_block.len()
-                    {
-                        break 'sequence;
-                    }
-
-                    self.stream.refill(chunk);
-                    saved_bitbuf = self.stream.buffer;
-                    self.stream.drop_bits((entry & 0xFF) as u8);
-                    if let Some(out) = out_block.get_mut(self.dest_offset..self.dest_offset + 3) {
-                        // --- FAST LITERAL 1 ---
-                        if (entry & HUFFDEC_LITERAL) != 0 {
-                            literal = entry >> 16;
-                            let new_pos = self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>();
-                            entry = litlen_decode_table[new_pos];
-                            saved_bitbuf = self.stream.buffer;
-                            self.stream.drop_bits(entry as u8);
-
-                            out[0] = literal as u8;
-                            self.dest_offset += 1;
-
-                            // --- FAST LITERAL 2 ---
-                            if (entry & HUFFDEC_LITERAL) != 0 {
-                                literal = entry >> 16;
-                                let new_pos = self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>();
-                                entry = litlen_decode_table[new_pos];
-                                saved_bitbuf = self.stream.buffer;
-                                self.stream.drop_bits(entry as u8);
-
-                                out[1] = literal as u8;
-                                self.dest_offset += 1;
-
-                                // --- FAST LITERAL 3 ---
-                                if (entry & HUFFDEC_LITERAL) != 0 {
-                                    literal = entry >> 16;
-                                    let new_pos = self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>();
-                                    entry = litlen_decode_table[new_pos];
-
-                                    out[2] = literal as u8;
-                                    self.dest_offset += 1;
-
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-
-                    // --- EXCEPTIONAL (Subtable or EOB) ---
-                    if (entry & HUFFDEC_EXCEPTIONAL) != 0 {
-                        if (entry & HUFFDEC_END_OF_BLOCK) != 0 {
-                            break 'decode;
-                        }
-
-                        let entry_position = ((entry >> 8) & 0x3F) as usize;
-                        let mut pos = (entry >> 16) as usize;
-
-                        saved_bitbuf = self.stream.buffer;
-                        pos += self.stream.peek_var_bits(entry_position);
-                        entry = litlen_decode_table[pos.min(LITLEN_ENOUGH - 1)];
-                        self.stream.drop_bits(entry as u8);
-
-                        if (entry & HUFFDEC_LITERAL) != 0 {
-                            let new_pos = self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>();
-                            literal = entry >> 16;
-                            entry = litlen_decode_table[new_pos];
-
-                            if let Some(out) = out_block.get_mut(self.dest_offset) {
-                                *out = (literal & 0xFF) as u8;
-                            }
-
-                            self.dest_offset += 1;
-                            continue;
-                        }
-
-                        if (entry & HUFFDEC_END_OF_BLOCK) != 0 {
-                            break 'decode;
-                        }
-                    }
-
-                    // --- FAST MATCH COPY ---
-                    let entry_dup = entry;
-                    // Two literals and a length can use up to 42 of the buffered bits,
-                    // while an offset codeword plus its extra bits needs up to 28.
-                    if self.stream.bits_left < 32 {
-                        self.stream.refill(chunk);
-                    }
-                    entry = offset_decode_table[self.stream.peek_bits::<{ OFFSET_TABLEBITS }>()];
-                    length = (entry_dup >> 16) as usize;
-                    let mask = (1 << entry_dup as u8) - 1;
-                    length += (saved_bitbuf & mask) as usize >> ((entry_dup >> 8) as u8);
-
-                    if (entry & HUFFDEC_EXCEPTIONAL) != 0 {
-                        self.stream.drop_bits(OFFSET_TABLEBITS as u8);
-                        let extra = self.stream.peek_var_bits(((entry >> 8) & 0x3F) as usize);
-                        entry = offset_decode_table[((entry >> 16) as usize + extra) & 511];
-                    }
-
-                    saved_bitbuf = self.stream.buffer;
-                    self.stream.drop_bits((entry & 0xFF) as u8);
-
-                    let mask = (1 << entry as u8) - 1;
-                    offset = (entry >> 16) as usize;
-                    offset += (saved_bitbuf & mask) as usize >> (((entry >> 8) & 0xFF) as u8);
-
-                    if offset > self.dest_offset {
-                        return Err(DecodeStatus::InputBackReferenceTooSmall {
-                            expected: offset,
-                            actual: self.dest_offset,
-                        });
-                    }
-
-                    let src_offset = self.dest_offset - offset;
-
-                    if self.stream.bits_left < 11 {
-                        self.stream.refill(chunk);
-                    }
-
-                    fixed_copy_within::<{ FASTCOPY_BYTES }>(
-                        out_block,
-                        src_offset,
-                        self.dest_offset,
-                    );
-
-                    entry = litlen_decode_table[self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>()];
-                    let mut current_position = self.dest_offset;
-                    self.dest_offset += length;
-
-                    if offset == 1 {
-                        let byte_to_repeat = out_block[src_offset];
-                        out_block[current_position..self.dest_offset].fill(byte_to_repeat);
-                    } else if offset <= FASTCOPY_BYTES
-                        && current_position + offset < self.dest_offset
-                    {
-                        let mut src_position = src_offset + offset;
-                        let mut dest_position = current_position + offset;
-                        loop {
-                            fixed_copy_within::<{ FASTCOPY_BYTES }>(
-                                out_block,
-                                src_position,
-                                dest_position,
-                            );
-                            src_position += offset;
-                            dest_position += offset;
-                            if dest_position > self.dest_offset {
-                                break;
-                            }
-                        }
-                    } else if length > FASTCOPY_BYTES {
-                        current_position += FASTCOPY_BYTES;
-                        let mut dest_src_offset = src_offset + FASTCOPY_BYTES;
-                        'match_lengths: loop {
-                            fixed_copy_within::<{ FASTCOPY_BYTES }>(
-                                out_block,
-                                dest_src_offset,
-                                current_position,
-                            );
-                            dest_src_offset += FASTCOPY_BYTES;
-                            current_position += FASTCOPY_BYTES;
-                            if current_position > self.dest_offset {
-                                break 'match_lengths;
-                            }
-                        }
-                    }
-                }
+            match self.decode_fast(chunk, out_block)? {
+                FastLoopExit::Boundary => (),
+                FastLoopExit::EndOfBlock => break 'decode,
             }
+            let litlen_decode_table = &self.deflate_header_tables.litlen_decode_table;
+            let offset_decode_table = &self.deflate_header_tables.offset_decode_table;
 
             // --- THE SLOW LOOP (Safe boundary parsing) ---
             loop {
@@ -1110,8 +953,12 @@ impl StreamingDecoder {
                     return Err(DecodeStatus::NeedsMoreInput);
                 }
 
-                let literal_mask = self.stream.peek_bits::<{ LITLEN_DECODE_BITS }>();
+                let literal_mask = self.stream.peek_bits::<{ STREAM_LITLEN_BITS }>();
                 entry = litlen_decode_table[literal_mask];
+                if entry & (HUFFDEC_EXCEPTIONAL | STREAM_LITERAL_PAIR) == STREAM_LITERAL_PAIR {
+                    // one literal at a time here: only take the first of a pair
+                    entry = (entry & 0x00FF_0000) | STREAM_LITERAL | ((entry >> 8) & 0xF);
+                }
 
                 saved_bitbuf = self.stream.buffer;
                 self.stream.drop_bits((entry & 0xFF) as u8);
@@ -1132,7 +979,7 @@ impl StreamingDecoder {
                     )));
                 }
 
-                if (entry & HUFFDEC_LITERAL) != 0 {
+                if (entry & (HUFFDEC_EXCEPTIONAL | STREAM_LITERAL)) == STREAM_LITERAL {
                     // Check slice bounds
                     if self.dest_offset >= out_block.len() {
                         // ROLLBACK: We don't have space, un-drop the literal bits!

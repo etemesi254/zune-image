@@ -160,4 +160,44 @@ pub const FASTCOPY_BYTES: usize = 8;
 /// fastloop.
 pub const FASTLOOP_MAX_BYTES_WRITTEN: usize = 6 + DEFLATE_MAX_MATCH_LEN + (2 * FASTCOPY_BYTES);
 
+/// Bits of the litlen code looked up at once by the streaming decoder.
+///
+/// One more than [`LITLEN_TABLE_BITS`], to fit more pairs of literals in one entry
+pub const STREAM_LITLEN_BITS: usize = 12;
+/// Upper bound for the main table and its sub-tables.
+///
+/// A sub-table has at most 8 entries and more than one entry per two symbols is never
+/// needed, which leaves room for all 288 symbols after the main table
+pub const STREAM_LITLEN_ENOUGH: usize = (1 << STREAM_LITLEN_BITS) + 2 * DEFLATE_MAX_NUM_SYMS;
 
+/// Set in litlen entries of the streaming decoder that hold one or two literals.
+///
+/// | Bits  | Content                                    |
+/// |-------|--------------------------------------------|
+/// | 0-7   | Code length, of both literals for a pair   |
+/// | 8-11  | Code length of the first literal           |
+/// | 12    | [`STREAM_LITERAL`]                         |
+/// | 13    | [`STREAM_LITERAL_PAIR`]                    |
+/// | 16-23 | First literal                              |
+/// | 24-31 | Second literal                             |
+///
+/// All other entries have the format of the one shot decoder
+pub const STREAM_LITERAL: u32 = 1 << 12;
+/// The entry holds two literals
+pub const STREAM_LITERAL_PAIR: u32 = 1 << 13;
+
+/// The most bytes written by one iteration of the streaming fast loop: three pairs of
+/// literals, a match, and what its copies write past the end
+pub const STREAM_FASTLOOP_MAX_BYTES_WRITTEN: usize = 6 + DEFLATE_MAX_MATCH_LEN + 32;
+
+pub static STREAM_LITLEN_DECODE_RESULTS: [u32; 288] = construct_stream_litlen_results();
+
+const fn construct_stream_litlen_results() -> [u32; 288] {
+    let mut results = construct_litlen_decode_table();
+    let mut i = 0;
+    while i < 256 {
+        results[i] = ((i as u32) << 16) | STREAM_LITERAL;
+        i += 1;
+    }
+    results
+}
