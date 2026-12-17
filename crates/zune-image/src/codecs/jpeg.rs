@@ -17,8 +17,9 @@
 //! reduced-IDCT output for JPEGs identified as Ultra HDR in their headers:
 //! reduced decoding does not apply the gain map.
 //!
+use crate::prelude::*;
 use jpeg_encoder::{ColorType, EncodingError, JfifWrite};
-use log::{info, trace};
+use zune_core::log::{info, trace};
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{
     ZByteIoError, ZByteReaderTrait, ZByteWriterTrait, ZCursor, ZSeekFrom, ZWriter,
@@ -41,6 +42,7 @@ struct TempVt<'a, T: ZByteWriterTrait> {
 impl<'a, T: ZByteWriterTrait> JfifWrite for TempVt<'a, T> {
     fn write_all(&mut self, buf: &[u8]) -> Result<(), EncodingError> {
         self.inner.write_all(buf).map_err(|r| match r {
+            #[cfg(feature = "std")]
             ZByteIoError::StdIoError(e) => EncodingError::IoError(e),
             r => EncodingError::Write(format!("{:?}", r)),
         })
@@ -274,6 +276,32 @@ mod tests {
         #[cfg(feature = "metadata")]
         assert!(image.metadata.exif().is_some());
     }
+
+    /// EXIF written by the encoder must read back with the same values
+    #[test]
+    #[cfg(feature = "metadata")]
+    fn exif_survives_a_round_trip() {
+        use crate::codecs::ImageFormat;
+        use crate::image::Image;
+
+        let base = include_bytes!("../../../../test-images/jpeg/2029.jpg");
+        let original = Image::read(ZCursor::new(&base[..]), Default::default()).unwrap();
+        let encoded = original.write_to_vec(ImageFormat::JPEG).unwrap();
+        let decoded = Image::read(ZCursor::new(&encoded), Default::default()).unwrap();
+
+        let values = |image: &Image| -> Vec<(String, String)> {
+            image
+                .metadata
+                .exif()
+                .expect("exif")
+                .iter()
+                .map(|f| (f.tag.to_string(), f.display_value().to_string()))
+                .collect()
+        };
+        let before = values(&original);
+        assert!(before.iter().any(|(tag, value)| tag == "Software" && value.contains("GIMP")));
+        assert_eq!(values(&decoded), before);
+    }
 }
 // Okay I just need to really appreciate jpeg-encoder crate
 // it's well written and covers quite a lot of things really
@@ -341,6 +369,14 @@ impl EncoderTrait for JpegEncoder {
             encoder.set_progressive(options.jpeg_encode_progressive());
             encoder.set_optimized_huffman_tables(options.jpeg_optimized_huffman_tables());
 
+            if !options.strip_metadata() {
+                if let Some(icc) = image.metadata.icc_chunk() {
+                    if let Err(e) = encoder.add_icc_profile(icc) {
+                        warn!("Could not write the ICC profile: {e:?}");
+                    }
+                }
+            }
+
             #[cfg(feature = "metadata")]
             {
                 use exif::experimental::Writer;
@@ -349,18 +385,20 @@ impl EncoderTrait for JpegEncoder {
                     // explicit :)
                 } else if let Some(metadata) = &image.metadata.exif {
                     let mut writer = Writer::new();
-                    // write first tags for exif
-                    let mut buf = std::io::Cursor::new(b"Exif\x00\x00".to_vec());
-                    // set buffer position to be bytes written, to ensure we don't overwrite anything
-                    buf.set_position(6);
+                    // The writer's offsets count from the start of the stream, so the
+                    // TIFF data must start at position 0; the "Exif\0\0" header goes
+                    // in front of it afterwards.
+                    let mut tiff = std::io::Cursor::new(Vec::new());
 
                     for metadatum in metadata {
                         writer.push_field(metadatum);
                     }
-                    let result = writer.write(&mut buf, false);
+                    let result = writer.write(&mut tiff, false);
                     if result.is_ok() {
                         // add the exif tag to APP1 segment
-                        encoder.add_app_segment(1, buf.into_inner())?;
+                        let mut segment = b"Exif\x00\x00".to_vec();
+                        segment.extend_from_slice(tiff.get_ref());
+                        encoder.add_app_segment(1, segment)?;
                     } else {
                         warn!("Writing exif failed {:?}", result);
                     }
@@ -457,6 +495,11 @@ where
     }
 }
 
+/// Ultra HDR support (the `uhdr` feature).
+///
+/// An Ultra HDR JPEG holds a normal image plus a gain map that brightens it on HDR
+/// displays. With the feature enabled, decoding such a JPEG applies the gain map
+/// and returns the tone mapped result as an 8 bit RGB image.
 #[cfg(feature = "uhdr")]
 pub mod uhdr {
     use crate::codecs::ImageFormat;

@@ -6,10 +6,16 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-//! Errors possible during image processing
-use std::any::TypeId;
-use std::fmt::{Debug, Display, Formatter};
-use std::io::Error;
+//! Errors returned by decoding, processing and encoding.
+//!
+//! Every fallible function in this crate returns [`ImageErrors`]. Errors from
+//! operations ([`ImageOperationsErrors`]) and encoders ([`ImgEncodeErrors`]) are
+//! wrapped in it, and convert into it with `?`, as do `std::io::Error` (with the
+//! `std` feature),
+//! [`ChannelErrors`] and plain strings.
+use crate::prelude::*;
+use core::any::TypeId;
+use core::fmt::{Debug, Display, Formatter};
 
 use zune_core::bit_depth::BitType;
 use zune_core::bytestream::ZByteIoError;
@@ -18,26 +24,51 @@ use zune_core::colorspace::ColorSpace;
 use crate::channel::ChannelErrors;
 use crate::codecs::ImageFormat;
 
-/// All possible image errors that can occur.
+/// Any error from this crate.
 ///
-/// This is the grandfather of image errors and contains
-/// all decoding,processing and encoding errors possible
+/// This contains every decoding, processing and encoding error. Its `Display` and
+/// `Debug` output are human readable messages.
 pub enum ImageErrors {
+    /// A decoder failed; the message comes from the decoder
     ImageDecodeErrors(String),
+    /// A channel has the wrong length for the image dimensions and depth:
+    /// `(expected, found)` in bytes
     DimensionsMisMatch(usize, usize),
+    /// An operation does not support the image's colorspace:
+    /// `(colorspace, operation name, colorspaces it supports)`
     UnsupportedColorspace(ColorSpace, &'static str, &'static [ColorSpace]),
+    /// A [`Pipeline`](crate::pipelines::Pipeline) was asked to run operations
+    /// but holds no images
     NoImageForOperations,
+    /// Encoding was requested without an image. Not returned by this crate
+    /// itself; available to custom encoders
     NoImageForEncoding,
+    /// The image has no pixel data. Not returned by this crate itself; available
+    /// to custom code
     NoImageBuffer,
+    /// An image operation failed
     OperationsError(ImageOperationsErrors),
+    /// An encoder failed
     EncodeErrors(ImgEncodeErrors),
+    /// Any other error, with a message
     GenericString(String),
+    /// Any other error, with a static message
     GenericStr(&'static str),
+    /// Pixels were requested as the wrong type: `(expected, found)`. Not returned
+    /// by this crate itself, which uses [`ChannelErrors`] for this
     WrongTypeId(TypeId, TypeId),
+    /// Reading or writing a channel failed, e.g. it was read as the wrong type
     ChannelErrors(ChannelErrors),
+    /// The data is in a known format whose Cargo feature is not enabled
     ImageDecoderNotIncluded(ImageFormat),
+    /// The format has no decoder, e.g. the data was not recognized
+    /// ([`ImageFormat::Unknown`])
     ImageDecoderNotImplemented(ImageFormat),
+    /// Reading or writing a file or stream failed
+    #[cfg(feature = "std")]
     IoError(std::io::Error),
+    /// An operation does not support the image's bit depth:
+    /// `(operation name, bit type)`
     ImageOperationNotImplemented(&'static str, BitType)
 }
 
@@ -59,17 +90,24 @@ pub enum ImageOperationsErrors {
     GenericString(String)
 }
 
-/// All errors possible during image encoding
+/// Errors from encoders, returned inside [`ImageErrors::EncodeErrors`]
 pub enum ImgEncodeErrors {
+    /// The underlying encoder library failed, with its message
     Generic(String),
+    /// An encoder failed, with a static message. Not returned by this crate
+    /// itself; available to custom encoders
     GenericStatic(&'static str),
+    /// The encoder cannot store the image's colorspace:
+    /// `(colorspace, colorspaces the encoder supports)`
     UnsupportedColorspace(ColorSpace, &'static [ColorSpace]),
+    /// The image cannot be encoded in this format, e.g. it is too large
     ImageEncodeErrors(String),
+    /// The format has no encoder, or its Cargo feature is not enabled
     NoEncoderForFormat(ImageFormat)
 }
 
 impl Debug for ImageErrors {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::ImageDecodeErrors(err) => {
                 writeln!(f, "{err}")
@@ -108,6 +146,7 @@ impl Debug for ImageErrors {
                     "Expected type with ID of {expected:?} but found {found:?}"
                 )
             }
+            #[cfg(feature = "std")]
             ImageErrors::IoError(reason) => {
                 writeln!(f, "IO error, {:?}", reason)
             }
@@ -137,8 +176,9 @@ impl Debug for ImageErrors {
     }
 }
 
+#[cfg(feature = "std")]
 impl From<std::io::Error> for ImageErrors {
-    fn from(value: Error) -> Self {
+    fn from(value: std::io::Error) -> Self {
         Self::IoError(value)
     }
 }
@@ -156,7 +196,7 @@ impl From<ImgEncodeErrors> for ImageErrors {
 }
 
 impl Debug for ImageOperationsErrors {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnsupportedType(operation, depth) => {
                 writeln!(
@@ -207,7 +247,7 @@ impl From<ZByteIoError> for ImageErrors {
 }
 
 impl Debug for ImgEncodeErrors {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Generic(ref string) => writeln!(f, "{string}"),
             Self::GenericStatic(ref string) => writeln!(f, "{string}"),
@@ -228,9 +268,10 @@ impl Debug for ImgEncodeErrors {
 }
 
 impl Display for ImageErrors {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         writeln!(f, "{:?}", self)
     }
 }
 
+#[cfg(feature = "std")]
 impl std::error::Error for ImageErrors {}

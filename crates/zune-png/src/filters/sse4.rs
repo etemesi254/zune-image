@@ -162,12 +162,12 @@
 //
 //
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #![cfg(feature = "sse")]
 
-#[cfg(target_arch = "x86")]
+#[cfg(all(target_arch = "x86", target_feature = "sse2"))]
 use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use core::arch::x86_64::*;
 
 #[allow(unused_assignments)]

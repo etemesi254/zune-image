@@ -13,6 +13,8 @@ license = "MIT OR Apache-2.0 OR Zlib"
 
 [features]
 log = ["zune-core/log"]
+std = ["zune-core/std"]
+default = ["std"]
 
 [dependencies]
-zune-core = { version = "^0.5.1", path = "../zune-core", default-features = false, features = ["std"] }
+zune-core = { version = "^0.5.1", path = "../zune-core", default-features = false }

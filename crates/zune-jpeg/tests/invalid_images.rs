@@ -88,27 +88,23 @@ fn mul_with_overflow() {
 
 #[test]
 fn baseline_scan_count_is_limited() {
-    // Each baseline scan walks the whole image, so a few bytes per extra scan cost a
-    // full-image pass each. Like progressive images, baseline images may have at
-    // most `max_scans` scans.
-    let data = include_bytes!("../../../test-images/jpeg/tiny_non_interleaved_444.jpg");
-    let limit = zune_core::options::DecoderOptions::default().jpeg_get_max_scans();
-    let mut many = data[..data.len() - 2].to_vec();
-    for _ in 0..limit {
-        // SOS for component 1 with tables 0/0, then four bytes of entropy data
-        many.extend([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
-        many.extend([0x12, 0x34, 0x56, 0x78]);
-    }
-    many.extend([0xff, 0xd9]);
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .jpeg_set_max_scans(3);
+    let decode = |scans: &[&[u8]]| {
+        let data = one_mcu(&[(1, 1); 3], scans);
+        JpegDecoder::new_with_options(ZCursor::new(data), options).decode()
+    };
 
-    JpegDecoder::new(ZCursor::new(data.as_slice()))
-        .decode()
-        .unwrap();
-    let err = JpegDecoder::new(ZCursor::new(many)).decode().unwrap_err();
+    // Repeats before the last components arrive count toward the budget.
+    let expected = decode(&[&[1], &[1], &[2, 3]]).unwrap();
+    let err = decode(&[&[1], &[1], &[1], &[2, 3]]).unwrap_err();
     assert!(
-        matches!(&err, zune_jpeg::errors::DecodeErrors::Format(m) if m.contains("Too many scans")),
+        matches!(&err, DecodeErrors::Format(m) if m.contains("Too many scans")),
         "unexpected error: {err:?}"
     );
+    // Once the image is complete, lenient mode ignores the extra SOS.
+    assert_eq!(decode(&[&[1], &[1], &[2, 3], &[1]]).unwrap(), expected);
 }
 
 /// Sampling factors (H, V) of a frame's components, whose ids are 1, 2 and so on.
@@ -565,3 +561,221 @@ fn test_panic_on_slice() {
     let  _ = JpegDecoder::new(ZCursor::new(JPEG_DATA)).decode();
 }
 
+#[test]
+fn strict_mode_rejects_premature_eoi_at_dri_boundary() {
+    let base = include_bytes!("../../../test-images/jpeg/fancy_narrow_420_4x67.jpg");
+    let sos = base
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xda])
+        .unwrap();
+
+    for cut in [296usize, 297, 298, 299, 300] {
+        let mut data = Vec::with_capacity(sos + 6 + cut + 2);
+        data.extend_from_slice(&base[..sos]);
+        // DRI = 4 MCUs on a 5-MCU scan without any RST markers.
+        data.extend_from_slice(&[0xff, 0xdd, 0x00, 0x04, 0x00, 0x04]);
+        data.extend_from_slice(&base[sos..sos + cut]);
+        data.extend_from_slice(&[0xff, 0xd9]);
+
+        let strict_err = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().set_strict_mode(true)
+        )
+        .decode()
+        .unwrap_err();
+        assert!(
+            matches!(strict_err, DecodeErrors::ExhaustedData),
+            "cut={cut}: expected ExhaustedData in strict mode, got {strict_err:?}"
+        );
+
+        let lenient_pixels = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().set_strict_mode(false)
+        )
+        .decode()
+        .unwrap();
+        assert_eq!(lenient_pixels.len(), 4 * 67 * 3);
+    }
+
+    // With trailing bytes after the premature EOI, strict mode still rejects
+    // once decoding consumes zero-padding past the latched marker frontier.
+    let mut with_trailing = Vec::with_capacity(sos + 6 + 298 + 4);
+    with_trailing.extend_from_slice(&base[..sos]);
+    with_trailing.extend_from_slice(&[0xff, 0xdd, 0x00, 0x04, 0x00, 0x04]);
+    with_trailing.extend_from_slice(&base[sos..sos + 298]);
+    with_trailing.extend_from_slice(&[0xff, 0xd9, 0x00, 0x00]);
+
+    let strict_err = JpegDecoder::new_with_options(
+        ZCursor::new(&with_trailing),
+        DecoderOptions::default().set_strict_mode(true)
+    )
+    .decode()
+    .unwrap_err();
+    assert!(
+        matches!(strict_err, DecodeErrors::FormatStatic(m) if m.contains("Premature marker")),
+        "expected premature marker error in strict mode, got {strict_err:?}"
+    );
+    assert!(JpegDecoder::new_with_options(
+        ZCursor::new(&with_trailing),
+        DecoderOptions::default().set_strict_mode(false)
+    )
+    .decode()
+    .is_ok());
+
+    // Luma output must match YCbCr's Y plane across premature non-RST restart boundaries,
+    // both when `refill()` latches the marker and when `get_marker()` skips extraneous bytes.
+    let base_mjpeg = include_bytes!("../../../test-images/jpeg/mjpeg_huffman.jpg");
+    let mjpeg_sos = base_mjpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xda])
+        .unwrap();
+    let rst1 = mjpeg_sos
+        + base_mjpeg[mjpeg_sos..]
+            .windows(2)
+            .position(|w| w == [0xff, 0xd1])
+            .unwrap();
+    let com_and_eoi = [0xff, 0xfe, 0x00, 0x04, b'a', b'b', 0xff, 0xd9, 0x00, 0x00];
+
+    for (name, prefix) in [
+        ("refill lookahead", &[][..]),
+        ("get_marker fallback", &[0x55u8; 16][..])
+    ] {
+        let mut data = Vec::with_capacity(rst1 + prefix.len() + com_and_eoi.len());
+        data.extend_from_slice(&base_mjpeg[..rst1]);
+        data.extend_from_slice(prefix);
+        data.extend_from_slice(&com_and_eoi);
+
+        for colorspace in [ColorSpace::YCbCr, ColorSpace::Luma] {
+            let strict_err = JpegDecoder::new_with_options(
+                ZCursor::new(&data),
+                DecoderOptions::default()
+                    .jpeg_set_out_colorspace(colorspace)
+                    .set_strict_mode(true)
+            )
+            .decode()
+            .unwrap_err();
+            assert!(
+                matches!(strict_err, DecodeErrors::FormatStatic(m) if m.contains("Premature marker")),
+                "{name}, {colorspace:?}: expected premature marker error in strict mode, got {strict_err:?}"
+            );
+        }
+
+        let luma = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma)
+        )
+        .decode()
+        .unwrap();
+        let ycbcr = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::YCbCr)
+        )
+        .decode()
+        .unwrap();
+        let y_plane: Vec<u8> = ycbcr.chunks_exact(3).map(|px| px[0]).collect();
+        assert_eq!(luma, y_plane, "{name}: luma diverged from YCbCr Y plane");
+    }
+}
+
+#[test]
+fn discard_mcu_block_matches_decode_mcu_block_at_empty_marker_frontier() {
+    // 8x8 4:4:4 YCbCr baseline JPEG (1 MCU, no DRI) with 32 bits of entropy data
+    // followed immediately by COM + EOI + trailing bytes. Y0 consumes all 32 bits,
+    // leaving `bits_left == 0` with `marker == Some(Marker::COM)` right before Cb0.
+    let mut data = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43, 0x00];
+    data.extend([0x01; 64]);
+    data.extend([
+        0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x08, 0x00, 0x08, 0x03,
+        0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00
+    ]);
+    let mut dc_counts = [0u8; 16];
+    dc_counts[12] = 1;
+    data.extend([0xff, 0xc4, 0x00, 0x14, 0x00]);
+    data.extend(dc_counts);
+    data.push(0x0b);
+    let mut ac_counts = [0u8; 16];
+    ac_counts[7] = 1;
+    data.extend([0xff, 0xc4, 0x00, 0x14, 0x10]);
+    data.extend(ac_counts);
+    data.push(0x00);
+    data.extend([
+        0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x00, 0x3f, 0x00
+    ]);
+    data.extend([0x00, 0x04, 0x00, 0x00]);
+    data.extend([0xff, 0xfe, 0x00, 0x02, 0xff, 0xd9, 0x00, 0x00]);
+
+    for colorspace in [ColorSpace::YCbCr, ColorSpace::Luma] {
+        let err = JpegDecoder::new_with_options(
+            ZCursor::new(&data),
+            DecoderOptions::default()
+                .jpeg_set_out_colorspace(colorspace)
+                .set_strict_mode(true)
+        )
+        .decode()
+        .unwrap_err();
+        assert!(
+            matches!(err, DecodeErrors::FormatStatic(m) if m.contains("Premature marker")),
+            "{colorspace:?}: unexpected strict error: {err:?}"
+        );
+    }
+
+    let luma = JpegDecoder::new_with_options(
+        ZCursor::new(&data),
+        DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma)
+    )
+    .decode()
+    .unwrap();
+    let ycbcr = JpegDecoder::new_with_options(
+        ZCursor::new(&data),
+        DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::YCbCr)
+    )
+    .decode()
+    .unwrap();
+    let y_plane: Vec<u8> = ycbcr.chunks_exact(3).map(|px| px[0]).collect();
+    assert_eq!(luma, y_plane);
+}
+
+#[test]
+fn lenient_fast_loop_skips_mcus_after_premature_eoi() {
+    // 8x16 baseline grayscale JPEG truncated after 1 entropy byte and terminated with EOI.
+    // libjpeg-turbo decodes the top 8x8 block and fills the bottom 8x8 block with 128.
+    const JPEG_DATA: [u8; 163] = [
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06,
+        0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0a, 0x0c, 0x14, 0x0d, 0x0c, 0x0b, 0x0b,
+        0x0c, 0x19, 0x12, 0x13, 0x0f, 0x14, 0x1d, 0x1a, 0x1f, 0x1e, 0x1d, 0x1a, 0x1c, 0x1c, 0x20,
+        0x24, 0x2e, 0x27, 0x20, 0x22, 0x2c, 0x23, 0x1c, 0x1c, 0x28, 0x37, 0x29, 0x2c, 0x30, 0x31,
+        0x34, 0x34, 0x34, 0x1f, 0x27, 0x39, 0x3d, 0x38, 0x32, 0x3c, 0x2e, 0x33, 0x34, 0x32, 0xff,
+        0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00,
+        0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x06, 0xff, 0xc4, 0x00, 0x18, 0x10, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x06, 0x22, 0x33,
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x27, 0xff, 0xd9
+    ];
+
+    let pixels = JpegDecoder::new_with_options(
+        ZCursor::new(&JPEG_DATA),
+        DecoderOptions::default()
+            .set_strict_mode(false)
+            .jpeg_set_out_colorspace(ColorSpace::Luma)
+    )
+    .decode()
+    .unwrap();
+    let mut expected = Vec::with_capacity(128);
+    for _ in 0..8 {
+        expected.extend_from_slice(&[18, 28, 47, 71, 97, 121, 140, 150]);
+    }
+    expected.extend_from_slice(&[128; 64]);
+    assert_eq!(pixels, expected);
+
+    let strict_err = JpegDecoder::new_with_options(
+        ZCursor::new(&JPEG_DATA),
+        DecoderOptions::default().set_strict_mode(true)
+    )
+    .decode()
+    .unwrap_err();
+    assert!(
+        matches!(strict_err, DecodeErrors::ExhaustedData),
+        "expected ExhaustedData in strict mode, got {strict_err:?}"
+    );
+}

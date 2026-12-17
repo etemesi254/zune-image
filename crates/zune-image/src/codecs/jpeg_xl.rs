@@ -16,8 +16,9 @@
 //! (modular, no var-dct) with support for 8 bit and
 //! 16 bit images with no palette support
 //!
+use crate::prelude::*;
 use std::io::Read;
-use std::mem::size_of;
+use core::mem::size_of;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -167,12 +168,17 @@ impl From<JxlEncodeErrors> for ImgEncodeErrors {
     }
 }
 
+/// JPEG XL decoder, via [jxl-oxide](jxl_oxide), used through [`DecoderTrait`]
 pub struct JxlDecoder {
     inner:   jxl_oxide::JxlImage,
     options: DecoderOptions
 }
 
 impl JxlDecoder {
+    /// Read the headers from `source` and prepare to decode
+    ///
+    /// # Errors
+    /// If the data is not a valid JPEG XL image.
     pub fn try_new<R: Read>(source: R, options: DecoderOptions) -> Result<JxlDecoder, ImageErrors> {
         let parser = jxl_oxide::JxlImage::builder()
             .read(source)

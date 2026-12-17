@@ -26,6 +26,7 @@
 //! when moving from `BitDepth::Eight` to `BitDepth::F32`, the library will automatically
 //! divide all pixels by `255.0` after converting them to f32's
 //!
+use crate::prelude::*;
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::log::trace;
 
@@ -100,6 +101,7 @@ pub struct Depth {
 }
 
 impl Depth {
+    /// An operation converting images to the bit depth `depth`
     pub fn new(depth: BitDepth) -> Depth {
         Depth { depth }
     }
@@ -215,5 +217,37 @@ impl OperationsTrait for Depth {
     }
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::image::Image;
+
+    #[test]
+    fn u16_to_f32_converts_every_value_in_every_channel() {
+        // all 65536 values in each of the three channels, a different order each
+        let pixels: Vec<u16> = (0..65536_u32)
+            .flat_map(|v| [v, 65535 - v, v.wrapping_mul(40_503) & 0xFFFF])
+            .map(|v| v as u16)
+            .collect();
+        let mut image = Image::from_u16(&pixels, 256, 256, ColorSpace::RGB);
+        image.convert_depth(BitDepth::Float32).unwrap();
+
+        let floats = image.flatten_frames::<f32>().remove(0);
+        assert_eq!(floats.len(), pixels.len());
+        // a multiply by 1/65535, so within one ulp of the correctly rounded
+        // `v / 65535`, and exact at both ends
+        for (&v, &f) in pixels.iter().zip(&floats) {
+            let exact = f32::from(v) / 65535.0;
+            assert!(f.to_bits().abs_diff(exact.to_bits()) <= 1, "{v}: {f} vs {exact}");
+        }
+        assert_eq!(floats[0], 0.0);
+        assert_eq!(floats[1], 1.0);
     }
 }

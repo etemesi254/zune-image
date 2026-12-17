@@ -177,7 +177,7 @@ pub(crate) fn create_and_exec_workflow_from_cmd(
                             return Err(ImageErrors::GenericStr("Aborting due to file existence"));
                         }
                     } else {
-                        return Err(ImageErrors::GenericStr("File exists and cannot prompt for overwrite in non-interactive mode. Use --force."));
+                        return Err(ImageErrors::GenericStr("File exists and cannot prompt for overwrite in non-interactive mode. Use -y/--yes to overwrite."));
                     }
                 }
 

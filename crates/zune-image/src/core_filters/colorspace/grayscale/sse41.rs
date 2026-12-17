@@ -6,13 +6,13 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #![cfg(feature = "sse41")]
 
-#[cfg(target_arch = "x86")]
-use std::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
-use std::arch::x86_64::*;
+#[cfg(all(target_arch = "x86", target_feature = "sse2"))]
+use core::arch::x86::*;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use core::arch::x86_64::*;
 
 use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale_scalar;
 
@@ -72,15 +72,16 @@ pub(crate) unsafe fn convert_rgb_to_grayscale_u8_sse41(
 
     // remainders
     if r.len() % CHUNK_SIZE != 0 {
-        // assume r ,g and b are equal lengths.
-        let rem = r.len() % CHUNK_SIZE;
-        let start = r.len() - rem;
-        let c_start = r.len() - (rem / 3);
+        // the channels are planar, so the remainder starts at the same
+        // pixel in every one of them
+        let start = r.len() - r.len() % CHUNK_SIZE;
 
-        let c1 = &r[c_start..];
-        let c2 = &g[c_start..];
-        let c3 = &b[c_start..];
-
-        convert_rgb_to_grayscale_scalar(c1, c2, c3, &mut gr[start..], 255);
+        convert_rgb_to_grayscale_scalar(
+            &r[start..],
+            &g[start..],
+            &b[start..],
+            &mut gr[start..],
+            255
+        );
     }
 }

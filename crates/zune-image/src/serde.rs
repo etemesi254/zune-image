@@ -8,7 +8,8 @@
 
 #![cfg(feature = "serde-support")]
 
-use std::collections::BTreeMap;
+use crate::prelude::*;
+use alloc::collections::BTreeMap;
 
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
@@ -21,7 +22,7 @@ impl Serialize for ImageMetadata {
     where
         S: Serializer
     {
-        const STRUCT_FIELDS: usize = 7;
+        const STRUCT_FIELDS: usize = 9 + cfg!(feature = "metadata") as usize;
         let mut state = serializer.serialize_struct("Metadata", STRUCT_FIELDS)?;
 
         state.serialize_field("width", &self.width)?;
@@ -32,6 +33,7 @@ impl Serialize for ImageMetadata {
         state.serialize_field("color_transfer_characteristics", &self.color_trc)?;
         state.serialize_field("gamma_value", &self.default_gamma)?;
         (state).serialize_field("is_linear", &self.is_linear)?;
+        state.serialize_field("loop_count", &self.loop_count)?;
 
         #[cfg(feature = "metadata")]
         {

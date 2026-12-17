@@ -252,12 +252,6 @@ checksum = "1e4b40c7323adcfc0a41c4b88143ed58346ff65a288fc144329c5c45e05d70c6"
 
 [[package]]
 name = "bitflags"
-version = "1.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
-
-[[package]]
-name = "bitflags"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "812e12b5285cc515a9c72a5c1d3b6d46a19dac5acfef5265968c166106e31dd3"
@@ -424,6 +418,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d728cc89cf3aee9ff92b05e62b19ee65a02b5702cff7d5a377e32c6ae29d8d"
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -499,6 +499,15 @@ checksum = "d8d80a2f4f5b554395e47b5d8305bc3d27813bacb73493eb1001e8f76dae29ea"
 dependencies = [
  "cast",
  "itertools 0.13.0",
+]
+
+[[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
@@ -598,12 +607,10 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "exmex"
-version = "0.20.5"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "114e4321fcb0242ffe3092e29a7a41c11fc119f1fa8e61cd21b72a68dd004aaa"
+checksum = "e9a53dccfc387af263e69c1eb53d13a4e9b26a7134ffdd38398a208374cbf851"
 dependencies = [
- "lazy_static",
- "num-traits",
  "regex",
  "smallvec",
 ]
@@ -649,9 +656,9 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.4.1"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "find-msvc-tools"
@@ -681,7 +688,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a97828c225c1532b51fd868bfe534ed1322cb8e6507b661b368650a51e0f944"
 dependencies = [
- "moxcms",
+ "moxcms 0.8.1",
  "num-traits",
  "pxfm",
  "quick-xml",
@@ -712,6 +719,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -730,13 +747,13 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hayro-jpeg2000"
-version = "0.3.5"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c75ab947623ef4ccaa7acf0579edf7cbb5a73838e3839a7be73335e522f433a1"
+checksum = "6e5e5f2b3de970707fc22fd956d8f44211602939d5e4588603afa919cb7b3740"
 dependencies = [
  "fearless_simd",
  "image",
- "moxcms",
+ "moxcms 0.8.1",
 ]
 
 [[package]]
@@ -791,8 +808,10 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
  "exr",
- "moxcms",
+ "gif",
+ "moxcms 0.8.1",
  "num-traits",
  "ravif",
  "rayon",
@@ -1081,12 +1100,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lazy_static"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
-
-[[package]]
 name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1181,18 +1194,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libz-sys"
-version = "1.1.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15d118bbf3771060e7311cc7bb0545b01d08a8b4a7de949198dec1fa0ca1c0f7"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
- "vcpkg",
-]
-
-[[package]]
 name = "linear-srgb"
 version = "0.6.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1274,6 +1275,16 @@ name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
+name = "moxcms"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "561875e11b3d8618524f974f85e4bbd05a64a112b8f7541ffcc236b5166c0564"
 dependencies = [
  "num-traits",
  "pxfm",
@@ -1499,7 +1510,7 @@ version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
 dependencies = [
- "bitflags 2.10.0",
+ "bitflags",
  "crc32fast",
  "fdeflate",
  "flate2",
@@ -1679,6 +1690,7 @@ checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
 dependencies = [
  "either",
  "rayon-core",
+ "wasm_sync",
 ]
 
 [[package]]
@@ -1689,6 +1701,7 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+ "wasm_sync",
 ]
 
 [[package]]
@@ -1825,6 +1838,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-wasm-bindgen"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
+dependencies = [
+ "js-sys",
+ "serde",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1905,26 +1929,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
-name = "spng"
-version = "0.1.0"
+name = "spin"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c0da5f94532b18dae90294fae1e30c592c0bcc9be972e40f65e680f5b0b6fdb"
-dependencies = [
- "bitflags 1.3.2",
- "libc",
- "spng-sys",
-]
-
-[[package]]
-name = "spng-sys"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ff5b45827d43bfe613c96fdffd015da649d6b5266c9001d2b647394cc6b8155"
-dependencies = [
- "cc",
- "libc",
- "libz-sys",
-]
+checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
 name = "stable_deref_trait"
@@ -2216,6 +2224,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-bindgen-rayon"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a16c60a56c81e4dc3b9c43d76ba5633e1c0278211d59a9cb07d61b6cd1c6583"
+dependencies = [
+ "crossbeam-channel",
+ "js-sys",
+ "rayon",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "wasm-bindgen-shared"
 version = "0.2.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2225,12 +2245,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasm-logger"
-version = "0.2.0"
+name = "wasm_sync"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "074649a66bb306c8f2068c9016395fa65d8e08d2affcbf95acf3c24c3ab19718"
+checksum = "cff360cade7fec41ff0e9d2cda57fe58258c5f16def0e21302394659e6bbb0ea"
 dependencies = [
- "log",
+ "js-sys",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -2246,16 +2266,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "web-time"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "webpki-roots"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2263,6 +2273,12 @@ checksum = "52f5ee44c96cf55f1b349600768e3ece3a8f26010c05265ab73f945bb1a2eb9d"
 dependencies = [
  "rustls-pki-types",
 ]
+
+[[package]]
+name = "weezl"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "whereat"
@@ -2472,7 +2488,9 @@ dependencies = [
  "core_affinity",
  "criterion",
  "fast_image_resize",
+ "fdeflate",
  "flate2",
+ "gif",
  "heic",
  "image",
  "libblur",
@@ -2482,12 +2500,12 @@ dependencies = [
  "mozjpeg",
  "png",
  "rapid-qoi",
- "spng",
+ "zune-gif",
  "zune-hdr",
  "zune-heic",
  "zune-image",
  "zune-imageprocs",
- "zune-inflate 0.2.0",
+ "zune-inflate 0.2.55",
  "zune-jpeg 0.5.16-rc4",
  "zune-png",
  "zune-qoi",
@@ -2504,7 +2522,7 @@ dependencies = [
  "serde_json",
  "simple_logger",
  "ureq",
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
  "zune-image",
  "zune-imageprocs",
 ]
@@ -2513,7 +2531,7 @@ dependencies = [
 name = "zune-bmp"
 version = "0.5.2"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
@@ -2521,7 +2539,7 @@ name = "zune-capi"
 version = "0.5.0"
 dependencies = [
  "libc",
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
  "zune-image",
  "zune-imageprocs",
 ]
@@ -2534,7 +2552,7 @@ checksum = "111f7d9820f05fd715df3144e254d6fc02ee4088b0644c0ffd0efc9e6d9d2773"
 
 [[package]]
 name = "zune-core"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "log",
  "serde",
@@ -2544,37 +2562,38 @@ dependencies = [
 name = "zune-farbfeld"
 version = "0.5.2"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-gif"
-version = "0.5.0-rc0"
+version = "0.5.0"
 dependencies = [
- "zune-core 0.5.4",
+ "gif",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-hdr"
 version = "0.5.2"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-heic"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "brotli-decompressor 6.3.0",
- "zune-core 0.5.4",
- "zune-inflate 0.2.0",
+ "zune-core 0.5.5",
+ "zune-inflate 0.2.55",
  "zune-isobmff",
  "zune-png",
 ]
 
 [[package]]
 name = "zune-image"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytemuck",
  "gainforge",
@@ -2583,16 +2602,18 @@ dependencies = [
  "jpeg-encoder",
  "jxl-oxide",
  "kamadak-exif",
- "log",
- "moxcms",
+ "moxcms 0.8.1",
  "nanorand",
  "num-complex",
+ "num-traits",
  "rayon",
  "serde",
+ "spin",
  "ureq",
  "zune-bmp",
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
  "zune-farbfeld",
+ "zune-gif",
  "zune-hdr",
  "zune-heic",
  "zune-jpeg 0.5.16-rc4",
@@ -2609,20 +2630,12 @@ version = "0.5.1"
 dependencies = [
  "exmex",
  "kamadak-exif",
- "moxcms",
+ "moxcms 0.9.2",
  "nanorand",
- "rayon",
- "zune-core 0.5.4",
+ "num-traits",
+ "spin",
+ "zune-core 0.5.5",
  "zune-image",
-]
-
-[[package]]
-name = "zune-inflate"
-version = "0.2.0"
-dependencies = [
- "miniz_oxide 0.9.1",
- "nanorand",
- "simd-adler32",
 ]
 
 [[package]]
@@ -2635,10 +2648,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zune-inflate"
+version = "0.2.55"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "nanorand",
+ "simd-adler32",
+]
+
+[[package]]
 name = "zune-isobmff"
 version = "0.5.0"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
@@ -2654,45 +2676,45 @@ dependencies = [
 name = "zune-jpeg"
 version = "0.5.16-rc4"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-jpegxl"
-version = "0.5.2"
+version = "0.5.4"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-png"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "nanorand",
  "png",
- "zune-core 0.5.4",
- "zune-inflate 0.2.0",
+ "zune-core 0.5.5",
+ "zune-inflate 0.2.55",
 ]
 
 [[package]]
 name = "zune-ppm"
 version = "0.5.1"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-psd"
 version = "0.5.1"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
 name = "zune-qoi"
 version = "0.5.2"
 dependencies = [
- "zune-core 0.5.4",
+ "zune-core 0.5.5",
 ]
 
 [[package]]
@@ -2703,8 +2725,8 @@ dependencies = [
  "serde_json",
  "xxhash-rust",
  "zune-bmp",
- "zune-core 0.5.4",
- "zune-inflate 0.2.0",
+ "zune-core 0.5.5",
+ "zune-inflate 0.2.55",
  "zune-jpeg 0.5.16-rc4",
  "zune-png",
  "zune-psd",
@@ -2712,13 +2734,17 @@ dependencies = [
 
 [[package]]
 name = "zune-wasm"
-version = "0.0.14"
+version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "js-sys",
+ "kamadak-exif",
+ "rayon",
+ "serde",
+ "serde-wasm-bindgen",
  "wasm-bindgen",
- "wasm-logger",
- "web-time",
- "zune-core 0.5.4",
+ "wasm-bindgen-rayon",
+ "zune-core 0.5.5",
  "zune-image",
  "zune-imageprocs",
 ]

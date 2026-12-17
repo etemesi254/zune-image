@@ -6,7 +6,7 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #![cfg(feature = "simd")]
 
 use crate::deinterleave::scalar::{

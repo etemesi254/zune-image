@@ -1,3 +1,7 @@
+//! Channel histograms.
+//!
+//! Currently disabled, as the previous implementation was not thread safe; this
+//! module exports nothing.
 // //! Calculate channel histogram statistics
 // //!
 // //! An image histogram is a graph that shows the number of pixels in an image at each intensity value
@@ -9,8 +13,8 @@
 // //! way too many colors to properly histogram
 // //!
 // //!
-// use std::cell::{BorrowError, Ref, RefCell};
-// use std::usize;
+// use core::cell::{BorrowError, Ref, RefCell};
+// use core::usize;
 //
 // use zune_core::bit_depth::BitType;
 // use zune_image::errors::ImageErrors;

@@ -1,6 +1,26 @@
-use rayon::prelude::*;
-use std::fmt::Write;
-use std::sync::{Arc, Mutex};
+//! Structural similarity (SSIM) between two images.
+//!
+//! See [`SsimDetection`].
+use crate::prelude::*;
+use core::fmt::Write;
+use alloc::sync::Arc;
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
+#[cfg(feature = "std")]
+use std::sync::Mutex;
+
+/// The scores, or `None` if a thread panicked while holding the lock
+#[cfg(feature = "std")]
+fn lock<T>(mutex: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    mutex.lock().ok()
+}
+
+/// The scores
+#[cfg(not(feature = "std"))]
+#[allow(clippy::unnecessary_wraps)] // matches the std version
+fn lock<T>(mutex: &Mutex<T>) -> Option<spin::MutexGuard<'_, T>> {
+    Some(mutex.lock())
+}
 
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_image::errors::ImageErrors;
@@ -15,6 +35,7 @@ use crate::blur::Blur;
 #[allow(clippy::type_complexity)]
 pub struct SsimDetection {
     sigma: f32,
+    /// Filled after execution with the per-channel SSIM scores and their mean.
     pub output_scores: Arc<Mutex<Option<(Vec<f32>, f32)>>>,
 }
 
@@ -25,6 +46,7 @@ impl Default for SsimDetection {
 }
 
 impl SsimDetection {
+    /// Create an SSIM measurement using a gaussian window with sigma `1.5`.
     #[must_use]
     pub fn new() -> Self {
         SsimDetection {
@@ -33,6 +55,8 @@ impl SsimDetection {
         }
     }
 
+    /// A shared handle to [`output_scores`](Self::output_scores), so the result can be read
+    /// after the operation has been moved into a pipeline.
     #[must_use]
     #[allow(clippy::type_complexity)]
     pub fn get_output_ptr(&self) -> Arc<Mutex<Option<(Vec<f32>, f32)>>> {
@@ -41,6 +65,11 @@ impl SsimDetection {
 }
 
 impl OperationsTrait for SsimDetection {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // measures, and does not change, the images
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "SSIM Detection"
     }
@@ -78,6 +107,9 @@ impl OperationsTrait for SsimDetection {
         // 1. Prepare base images (Cloned & Normalized to F32 0.0..1.0 range)
         let mut x = img1.clone();
         let mut y = img2.clone();
+        // SSIM measures every channel, whatever the images' channel masks
+        x.set_channel_mask(zune_image::channel_mask::ChannelMask::ALL);
+        y.set_channel_mask(zune_image::channel_mask::ChannelMask::ALL);
         x.convert_depth(BitDepth::Float32)?;
         y.convert_depth(BitDepth::Float32)?;
 
@@ -139,7 +171,7 @@ impl OperationsTrait for SsimDetection {
         let mut channel_scores = vec![0.0f32; num_channels];
 
         channel_scores
-            .par_iter_mut()
+            .iter_mut()
             .enumerate()
             .for_each(|(i, score)| {
                 let mu_x_ch = x.channels_ref(ignore_alpha)[i]
@@ -183,7 +215,7 @@ impl OperationsTrait for SsimDetection {
         // 5. Final Outputs
         let final_ssim = channel_scores.iter().sum::<f32>() / channel_scores.len() as f32;
 
-        if let Ok(mut scores) = self.output_scores.lock() {
+        if let Some(mut scores) = lock(&self.output_scores) {
             *scores = Some((channel_scores, final_ssim));
         }
 
@@ -191,7 +223,7 @@ impl OperationsTrait for SsimDetection {
     }
 
     fn printable_result(&self) -> Option<String> {
-        if let Ok(guard) = self.output_scores.lock() {
+        if let Some(guard) = lock(&self.output_scores) {
             if let Some((channels, global)) = &*guard {
                 // Calculate decibels: dB = -10 * log10(1 - SSIM)
                 let db = if *global >= 1.0 { 100.0 } else { -10.0 * (1.0 - global).log10() };

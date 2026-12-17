@@ -55,6 +55,8 @@ pub trait NumOps<T> {
     /// using an `as` cast
     fn from_i32(x: i32) -> T;
 
+    /// Convert an i64 to type T
+    /// using an `as` cast
     fn from_i64(x: i64) -> T;
 
     /// Convert an u64 to type T
@@ -76,6 +78,7 @@ pub trait NumOps<T> {
     /// Returns `1` representation as type T
     fn one() -> T;
 
+    /// Clamp this value to `min..=max`.
     fn zclamp(self, min: T, max: T) -> T;
 
     /// Return this as number casted
@@ -90,8 +93,12 @@ pub trait NumOps<T> {
     /// f32
     fn to_f32(self) -> f32;
 
+    /// Return this number casted to
+    /// i32
     fn to_i32(self) -> i32;
 
+    /// Return this number casted to
+    /// i64
     fn to_i64(self) -> i64;
 }
 

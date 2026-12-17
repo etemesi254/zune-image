@@ -17,6 +17,10 @@ libheif = ["dep:libheif-rs"]
 libheif-rs = { version = "2.6", default-features = false, features = ["v1_17"], optional = true }
 
 [dev-dependencies]
+# GIF benchmarks
+zune-gif = { path = "../crates/zune-gif" }
+gif = "0.14"
+
 # QOI benchmarks
 zune-qoi = { path = "../crates/zune-qoi" }
 rapid-qoi = "0.6.1"
@@ -24,11 +28,11 @@ rapid-qoi = "0.6.1"
 # deflate benchmarks
 flate2 = { version = "1.0.25", default-features = false }
 libdeflater = "1.19.0"
+fdeflate = "0.3.7"
 zune-inflate = { path = "../crates/zune-inflate" }
 
 # png benchmarks
-png = { version = "0.18.0-rc.3" }
-spng = { version = "0.1.0" }
+png = { version = "0.18.1" }
 zune-png = { path = "../crates/zune-png" }
 
 # JPEG benchmarks
@@ -43,7 +47,7 @@ heic = { version = "0.1.6", features = ["parallel"] }
 #other format
 zune-image = { path = "../crates/zune-image", features = ["all"] }
 zune-hdr = { path = "../crates/zune-hdr" }
-image = { version = "0.25.10", default-features = false, features = ["bmp", "hdr", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "hdr", "jpeg", "gif"] }
 zune-imageprocs = { path = "../crates/zune-imageprocs" }
 
 # VIPS
@@ -67,9 +71,21 @@ harness = false
 name = "decode_inflate"
 harness = false
 
+[[bench]]
+name = "encode_deflate"
+harness = false
+
 
 [[bench]]
 name = "decode_png"
+harness = false
+
+[[bench]]
+name = "decode_gif"
+harness = false
+
+[[bench]]
+name = "encode_gif"
 harness = false
 
 [[bench]]

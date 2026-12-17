@@ -214,8 +214,8 @@ where
     /// data as a flat `Vec<u8>` without enforcing a specific interpretation of
     /// bit depth or endianness beyond what is produced internally.
     ///
-    /// Internally, this allocates a buffer of size [`required_len`] and delegates
-    /// decoding to [`decode_into`].
+    /// Internally, this allocates a buffer of size [`required_len`](Self::required_len) and delegates
+    /// decoding to [`decode_into`](Self::decode_into).
     ///
     /// # Returns
     ///
@@ -223,7 +223,7 @@ where
     /// - `Err(_)` if decoding fails
     ///
     /// The returned buffer:
-    /// - Has length exactly equal to [`required_len`]
+    /// - Has length exactly equal to [`required_len`](Self::required_len)
     /// - Is interleaved by channel (e.g. RGBA RGBA ...)
     /// - Uses:
     ///   - 1 byte per channel for 8-bit images
@@ -239,7 +239,7 @@ where
     /// # Notes
     ///
     /// - This function performs a heap allocation. For allocation-free decoding,
-    ///   use [`decode_into`].
+    ///   use [`decode_into`](Self::decode_into).
     /// - If an alpha channel is present, white matte is removed during decoding.
     /// - Headers are decoded automatically if not already processed.
     ///
@@ -268,7 +268,7 @@ where
     }
     /// Returns the exact number of bytes required to hold the decoded image data.
     ///
-    /// This value can be used to preallocate a buffer for [`decode_into`].
+    /// This value can be used to preallocate a buffer for [`decode_into`](Self::decode_into).
     ///
     /// The size is computed as:
     /// `width * height * channel_count * bytes_per_sample`
@@ -301,7 +301,7 @@ where
     ///
     /// # Notes
     ///
-    /// - The returned size is the exact number of bytes written by [`decode_into`]
+    /// - The returned size is the exact number of bytes written by [`decode_into`](Self::decode_into)
     ///   on success.
     /// - The output layout is interleaved by channel (e.g. RGBA RGBA ...).
     /// - No padding or alignment bytes are included.
@@ -331,7 +331,7 @@ where
     ///
     /// This function writes decoded pixel data into `output` without allocating.
     /// The caller is responsible for providing a buffer large enough to hold
-    /// the result (see [`required_len`]).
+    /// the result (see [`required_len`](Self::required_len)).
     ///
     /// # Parameters
     ///
@@ -340,7 +340,7 @@ where
     /// # Returns
     ///
     /// The number of bytes written into `output` on success.
-    /// This will always equal [`required_len`] if the call succeeds.
+    /// This will always equal [`required_len`](Self::required_len) if the call succeeds.
     ///
     /// # Errors
     ///
@@ -355,7 +355,7 @@ where
     /// The buffer must be at least:
     /// `width * height * channel_count * bytes_per_sample` bytes long.
     ///
-    /// You can obtain this size via [`required_len`].
+    /// You can obtain this size via [`required_len`](Self::required_len).
     ///
     /// # Output Format
     ///
@@ -492,7 +492,7 @@ where
     /// Decodes the image into a typed pixel buffer.
     ///
     /// This is the high-level decoding API. It interprets the raw byte output
-    /// from [`decode_raw`] and converts it into a typed representation based
+    /// from [`decode_raw`](Self::decode_raw) and converts it into a typed representation based
     /// on the image bit depth.
     ///
     /// # Returns
@@ -519,7 +519,7 @@ where
     /// - For 16-bit images, this performs an additional conversion pass
     ///   from `Vec<u8>` to `Vec<u16>`.
     /// - If you need raw access or want to avoid the conversion cost,
-    ///   use [`decode_raw`] or [`decode_into`] instead.
+    ///   use [`decode_raw`](Self::decode_raw) or [`decode_into`](Self::decode_into) instead.
     ///
     /// # Examples
     ///

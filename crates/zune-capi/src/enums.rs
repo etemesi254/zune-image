@@ -32,7 +32,9 @@ pub enum ZImageFormat {
     /// Radiance HDR decoder
     ZilHDR,
     /// Windows Bitmap Files
-    ZilBMP
+    ZilBMP,
+    /// Graphics Interchange Format
+    ZilGIF
 }
 
 impl ZImageFormat {
@@ -48,6 +50,7 @@ impl ZImageFormat {
             ZImageFormat::ZilJPEG_XL => ImageFormat::JPEG_XL,
             ZImageFormat::ZilHDR => ImageFormat::HDR,
             ZImageFormat::ZilBMP => ImageFormat::BMP,
+            ZImageFormat::ZilGIF => ImageFormat::GIF,
             _ => ImageFormat::Unknown
         }
     }
@@ -64,6 +67,7 @@ impl From<ImageFormat> for ZImageFormat {
             ImageFormat::JPEG_XL => ZImageFormat::ZilJPEG_XL,
             ImageFormat::HDR => ZImageFormat::ZilHDR,
             ImageFormat::BMP => ZImageFormat::ZilBMP,
+            ImageFormat::GIF => ZImageFormat::ZilGIF,
             _ => ZImageFormat::ZilUnknownFormat
         }
     }

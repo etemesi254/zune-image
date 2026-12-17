@@ -27,6 +27,79 @@ fn main()->Result<(),DecoderErrors> {
 The decoder supports more manipulations via `DecoderOptions`,
 see additional documentation in the library.
 
+## Goals
+
+The implementation aims to have the following goals achieved,
+in order of importance
+
+1. Safety - Do not segfault on errors or invalid input. Panics are okay, but
+   should be fixed when reported. `unsafe` is only used for SIMD intrinsics,
+   and can be turned off entirely both at compile time and at runtime.
+2. Speed - Get the data as quickly as possible, which means
+    1. Platform intrinsics code where justifiable
+    2. Carefully written platform independent code that allows the
+       compiler to vectorize it.
+    3. Regression tests.
+    4. Watch the memory usage of the program
+3. Usability - Provide utility functions like different color conversions functions.
+
+## Non-Goals
+
+- Bit identical results with libjpeg/libjpeg-turbo will never be an aim of this library.
+  Jpeg is a lossy format with very few parts specified by the standard
+  (i.e it doesn't give a reference upsampling and color conversion algorithm)
+
+## Features
+
+- [x] A Pretty fast 8*8 integer IDCT.
+- [x] Fast Huffman Decoding
+- [x] Fast color convert functions.
+- [x] Support for extended colorspaces like GrayScale and RGBA
+- [X] Single-threaded decoding.
+- [X] Support for four component JPEGs, and esoteric color schemes like CYMK
+- [X] Support for `no_std`
+- [X] BGR/BGRA decoding support.
+
+## Crate Features
+
+| feature | on  | Capabilities                                                                                |
+|---------|-----|---------------------------------------------------------------------------------------------|
+| `x86`   | yes | Enables `x86` specific instructions, specifically `avx` and `sse` for accelerated decoding. |
+| `std`   | yes | Enable linking to the `std` crate                                                           |
+| `arith` | no  | Enable decoding of images using arithmetic coding for coefficients                          |
+
+Note that the `x86` features are automatically disabled on platforms that aren't x86 during compile
+time hence there is no need to disable them explicitly if you are targeting such a platform.
+
+## Using in a `no_std` environment
+
+The crate can be used in a `no_std` environment with the `alloc` feature.
+
+But one is required to link to a working allocator for whatever environment the decoder
+will be running on
+
+## Debug vs release
+
+The decoder heavily relies on platform specific intrinsics, namely AVX2 and SSE to gain speed-ups in decoding,
+but they [perform poorly](https://godbolt.org/z/vPq57z13b) in debug builds. To get reasonable performance even
+when compiling your program in debug mode, add this to your `Cargo.toml`:
+
+```toml
+# `zune-jpeg` package will be always built with optimizations
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+```
+
+## Benchmarks
+
+The library tries to be at fast as [libjpeg-turbo] while being as safe as possible.
+Platform specific intrinsics help get speed up intensive operations ensuring we can almost
+match [libjpeg-turbo] speeds but speeds are always +- 10 ms of this library.
+
+For more up-to-date benchmarks, see the online repo with
+benchmarks [here](https://etemesi254.github.io/assets/criterion/report/index.html)
+
+
 ### Chroma reconstruction
 
 Full-size output uses native-compatible fancy chroma reconstruction. For
@@ -72,6 +145,69 @@ The `scaled_decode` example writes packed RGB bytes to stdout:
 ```sh
 cargo run -p zune-jpeg --example scaled_decode -- image.jpg 2 > image.rgb
 ```
+
+### Lossless JPEG
+
+`decode()` and `decode_into()` support original predictive JPEG with 8-bit
+grayscale or three-component, full-resolution interleaved YCbCr or RGB. Huffman coding
+(SOF3) is always available; arithmetic coding (SOF11) requires the existing
+`arith` feature. This is not JPEG-LS or JPEG 2000.
+
+All seven predictors, point transforms 0 through 7, entropy byte stuffing and
+row-aligned restart intervals are supported. Each component has independent
+prediction history. Scan order and entropy table selectors are respected;
+arithmetic probability contexts are shared by conditioning selector, with
+lossless-specific horizontal/vertical residual classification and DAC defaults.
+Restart markers reset both prediction and arithmetic adaptation.
+
+Configure `ColorSpace::YCbCr` for exact reconstructed color component samples in
+SOF order, with a packed row stride of `width * 3`, or `ColorSpace::Luma` for Y.
+RGB/BGR and opaque-alpha variants use the crate's existing color conversion
+contract; component-lossless coding does not make that conversion reversible.
+Samples are reconstructed directly, without quantization, IDCT or minification.
+
+For RGB input, including Adobe APP14 ColorTransform=0 frames, RGB/BGR and
+RGBA/BGRA output preserve the reconstructed component samples with the requested
+channel order and opaque alpha. RGB-to-YCbCr/Luma/LumaA conversion is unsupported
+and returns an error before writing output.
+
+Color frames must use 1x1 sampling and one scan containing all three components.
+Split/non-interleaved scans, sampled color, lossless CMYK/YCCK, other
+precisions, DNL height discovery, reduced-IDCT output, raw planar output and scanline output remain
+unsupported and return errors. Existing grayscale frame-sampling behavior and
+header-only inspection are unchanged. Ordinary DCT interfaces are unaffected.
+
+Missing lossless entropy is an error, not synthesized pixel data, including in
+non-strict mode. Recoverable physical EOF can be retried on the same decoder and
+buffer; decoding replays from scan start and reports only complete rows as
+stable output. A complete sample scan without EOI is accepted in non-strict,
+non-incremental mode, as for the existing decoder.
+
+### Malformed baseline Huffman input
+
+Non-strict baseline Huffman decoding recovers an invalid canonical code by
+consuming 17 bits and substituting symbol zero. This preserves the DC predictor
+or ends an AC block without discarding coefficients already decoded.
+Strict mode continues to reject invalid codes.
+An unknown marker inside the entropy data ends the scan: non-strict decoding
+returns the image decoded up to that point, and strict mode returns an error.
+
+A prefetched EOI does not discard usable buffered bits. When entropy actually
+runs out, decoding completes that MCU and reconstructs subsequent missing MCUs
+from zero coefficients, including the remainder of the current row. Neutral
+output uses the configured colorspace conversion and opaque alpha semantics.
+For known-height, non-DNL single scans containing all components, the missing
+tail does not run entropy decoding or IDCT for synthetic MCUs; packed 4:4:4
+tails are filled directly in bounded output chunks.
+
+This is deliberate best-effort compatibility, not a uniquely correct
+interpretation of damaged entropy. Physical EOF on growing input remains
+retryable and is distinct from a final EOI. Progressive Huffman error policy,
+restart handling and DNL barriers remain separate.
+
+Packed RGB/BGR and alpha variants retain native 16-bit YCbCr coefficient
+precision and half-up rounding across scalar and SIMD paths. Chroma
+interpolation, edge handling and output scaling are unchanged.
 
 ### Incremental input
 
@@ -197,78 +333,6 @@ changing options clears the signal. Pull completion remains sticky until a new
 sequence starts.
 Progressive raw suspension replays scans from the start rather than retaining
 fine checkpoints, avoiding full coefficient-plane clones.
-
-## Goals
-
-The implementation aims to have the following goals achieved,
-in order of importance
-
-1. Safety - Do not segfault on errors or invalid input. Panics are okay, but
-   should be fixed when reported. `unsafe` is only used for SIMD intrinsics,
-   and can be turned off entirely both at compile time and at runtime.
-2. Speed - Get the data as quickly as possible, which means
-    1. Platform intrinsics code where justifiable
-    2. Carefully written platform independent code that allows the
-       compiler to vectorize it.
-    3. Regression tests.
-    4. Watch the memory usage of the program
-3. Usability - Provide utility functions like different color conversions functions.
-
-## Non-Goals
-
-- Bit identical results with libjpeg/libjpeg-turbo will never be an aim of this library.
-  Jpeg is a lossy format with very few parts specified by the standard
-  (i.e it doesn't give a reference upsampling and color conversion algorithm)
-
-## Features
-
-- [x] A Pretty fast 8*8 integer IDCT.
-- [x] Fast Huffman Decoding
-- [x] Fast color convert functions.
-- [x] Support for extended colorspaces like GrayScale and RGBA
-- [X] Single-threaded decoding.
-- [X] Support for four component JPEGs, and esoteric color schemes like CYMK
-- [X] Support for `no_std`
-- [X] BGR/BGRA decoding support.
-
-## Crate Features
-
-| feature | on  | Capabilities                                                                                |
-|---------|-----|---------------------------------------------------------------------------------------------|
-| `x86`   | yes | Enables `x86` specific instructions, specifically `avx` and `sse` for accelerated decoding. |
-| `std`   | yes | Enable linking to the `std` crate                                                           |
-| `arith` | no  | Enable decoding of images using arithmetic coding for coefficients                          |
-
-Note that the `x86` features are automatically disabled on platforms that aren't x86 during compile
-time hence there is no need to disable them explicitly if you are targeting such a platform.
-
-## Using in a `no_std` environment
-
-The crate can be used in a `no_std` environment with the `alloc` feature.
-
-But one is required to link to a working allocator for whatever environment the decoder
-will be running on
-
-## Debug vs release
-
-The decoder heavily relies on platform specific intrinsics, namely AVX2 and SSE to gain speed-ups in decoding,
-but they [perform poorly](https://godbolt.org/z/vPq57z13b) in debug builds. To get reasonable performance even
-when compiling your program in debug mode, add this to your `Cargo.toml`:
-
-```toml
-# `zune-jpeg` package will be always built with optimizations
-[profile.dev.package.zune-jpeg]
-opt-level = 3
-```
-
-## Benchmarks
-
-The library tries to be at fast as [libjpeg-turbo] while being as safe as possible.
-Platform specific intrinsics help get speed up intensive operations ensuring we can almost
-match [libjpeg-turbo] speeds but speeds are always +- 10 ms of this library.
-
-For more up-to-date benchmarks, see the online repo with
-benchmarks [here](https://etemesi254.github.io/assets/criterion/report/index.html)
 
 
 [libjpeg-turbo]:https://github.com/libjpeg-turbo/libjpeg-turbo/

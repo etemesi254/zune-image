@@ -15,7 +15,7 @@
 //! pixel = max_value-pixel
 //! ```
 
-use std::ops::Sub;
+use core::ops::Sub;
 
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -73,6 +73,11 @@ impl Invert {
 }
 
 impl OperationsTrait for Invert {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Invert"
     }
@@ -129,7 +134,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use core::num::NonZeroU32;
 
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;

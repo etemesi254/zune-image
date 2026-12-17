@@ -1,16 +1,24 @@
 [package]
 name = "zune-gif"
-version = "0.5.0-rc0"
+version = "0.5.0"
 rust-version = "1.87.0"
 edition = "2021"
+authors = ["caleb <etemesicaleb@gmail.com>"]
 repository = "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-gif"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
+license = "MIT OR Apache-2.0 OR Zlib"
+keywords = ["gif", "gif-decoder", "gif-encoder", "decoder", "encoder"]
+categories = ["multimedia::images"]
+exclude = ["/tests/*", "fuzz/*"]
+description = "A fast GIF decoder and encoder, with animation support"
 
 [features]
+std = ["zune-core/std"]
 log = ["zune-core/log"]
+default = ["std"]
 
 [dependencies]
-zune-core = { version = "0.5.0-rc0", path = "../zune-core", default-features = false }
+zune-core = { version = "^0.5.4", path = "../zune-core", default-features = false }
 
+[dev-dependencies]
+# reference decoder for differential tests
+gif = "0.14"

@@ -19,10 +19,10 @@
 //! as separate bit depths.
 //! All are seen as u8 to it with the only difference being the latter is twice as big as the former.
 //!
-use std::alloc::{alloc_zeroed, dealloc, realloc, Layout};
-use std::any::TypeId;
-use std::fmt::{Debug, Formatter};
-use std::mem::size_of;
+use alloc::alloc::{alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout};
+use core::any::TypeId;
+use core::fmt::{Debug, Formatter};
+use core::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
 use zune_core::bit_depth::BitType;
@@ -50,16 +50,20 @@ pub enum ChannelErrors {
     /// Indicating that we are trying to align the channel data to something
     /// that does not evenly divide it
     UnevenLength(usize, usize),
+    /// The channel was read as a different type than it stores:
+    /// `(stored, requested)` or `(found, expected)`
     DifferentType(TypeId, TypeId),
-    /// The buffer aligned will not fit the interleave
+    /// The output buffer is too small for the data
     BufferTooSmall {
+        /// The bytes needed
         expected: usize,
+        /// The bytes available
         actual: usize,
     },
 }
 
 impl Debug for ChannelErrors {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             ChannelErrors::UnalignedPointer(expected, found) => {
                 write!(f, "Channel pointer {expected} is not aligned to {found}")
@@ -162,11 +166,11 @@ impl PartialEq for Channel {
 }
 
 impl Debug for Channel {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         // safety.
         // all types can alias u8,
         // length points to the length spanning the ptr
-        let slice = unsafe { std::slice::from_raw_parts(self.ptr, self.length) };
+        let slice = unsafe { core::slice::from_raw_parts(self.ptr, self.length) };
         writeln!(f, "raw_bytes: {slice:?}")
     }
 }
@@ -222,20 +226,33 @@ impl Channel {
     /// It is not unsafe to call this, it's just left as unsafe
     /// to remind one to be careful of what they are doing
     unsafe fn alloc(size: usize) -> (*mut u8, Layout) {
-        let layout = Layout::from_size_align(size, MIN_ALIGNMENT).unwrap();
+        let layout = Self::layout_for(size);
         // Safety
-        //  alloc zeroed == alloc + std::mem::zeroed()
+        //  alloc zeroed == alloc + core::mem::zeroed()
         // and we are bound by the zeroed trait, hence we are sure that
         // for whatever type we are going to allocate for,
         // it can be represented with a bit-representation of zero.
-        unsafe { (alloc_zeroed(layout), layout) }
+        //
+        // layout_for never returns a zero sized layout
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            handle_alloc_error(layout);
+        }
+        (ptr, layout)
+    }
+    /// The layout used to store `size` bytes
+    ///
+    /// Allocating zero bytes is undefined behaviour for the global allocator,
+    /// so an empty channel still allocates one byte.
+    fn layout_for(size: usize) -> Layout {
+        Layout::from_size_align(size.max(1), MIN_ALIGNMENT).unwrap()
     }
     /// Reallocate the pointer in place increasing
     /// it's capacity
     ///
     /// # Safety
     ///
-    /// See [`GlobalAlloc::realloc`].
+    /// See [`GlobalAlloc::realloc`](alloc::alloc::GlobalAlloc::realloc).
     ///
     /// From above these are the only concerns
     ///
@@ -245,18 +262,24 @@ impl Channel {
     ///   does not overflow `isize` (i.e., the rounded value must be less than or
     ///   equal to `isize::MAX`).
     pub unsafe fn realloc(&mut self, new_size: usize) {
-        self.ptr = unsafe { realloc(self.ptr, self.layout, new_size) };
+        let new_layout = Self::layout_for(new_size);
+        // self.layout is the layout of the current allocation,
+        // and new_layout.size() is never zero
+        let ptr = unsafe { realloc(self.ptr, self.layout, new_layout.size()) };
+        if ptr.is_null() {
+            handle_alloc_error(new_layout);
+        }
+        self.ptr = ptr;
+        // the next realloc/dealloc must use the layout of this allocation
+        self.layout = new_layout;
         // set capacity to be new size
         self.capacity = new_size;
     }
     /// Deallocate storage allocated for this channel
     unsafe fn dealloc(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, MIN_ALIGNMENT).unwrap();
-
         // safety
-        // - The same layout alignment we used for alloc is the same we are using for
-        //  dealloc
-        unsafe { dealloc(self.ptr, layout) };
+        // - self.layout is the layout the current allocation was made with
+        unsafe { dealloc(self.ptr, self.layout) };
     }
 
     /// Create a new channel
@@ -335,7 +358,7 @@ impl Channel {
     ///
     /// # Example
     /// ```
-    /// use std::any::{Any, TypeId};
+    /// use core::any::{Any, TypeId};
     /// use zune_image::channel::Channel;
     /// let channel = Channel::new::<u8>();
     ///
@@ -346,6 +369,7 @@ impl Channel {
     }
     /// Get the size of the item in the channel
     /// (kind of works)
+    #[cfg_attr(not(feature = "threads"), allow(dead_code))]
     pub(crate) fn size_of(&self) -> usize {
         self.size_of
     }
@@ -489,7 +513,7 @@ impl Channel {
     /// Reinterpret a slice of `&[u8]` to another type
     ///
     ///  # Safety
-    /// - Invariants for [`std::slice::from_raw_parts`] should be upheld
+    /// - Invariants for [`core::slice::from_raw_parts`] should be upheld
     /// - There should be no sloppy bytes at the end of the memory location
     ///
     /// # Returns
@@ -501,7 +525,7 @@ impl Channel {
             //  well aligned: You cannot have u8 having bad alignment as the least bit denomination
             // of alignment is a byte and u8==1 byte
             //
-            let new_slice = std::slice::from_raw_parts_mut::<u8>(self.ptr, self.length);
+            let new_slice = core::slice::from_raw_parts_mut::<u8>(self.ptr, self.length);
 
             let (a, b, c) = new_slice.align_to();
 
@@ -521,7 +545,7 @@ impl Channel {
         //  validity: We own the data
         //  well aligned: You cannot have u8 having bad alignment
         //
-        let new_slice = unsafe { std::slice::from_raw_parts_mut::<u8>(self.ptr, self.length) };
+        let new_slice = unsafe { core::slice::from_raw_parts_mut::<u8>(self.ptr, self.length) };
 
         let (a, b, c) = bytemuck::pod_align_to_mut(new_slice);
 
@@ -555,10 +579,15 @@ impl Channel {
         let size = core::mem::size_of::<T>(); // compile time
 
         if !self.has_capacity(size) {
+            // grow by 3/2, but never to less than what we need to store this element,
+            // a small capacity (e.g. 0 or 1 bytes) would otherwise not grow at all
+            let needed = self
+                .length
+                .checked_add(size)
+                .expect("Channel length overflowed usize");
+            let new_capacity = (self.capacity.saturating_mul(3) / 2).max(needed);
             unsafe {
-                // extend
-                // use 3/2 formula
-                self.realloc(self.capacity.saturating_mul(size.saturating_mul(3)) / 2);
+                self.realloc(new_capacity);
             }
         }
         // safety:
@@ -637,7 +666,7 @@ impl Channel {
     /// This is unsafe just as a remainder that the memory is just
     /// a bag of bytes and may not be just `&[u8]`.
     pub unsafe fn alias(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, self.length) }
+        unsafe { core::slice::from_raw_parts(self.ptr, self.length) }
     }
 
     /// Return the raw memory layout of the channel as `mut &[u8]`
@@ -646,7 +675,7 @@ impl Channel {
     /// This is unsafe just as a remainder that the memory is just
     /// a bag of bytes and may not be just `mut &[u8]`.
     pub unsafe fn alias_mut(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.length) }
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.length) }
     }
 }
 
@@ -684,6 +713,46 @@ mod tests {
         ch.push(70_u16);
         let expected = [70_u16];
         assert_eq!(ch.reinterpret_as::<u16>().unwrap(), expected);
+    }
+
+    /// Pushing into a channel whose capacity is too small to grow
+    /// by the 3/2 factor must still make room for the element
+    #[test]
+    fn test_push_grows_small_capacity() {
+        let mut ch = Channel::new_with_length::<u8>(1);
+        assert_eq!(ch.capacity(), 1);
+        ch.push(7_u8);
+        ch.push(8_u8);
+        assert!(ch.capacity() >= ch.len());
+        assert_eq!(ch.reinterpret_as::<u8>().unwrap(), &[0, 7, 8]);
+
+        let mut ch = Channel::new_with_capacity::<u32>(1);
+        ch.push(u32::MAX);
+        ch.push(1_u32);
+        assert!(ch.capacity() >= ch.len());
+        assert_eq!(ch.reinterpret_as::<u32>().unwrap(), &[u32::MAX, 1]);
+    }
+
+    /// Data must survive more than one reallocation
+    #[test]
+    fn test_extend_keeps_data_across_reallocations() {
+        let mut ch = Channel::new_with_capacity::<u8>(16);
+        let data: alloc::vec::Vec<u8> = (0..=255).cycle().take(1100).collect();
+        ch.extend(&data[..100]);
+        ch.extend(&data[100..]);
+        assert!(ch.capacity() >= ch.len());
+        assert_eq!(ch.reinterpret_as::<u8>().unwrap(), &data[..]);
+    }
+
+    /// Empty channels can be created, cloned and dropped
+    #[test]
+    fn test_empty_channel() {
+        let mut ch = Channel::new_with_length::<u8>(0);
+        assert!(ch.is_empty());
+        let ch2 = ch.clone();
+        assert_eq!(ch, ch2);
+        ch.push(1_u8);
+        assert_eq!(ch.reinterpret_as::<u8>().unwrap(), &[1]);
     }
 
     #[test]

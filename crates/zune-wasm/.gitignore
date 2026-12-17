@@ -1,0 +1,4 @@
+# wasm-pack and wasm-bindgen output
+/pkg
+/pkg-*
+/node_modules

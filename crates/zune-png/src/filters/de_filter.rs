@@ -14,26 +14,24 @@ pub fn handle_avg(
     if raw.len() < components || current.len() < components {
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    // compiled for neon, so the CPU has it; no run-time check, which needs std
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        use std::arch::is_aarch64_feature_detected;
-        if is_aarch64_feature_detected!("neon") {
-            unsafe {
-                match components {
-                    3 => {
-                        return crate::filters::neon::defilter_avg_neon::<3>(prev_row, raw, current)
-                    }
-                    4 => {
-                        return crate::filters::neon::defilter_avg_neon::<4>(prev_row, raw, current)
-                    }
-                    6 => {
-                        return crate::filters::neon::defilter_avg_neon::<6>(prev_row, raw, current)
-                    }
-                    8 => {
-                        return crate::filters::neon::defilter_avg_neon::<8>(prev_row, raw, current)
-                    }
-                    _ => (),
+        unsafe {
+            match components {
+                3 => {
+                    return crate::filters::neon::defilter_avg_neon::<3>(prev_row, raw, current)
                 }
+                4 => {
+                    return crate::filters::neon::defilter_avg_neon::<4>(prev_row, raw, current)
+                }
+                6 => {
+                    return crate::filters::neon::defilter_avg_neon::<6>(prev_row, raw, current)
+                }
+                8 => {
+                    return crate::filters::neon::defilter_avg_neon::<8>(prev_row, raw, current)
+                }
+                _ => (),
             }
         }
     }
@@ -50,7 +48,7 @@ pub fn handle_avg(
     }
 
     #[cfg(feature = "sse")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         // use sse features where applicable
         if use_sse4 {
@@ -108,24 +106,21 @@ pub fn handle_sub(raw: &[u8], current: &mut [u8], components: usize, use_sse2: b
             _ => (),
         }
     }
-    #[cfg(all(target_arch = "aarch64", feature = "std"))]
+    // compiled for neon, so the CPU has it; no run-time check, which needs std
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
-        use std::arch::is_aarch64_feature_detected;
-
-        if is_aarch64_feature_detected!("neon") {
-            unsafe {
-                match components {
-                    3 => return crate::filters::neon::de_filter_sub_neon::<3>(raw, current),
-                    4 => return crate::filters::neon::de_filter_sub_neon::<4>(raw, current),
-                    6 => return crate::filters::neon::de_filter_sub_neon::<6>(raw, current),
-                    8 => return crate::filters::neon::de_filter_sub_neon::<8>(raw, current),
-                    _ => (),
-                }
+        unsafe {
+            match components {
+                3 => return crate::filters::neon::de_filter_sub_neon::<3>(raw, current),
+                4 => return crate::filters::neon::de_filter_sub_neon::<4>(raw, current),
+                6 => return crate::filters::neon::de_filter_sub_neon::<6>(raw, current),
+                8 => return crate::filters::neon::de_filter_sub_neon::<8>(raw, current),
+                _ => (),
             }
         }
     }
     #[cfg(feature = "sse")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         if use_sse2 {
             match components {
@@ -154,7 +149,7 @@ pub fn handle_paeth(
     prev_row: &[u8], raw: &[u8], current: &mut [u8], components: usize, use_sse4: bool,
 ) {
     #[cfg(feature = "sse")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
         if use_sse4 {
             match components {

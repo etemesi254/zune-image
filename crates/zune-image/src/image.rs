@@ -4,19 +4,22 @@
  * This software is free software; You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-//! This module represents a single image, an image can consists of one or more
+//! The [`Image`] type.
 //!
-//! And that's how we represent images.
-//! Fully supported bit depths are 8 and 16 and float 32 which are expected to be in the range between 0.0 and 1.0,
-//! see [channel](crate::channel) documentation for how that happens
+//! An image is one or more [frames](crate::frame::Frame) (more than one means it is
+//! animated), each holding one [channel](crate::channel::Channel) per color
+//! component, plus [metadata](crate::metadata::ImageMetadata). Samples are `u8`,
+//! `u16` or `f32`; `f32` samples are expected to be between `0.0` and `1.0`.
 //!
-use std::fmt::Debug;
-use std::mem::size_of;
+use crate::prelude::*;
+use core::fmt::Debug;
+use core::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
 
+use crate::channel_mask::ChannelMask;
 use crate::channel::{Channel, ChannelErrors};
 use crate::colors::Color;
 use crate::core_filters::colorspace::ColorspaceConv;
@@ -30,7 +33,15 @@ use crate::traits::{OperationsTrait, ZuneInts};
 /// Maximum supported color channels
 pub const MAX_CHANNELS: usize = 4;
 
-/// Represents a single image
+/// An image: still or animated, any colorspace, 8 bit, 16 bit or `f32`.
+///
+/// Pixels are stored planar, one buffer per channel, see the
+/// [module documentation](self). Create images by decoding
+/// ([`Image::open`], [`Image::read`]), from pixels ([`Image::from_u8`],
+/// [`Image::from_fn`], [`Image::fill`]), or from channels ([`Image::new`]).
+///
+/// Two images are equal (`==`) when their pixels are equal; metadata is not
+/// compared.
 #[derive(Clone)]
 pub struct Image {
     // background color to use for operations, set as white
@@ -38,6 +49,8 @@ pub struct Image {
     pub(crate) background_color: Color,
     pub(crate) frames: Vec<Frame>,
     pub(crate) metadata: ImageMetadata,
+    // channels operations may change, like ImageMagick's `-channel`
+    pub(crate) channel_mask: ChannelMask,
 }
 
 impl PartialEq<Self> for Image {
@@ -68,6 +81,7 @@ impl Image {
             frames: vec![Frame::new(channels)],
             background_color: Color::white(),
             metadata: meta,
+            channel_mask: ChannelMask::ALL,
         }
     }
     /// Create an image from multiple frames.
@@ -85,6 +99,7 @@ impl Image {
             frames,
             metadata: meta,
             background_color: Color::white(),
+            channel_mask: ChannelMask::ALL,
         }
     }
 
@@ -166,12 +181,29 @@ impl Image {
     ///
     /// This gives mutable access to the chanel data allowing
     /// single or multithreaded manipulation of images
+    ///
+    /// Only channels selected by the [channel mask](Self::channel_mask) are returned.
     pub fn channels_mut(&mut self, ignore_alpha: bool) -> Vec<&mut Channel> {
         let colorspace = self.colorspace();
-
+        if self.channel_mask.is_all() {
+            return self
+                .frames_mut()
+                .iter_mut()
+                .flat_map(|x| x.channels_mut(colorspace, ignore_alpha))
+                .collect();
+        }
+        let selected = self.masked_channel_indices(ignore_alpha);
         self.frames_mut()
             .iter_mut()
-            .flat_map(|x| x.channels_mut(colorspace, ignore_alpha))
+            .flat_map(|frame| {
+                frame
+                    .channels_vec()
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(i, _)| selected.contains(i))
+                    .map(|(_, c)| c)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
     /// Get the colorspace this image is stored
@@ -179,9 +211,22 @@ impl Image {
     pub const fn colorspace(&self) -> ColorSpace {
         self.metadata.colorspace
     }
-    /// Flatten channels in this image.
+    /// Interleave the channels of every frame: one `Vec` per frame, laid out
+    /// `RGBRGB...` (in the order of the colorspace's channels).
     ///
-    /// Flatten can be used to interleave all channels into one vector
+    /// # Panics
+    /// If `T` does not match the image depth (`u8`, `u16` or `f32`). Use
+    /// [`flatten_to_u8`](Self::flatten_to_u8) or
+    /// [`flatten_to_u16`](Self::flatten_to_u16) to convert while flattening.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::from_u8(&[1, 2, 3, 4, 5, 6], 2, 1, ColorSpace::RGB);
+    /// assert_eq!(image.flatten_frames::<u8>(), vec![vec![1, 2, 3, 4, 5, 6]]);
+    /// ```
     pub fn flatten_frames<T: Default + Copy + 'static + Pod>(&self) -> Vec<Vec<T>> {
         //
         assert_eq!(self.metadata.depth().size_of(), size_of::<T>());
@@ -208,10 +253,8 @@ impl Image {
             todo!("Unimplemented")
         }
     }
-    /// Flatten every channel of every frame into a `Vec<Vec<u8>>`.
-    ///
-    /// Each inner `Vec<u8>` corresponds to one channel (in channel order),
-    /// and contains every pixel in that channel laid out in row-major order.
+    /// Interleave every frame into 8 bit samples: one `Vec` per frame, laid out
+    /// `RGBRGB...` as in [`flatten_frames`](Self::flatten_frames).
     ///
     /// If the image is already 8-bit the channel data is copied directly.
     /// Otherwise the image is cloned and converted to 8-bit before flattening;
@@ -240,10 +283,8 @@ impl Image {
             im_clone.flatten_frames::<u8>()
         }
     }
-    /// Flatten every channel of every frame into a `Vec<Vec<u16>>`.
-    ///
-    /// Each inner `Vec<u16>` corresponds to one channel (in channel order),
-    /// and contains every pixel in that channel laid out in row-major order.
+    /// Interleave every frame into 16 bit samples: one `Vec` per frame, laid out
+    /// `RGBRGB...` as in [`flatten_frames`](Self::flatten_frames).
     ///
     /// If the image is already 16-bit the channel data is copied directly.
     /// Otherwise the image is cloned and converted to 16-bit before flattening;
@@ -347,15 +388,16 @@ impl Image {
     ///
     /// The image width , height and colorspace need to be specified
     ///
-    /// The function will receive two parameters, the first is the current x offset and y offset
-    /// and for each it's expected to return  an array with `MAX_CHANNELS`
+    /// `func` is called once per pixel with the row (`y`), the column (`x`) and a
+    /// pixel array to fill in; only the first `colorspace.num_components()` entries
+    /// of the array are used.
     ///
     /// # Arguments
     ///  - width : The width of the new image
     ///  - height: The height of the new image
     ///  - colorspace: The new colorspace of the image
     ///  - func: A function which will be called for every pixel position
-    ///    the function is supposed to return pixels for that position
+    ///    and writes the pixel for that position
     ///      - y: The position in the y-axis, starts at 0, ends at image height
     ///      - x: The position in the x-axis, starts at 0, ends at image width
     ///      - pixels: A mutable region where you can write pixels to. The results
@@ -383,7 +425,7 @@ impl Image {
     /// }
     /// let img  = Image::from_fn(30,20,ColorSpace::Luma,linear_gradient);
     /// ```
-    /// We only set one element in our array but need to return an array with
+    /// We only set one element of the array, which has
     /// [MAX_CHANNELS] elements
     ///
     /// [MAX_CHANNELS]:MAX_CHANNELS
@@ -449,9 +491,99 @@ impl Image {
 
         Image::new(channels, T::depth(), width, height, colorspace)
     }
+    /// The channels operations may change; see [`set_channel_mask`](Self::set_channel_mask).
+    pub fn channel_mask(&self) -> ChannelMask {
+        self.channel_mask
+    }
+
+    /// Limit later operations to the channels in `mask`, like ImageMagick's
+    /// `-channel`. Returns the previous mask, so it can be restored.
+    ///
+    /// Operations that change the image's shape (resize, rotate, crop, colorspace or
+    /// depth conversion, …) always apply to every channel. Other operations leave
+    /// unselected channels unchanged.
+    pub fn set_channel_mask(&mut self, mask: ChannelMask) -> ChannelMask {
+        core::mem::replace(&mut self.channel_mask, mask)
+    }
+
+    /// Indices of the channels the current mask selects.
+    ///
+    /// With `ignore_alpha`, alpha is left out unless the mask was set explicitly
+    /// and names alpha: operations that normally leave alpha alone (invert,
+    /// brighten, fx, …) then change it too, as with ImageMagick's `-channel A`.
+    pub fn masked_channel_indices(&self, ignore_alpha: bool) -> Vec<usize> {
+        let colorspace = self.colorspace();
+        let mask = self.channel_mask;
+        let alpha_requested = !mask.is_all() && mask.contains(ChannelMask::ALPHA);
+        let alpha = if ignore_alpha && !alpha_requested { colorspace.alpha_position() } else { None };
+        (0..colorspace.num_components())
+            .filter(|&i| Some(i) != alpha)
+            .filter(|&i| mask.is_all() || mask.selects_index(colorspace, i))
+            .collect()
+    }
+
+    /// Run `f` as if no channel mask were set, then put back the channels the mask
+    /// leaves out.
+    ///
+    /// This is how operations that need every channel to compute any one of them
+    /// (hue changes, colour matrices, compositing) honour the mask: they compute
+    /// everything, and only the selected channels keep the result. If `f` changes
+    /// the image's dimensions, colorspace, depth or frame count, nothing is put back.
+    ///
+    /// # Errors
+    /// Returns any error from `f`; the mask is restored either way.
+    pub fn apply_with_channel_mask<E>(
+        &mut self, f: impl FnOnce(&mut Image) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mask = self.channel_mask;
+        let colorspace = self.colorspace();
+        if mask.covers(colorspace) {
+            self.channel_mask = ChannelMask::ALL;
+            let result = f(self);
+            self.channel_mask = mask;
+            return result;
+        }
+        let shape = (self.dimensions(), colorspace, self.depth(), self.frames.len());
+
+        // keep the channels the mask leaves out
+        let kept: Vec<Vec<(usize, Channel)>> = self
+            .frames
+            .iter()
+            .map(|frame| {
+                frame.channels_vec_ref()[..colorspace.num_components()]
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !mask.selects_index(colorspace, *i))
+                    .map(|(i, c)| (i, c.clone()))
+                    .collect()
+            })
+            .collect();
+
+        self.channel_mask = ChannelMask::ALL;
+        let result = f(self);
+        self.channel_mask = mask;
+        result?;
+
+        let new_shape = (self.dimensions(), self.colorspace(), self.depth(), self.frames.len());
+        if new_shape == shape {
+            for (frame, kept) in self.frames.iter_mut().zip(kept) {
+                let channels = frame.channels_vec();
+                for (i, channel) in kept {
+                    channels[i] = channel;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The image's background color, white unless changed.
+    ///
+    /// This is stored with the image for code that fills new areas; the codecs and
+    /// operations in this crate do not use it.
     pub fn background_color(&self) -> Color {
         self.background_color
     }
+    /// Set the image's background color, see [`background_color`](Self::background_color)
     pub fn set_background_color(&mut self, color: Color) {
         self.background_color = color;
     }
@@ -552,6 +684,7 @@ impl Image {
 
         Image::new(pixels, BitDepth::Float32, width, height, colorspace)
     }
+    /// The number of frames; more than one means the image is animated
     pub fn frames_len(&self) -> usize {
         self.frames.len()
     }

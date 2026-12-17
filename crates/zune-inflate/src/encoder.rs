@@ -3,270 +3,264 @@
  *
  * This software is free software; You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
-#![allow(dead_code)]
+
+//! Deflate, zlib and gzip compression.
+//!
+//! Compression happens in two separate stages:
+//!
+//! 1. A match finder ([`sequence::MatchFinder`]) reads the input and reports it as
+//!    [`sequence::Sequence`]s: runs of literal bytes, each followed by a match
+//!    (copy `length` bytes from `offset` back). There are two:
+//!    - [`fast_matchfinder`], after zstd's fast strategy: one hash probe per
+//!      position, for levels 1 to 3.
+//!    - [`hc_matchfinder`], after libdeflate's hash chains with greedy or lazy
+//!      parsing, for levels 4 to 9.
+//! 2. The block encoder ([`block`]), after libdeflate, splits the sequences into
+//!    blocks, builds Huffman codes for each and writes whichever block type is
+//!    smallest.
+//!
+//! The stages only share the `Sequence` type, so a match finder can be changed or
+//! replaced without touching the block encoder, and the other way round.
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::constants::{DEFLATE_BLOCKTYPE_UNCOMPRESSED, MAX_SEQ_PER_BLOCK};
+use crate::encoder::bitwriter::BitWriter;
+use crate::encoder::block::{choose_max_block_end, deflate_bound, write_stored, BlockEncoder};
+use crate::encoder::fast_matchfinder::{FastMatchFinder, FastParams};
+use crate::encoder::hc_matchfinder::{HcMatchFinder, HcParams};
+use crate::encoder::sequence::Sequence;
 
+mod bitwriter;
+mod block;
+mod fast_matchfinder;
 mod hc_matchfinder;
+mod huffman;
+mod sequence;
+mod tables;
 
-const _SEQ_LENGTH_SHIFT: u32 = 23;
+/// The highest compression level.
+pub const MAX_LEVEL: u8 = 9;
 
-const _SEQ_LITRUNLEN_MASK: u32 = (1_u32 << _SEQ_LENGTH_SHIFT) - 1;
-
-#[derive(Default, Copy, Clone)]
-pub struct MatchSequence {
-    pub start: usize,
-    pub ll:    usize,
-    pub ml:    usize,
-    pub ol:    usize
+/// Which match finder looks for repeated data.
+///
+/// Both produce the same kind of output, so they only differ in how much they
+/// find and how fast. By default the level decides: [`Fast`](Self::Fast) for
+/// levels 1 to 3, [`HashChain`](Self::HashChain) for 4 to 9.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MatchFinder {
+    /// One hash table lookup per position, skipping ahead faster through data
+    /// with no matches (zstd's fast strategy). The level sets the table size and
+    /// the match length looked for.
+    Fast,
+    /// Hash chains searched up to a depth, with greedy or lazy parsing
+    /// (libdeflate's levels 2 to 9). The level sets the search depth and the
+    /// parsing.
+    HashChain
 }
 
-pub(crate) struct _Sequence {
-    /*
-     * Bits 0..22: the number of literals in this run.  This may be 0 and
-     * can be at most MAX_BLOCK_LENGTH.  The literals are not stored
-     * explicitly in this structure; instead, they are read directly from
-     * the uncompressed data.
-     *
-     * Bits 23..31: the length of the match which follows the literals, or 0
-     * if this literal run was the last in the block, so there is no match
-     * which follows it.
-     */
-    litrunlen_and_length: u32
-}
-
-pub struct EncodedSequences {
-    pub literals: Box<[u32; MAX_SEQ_PER_BLOCK]>,
-    pub matches:  Box<[u32; MAX_SEQ_PER_BLOCK]>,
-    pub offsets:  Box<[u32; MAX_SEQ_PER_BLOCK]>,
-
-    pub current_pos: usize
-}
-
-impl EncodedSequences {
-    /// Add a new encoded sequence
-    pub fn add(&mut self, seq: MatchSequence) {
-        self.literals[self.current_pos % MAX_SEQ_PER_BLOCK] = seq.ll as u32;
-        self.matches[self.current_pos % MAX_SEQ_PER_BLOCK] = seq.ml as u32;
-        self.offsets[self.current_pos % MAX_SEQ_PER_BLOCK] = seq.ol as u32;
-
-        self.current_pos += 1;
-    }
-    /// Create a new encoder
-    pub fn new() -> EncodedSequences {
-        let t1 = vec![0_u32; MAX_SEQ_PER_BLOCK].into_boxed_slice();
-        let t2 = vec![0_u32; MAX_SEQ_PER_BLOCK].into_boxed_slice();
-        let t3 = vec![0_u32; MAX_SEQ_PER_BLOCK].into_boxed_slice();
-
-        EncodedSequences {
-            literals:    Box::try_from(t1).unwrap(),
-            matches:     Box::try_from(t2).unwrap(),
-            offsets:     Box::try_from(t3).unwrap(),
-            current_pos: 0
-        }
-    }
-    /// Reset the sequences
-    pub fn clear(&mut self) {
-        self.current_pos = 0;
-    }
-}
-
-#[derive(Debug, Copy, Clone)]
-pub enum DeflateEncodingStrategy {
-    NoCompression
-}
-
-impl DeflateEncodingStrategy {
-    #[allow(dead_code)]
-    fn to_level(self) -> u8 {
-        match self {
-            Self::NoCompression => 0
-        }
-    }
-}
-
+/// Options for [`DeflateEncoder`].
+///
+/// ```
+/// use zune_inflate::{DeflateEncoder, DeflateEncodingOptions, MatchFinder};
+///
+/// let options = DeflateEncodingOptions::default()
+///     .set_level(4)
+///     .set_match_finder(MatchFinder::Fast);
+/// let compressed = DeflateEncoder::new_with_options(b"some data", options).encode_zlib();
+/// ```
+#[derive(Copy, Clone, Debug)]
 pub struct DeflateEncodingOptions {
-    strategy: DeflateEncodingStrategy
+    level:        u8,
+    match_finder: Option<MatchFinder>
 }
 
 impl Default for DeflateEncodingOptions {
+    /// Level 6, the usual zlib default.
     fn default() -> Self {
         DeflateEncodingOptions {
-            strategy: DeflateEncodingStrategy::NoCompression
+            level:        6,
+            match_finder: None
         }
     }
 }
 
-/// A simple Deflate Encoder.
+impl DeflateEncodingOptions {
+    /// Set the compression level, from 0 (store without compressing) to 9
+    /// (smallest output, slowest). Values above 9 are treated as 9.
+    #[must_use]
+    pub fn set_level(mut self, level: u8) -> Self {
+        self.level = level.min(MAX_LEVEL);
+        self
+    }
+    /// The compression level.
+    pub const fn level(&self) -> u8 {
+        self.level
+    }
+    /// Use this match finder instead of the one the level picks. It still uses
+    /// the level's settings, and has no effect at level 0.
+    #[must_use]
+    pub fn set_match_finder(mut self, match_finder: MatchFinder) -> Self {
+        self.match_finder = Some(match_finder);
+        self
+    }
+    /// The match finder used at the current level.
+    pub fn match_finder(&self) -> MatchFinder {
+        self.match_finder.unwrap_or(if self.level <= 3 {
+            MatchFinder::Fast
+        } else {
+            MatchFinder::HashChain
+        })
+    }
+}
+
+/// The match finders behind one interface.
+enum AnyMatchFinder {
+    Fast(FastMatchFinder),
+    HashChain(Box<HcMatchFinder>)
+}
+
+impl AnyMatchFinder {
+    fn new(options: &DeflateEncodingOptions) -> AnyMatchFinder {
+        match options.match_finder() {
+            MatchFinder::Fast => AnyMatchFinder::Fast(FastMatchFinder::new(FastParams::for_level(options.level))),
+            MatchFinder::HashChain => {
+                AnyMatchFinder::HashChain(Box::new(HcMatchFinder::new(HcParams::for_level(options.level))))
+            }
+        }
+    }
+    fn find_sequences(&mut self, data: &[u8], start: usize, end: usize, out: &mut Vec<Sequence>) {
+        use crate::encoder::sequence::MatchFinder as _;
+        match self {
+            AnyMatchFinder::Fast(f) => f.find_sequences(data, start, end, out),
+            AnyMatchFinder::HashChain(f) => f.find_sequences(data, start, end, out)
+        }
+    }
+}
+
+/// A deflate, zlib and gzip compressor.
 ///
-/// Not yet complete
+/// ```
+/// use zune_inflate::{DeflateDecoder, DeflateEncoder};
+///
+/// let data = b"some bytes, some bytes, some more bytes";
+/// let zlib = DeflateEncoder::new(data).encode_zlib();
+///
+/// let decoded = DeflateDecoder::new(&zlib).decode_zlib().unwrap();
+/// assert_eq!(decoded, data);
+/// ```
+///
+/// The default level is 6; see [`DeflateEncodingOptions`] to change it.
 pub struct DeflateEncoder<'a> {
-    data:            &'a [u8],
-    options:         DeflateEncodingOptions,
-    output_position: usize,
-    input_position:  usize,
-    output:          Vec<u8>
+    data:    &'a [u8],
+    options: DeflateEncodingOptions
 }
 
 impl<'a> DeflateEncoder<'a> {
-    /// Create a new deflate encoder.
-    ///
-    /// The
+    /// Create an encoder for `data`, at level 6.
     pub fn new(data: &'a [u8]) -> DeflateEncoder<'a> {
         DeflateEncoder::new_with_options(data, DeflateEncodingOptions::default())
     }
+    /// Create an encoder for `data` with the given options.
     pub fn new_with_options(data: &'a [u8], options: DeflateEncodingOptions) -> DeflateEncoder<'a> {
-        let length = data.len() + 1024;
-        let out_array = vec![0; length];
-
-        DeflateEncoder {
-            data,
-            options,
-            output_position: 0,
-            input_position: 0,
-            output: out_array
-        }
+        DeflateEncoder { data, options }
     }
 
-    #[cfg(feature = "zlib")]
-    fn write_zlib_header(&mut self) {
-        const ZLIB_CM_DEFLATE: u16 = 8;
-        const ZLIB_CINFO_32K_WINDOW: u16 = 7;
-
-        let level_hint = self.options.strategy.to_level();
-
-        let mut hdr = (ZLIB_CM_DEFLATE << 8) | (ZLIB_CINFO_32K_WINDOW << 12);
-
-        hdr |= u16::from(level_hint) << 6;
-        hdr |= 31 - (hdr % 31);
-
-        self.output[self.output_position..self.output_position + 2]
-            .copy_from_slice(&hdr.to_be_bytes());
-    }
-    /// Encode a deflate data block with no compression
-    ///
-    /// # Argument
-    /// - `bytes`: number of bytes to compress from input as non-compressed
-    /// bytes
-    fn encode_no_compression(&mut self, bytes: usize) {
-        let final_position = self.input_position + bytes;
-
-        /*
-         * If the input is zero-length, we still must output a block in order
-         * for the output to be a valid DEFLATE stream.  Handle this case
-         * specially to avoid potentially passing NULL to memcpy() below.
-         */
-        if self.data.is_empty() {
-            /* BFINAL and BTYPE */
-            self.output[self.output_position] = (1 | (DEFLATE_BLOCKTYPE_UNCOMPRESSED << 1)) as u8;
-            self.output_position += 1;
-            /* LEN and NLEN */
-            let num: u32 = 0xFFFF0000;
-            self.output[self.output_position..self.output_position + 4]
-                .copy_from_slice(&num.to_le_bytes());
-            self.output_position += 4;
-            return;
-        }
-        loop {
-            let mut bfinal = 0;
-            let mut len = usize::from(u16::MAX);
-
-            if final_position - self.input_position <= usize::from(u16::MAX) {
-                bfinal = 1;
-                len = final_position - self.input_position;
-            }
-            /*
-             * Output BFINAL and BTYPE.  The stream is already byte-aligned
-             * here, so this step always requires outputting exactly 1 byte.
-             */
-            self.output[self.output_position] =
-                (bfinal | (DEFLATE_BLOCKTYPE_UNCOMPRESSED << 1)) as u8;
-
-            self.output_position += 1;
-            // output len and nlen
-            let len_u16 = len as u16;
-
-            self.output[self.output_position..self.output_position + 2]
-                .copy_from_slice(&len_u16.to_le_bytes());
-            self.output_position += 2;
-
-            self.output[self.output_position..self.output_position + 2]
-                .copy_from_slice(&(!len_u16).to_le_bytes());
-            self.output_position += 2;
-
-            // copy from input to output
-            self.output[self.output_position..self.output_position + len]
-                .copy_from_slice(&self.data[self.input_position..self.input_position + len]);
-            self.output_position += len;
-            self.input_position += len;
-
-            if self.input_position == final_position {
-                break;
-            }
-        }
+    /// Compress `data` as a raw deflate stream, with no header or checksum.
+    pub fn encode_deflate(&mut self) -> Vec<u8> {
+        self.deflate_into(Vec::new())
     }
 
-    /// Encode a deflate stream
-    pub fn encode_deflate(&mut self) {
-        match self.options.strategy {
-            DeflateEncodingStrategy::NoCompression => {
-                self.encode_no_compression(self.data.len());
-            }
-        }
-    }
-
+    /// Compress `data` as a zlib stream: a 2 byte header, the deflate stream and
+    /// an Adler-32 checksum.
     #[cfg(feature = "zlib")]
     pub fn encode_zlib(&mut self) -> Vec<u8> {
-        let extra = 40 * ((self.data.len() + 41) / 40);
-        self.output = vec![0_u8; self.data.len() + extra];
-        self.write_zlib_header();
-        self.output_position = 2;
+        const ZLIB_CM_DEFLATE: u16 = 8;
+        const ZLIB_CINFO_32K_WINDOW: u16 = 7;
+        // the level hint zlib writes: fastest, fast, default, best
+        let level_hint: u16 = match self.options.level {
+            0 | 1 => 0,
+            2..=5 => 1,
+            6 => 2,
+            _ => 3
+        };
+        let mut header = (ZLIB_CINFO_32K_WINDOW << 12) | (ZLIB_CM_DEFLATE << 8) | (level_hint << 6);
+        header += 31 - header % 31;
 
-        self.encode_deflate();
-
-        // add adler hash
-        let hash = crate::utils::calc_adler_hash(self.data);
-        self.output[self.output_position..self.output_position + 4]
-            .copy_from_slice(&hash.to_be_bytes());
-        self.output_position += 4;
-
-        self.output.truncate(self.output_position);
-
-        core::mem::take(&mut self.output)
+        let mut out = Vec::new();
+        out.extend_from_slice(&header.to_be_bytes());
+        let mut out = self.deflate_into(out);
+        out.extend_from_slice(&crate::utils::calc_adler_hash(self.data).to_be_bytes());
+        out
     }
-}
 
-#[inline(always)]
-pub fn v_hash(bytes: &[u8], num_bits: usize, min_length: usize) -> usize {
-    debug_assert!(num_bits <= 32);
-    debug_assert!(min_length < 8);
+    /// Compress `data` as a gzip stream: a 10 byte header with no file name or
+    /// time, the deflate stream, a CRC-32 and the input size.
+    #[cfg(feature = "gzip")]
+    pub fn encode_gzip(&mut self) -> Vec<u8> {
+        let extra_flags = match self.options.level {
+            0 | 1 => 4,
+            9 => 2,
+            _ => 0
+        };
+        // magic, deflate, no flags, no time, extra flags, unknown OS
+        let header = [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, extra_flags, 255];
+        let mut out = Vec::new();
+        out.extend_from_slice(&header);
+        let mut out = self.deflate_into(out);
+        out.extend_from_slice(&(!crate::crc::crc32(self.data, !0)).to_le_bytes());
+        out.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
+        out
+    }
 
-    match min_length {
-        4 => {
-            const PRIME_BYTES: u32 = 2654435761;
-            (u32::from_le_bytes(bytes[0..4].try_into().unwrap()).wrapping_mul(PRIME_BYTES)
-                >> (32 - num_bits)) as usize
+    /// Append the deflate stream for `data` to `out`.
+    fn deflate_into(&mut self, mut out: Vec<u8>) -> Vec<u8> {
+        let start = out.len();
+        out.resize(start + deflate_bound(self.data.len()), 0);
+        let written = match self.deflate_to_slice(&mut out[start..], self.options.level) {
+            Some(written) => written,
+            // cannot happen with the bound above; store the data if it does
+            None => self
+                .deflate_to_slice(&mut out[start..], 0)
+                .expect("stored blocks fit in deflate_bound")
+        };
+        out.truncate(start + written);
+        // the bound is about the input size; don't keep it all for small output
+        if out.capacity() > 2 * out.len() + 64 {
+            out.shrink_to_fit();
         }
-        5 => {
-            const PRIME_BYTES: u64 = 889523592379;
-            ((u64::from_le_bytes(bytes[0..8].try_into().unwrap()) << (64 - 40))
-                .wrapping_mul(PRIME_BYTES)
-                >> (64 - num_bits)) as usize
-        }
-        6 => {
-            const PRIME_BYTES: u64 = 227718039650203;
-            ((u64::from_le_bytes(bytes[0..8].try_into().unwrap()) << (64 - 40))
-                .wrapping_mul(PRIME_BYTES)
-                >> (64 - num_bits)) as usize
-        }
+        out
+    }
 
-        _ => {
-            debug_assert!(false, "Unknown min length {min_length}");
-            0
+    /// Write the deflate stream for `data` to `dest`, returning the number of
+    /// bytes written, or `None` if `dest` was too small.
+    fn deflate_to_slice(&mut self, dest: &mut [u8], level: u8) -> Option<usize> {
+        let data = self.data;
+        let mut writer = BitWriter::new(dest);
+        if level == 0 {
+            write_stored(data, true, &mut writer);
+        } else {
+            let mut finder = AnyMatchFinder::new(&self.options);
+            let mut blocks = BlockEncoder::new();
+            let mut sequences = Vec::new();
+            let mut start = 0;
+            loop {
+                let end = choose_max_block_end(start, data.len());
+                sequences.clear();
+                finder.find_sequences(data, start, end, &mut sequences);
+                debug_assert_eq!(sequences.iter().map(Sequence::input_len).sum::<usize>(), end - start);
+                let is_last = end == data.len();
+                blocks.encode_chunk(data, start, &sequences, is_last, &mut writer);
+                start = end;
+                if is_last || writer.overflowed() {
+                    break;
+                }
+            }
         }
+        if writer.overflowed() {
+            return None;
+        }
+        Some(writer.finish())
     }
 }

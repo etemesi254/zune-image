@@ -9,7 +9,6 @@
 //!Miscellaneous stuff
 #![allow(dead_code)]
 
-use alloc::format;
 use core::cmp::max;
 use core::fmt;
 
@@ -211,23 +210,12 @@ pub(crate) fn setup_component_params<T: ZByteReaderTrait>(
     };
 
     for component in &mut img.components {
-        // Extract quantization tables from the arrays into components
-        let qt_table = *img.qt_tables[component.quantization_table_number as usize]
-            .as_ref()
-            .ok_or_else(|| {
-                DecodeErrors::DqtError(format!(
-                    "No quantization table for component {:?}",
-                    component.component_id
-                ))
-            })?;
-
         let x = (usize::from(img_width) * component.horizontal_sample).div_ceil(img.h_max);
         let y = (usize::from(img_height) * component.horizontal_sample + img.h_max - 1) / img.v_max;
         component.x = x;
         component.w2 = img.mcu_x * component.horizontal_sample * 8;
         // probably not needed. :)
         component.y = y;
-        component.quantization_table = qt_table;
         // Use direct assignment (not *=) so this is idempotent on retry.
         component.width_stride = component.horizontal_sample * img.mcu_x * 8;
     }
@@ -359,8 +347,12 @@ mod abbreviated_tests {
         let mut ac = dc.clone();
         let mut counts = [0; 17];
         counts[1] = 1;
-        dc[0] = Some(HuffmanTable::new_unfilled(&counts, &[7], true, false).unwrap());
-        ac[1] = Some(HuffmanTable::new_unfilled(&counts, &[0], false, false).unwrap());
+        dc[0] = Some(alloc::sync::Arc::new(
+            HuffmanTable::new_unfilled(&counts, &[7], true, false).unwrap()
+        ));
+        ac[1] = Some(alloc::sync::Arc::new(
+            HuffmanTable::new_unfilled(&counts, &[0], false, false).unwrap()
+        ));
         fill_default_mjpeg_tables(false, &mut dc, &mut ac);
         assert_eq!(dc[0].as_ref().unwrap().values[0], 7);
         assert_eq!(ac[1].as_ref().unwrap().values[0], 0);
@@ -378,15 +370,15 @@ mod abbreviated_tests {
 //  segment to them, or else the decoder won't have any idea how to decompress the data.
 //  The exact table necessary is given in the OpenDML spec.""
 pub fn fill_default_mjpeg_tables(
-    is_progressive: bool, dc_huffman_tables: &mut [Option<HuffmanTable>],
-    ac_huffman_tables: &mut [Option<HuffmanTable>]
+    is_progressive: bool, dc_huffman_tables: &mut [Option<alloc::sync::Arc<HuffmanTable>>],
+    ac_huffman_tables: &mut [Option<alloc::sync::Arc<HuffmanTable>>]
 ) {
     // Section K.3.3
     trace!("Filling with default mjpeg tables");
 
     if dc_huffman_tables[0].is_none() {
         // Table K.3
-        dc_huffman_tables[0] = Some(
+        dc_huffman_tables[0] = Some(alloc::sync::Arc::new(
             HuffmanTable::new_unfilled(
                 &[
                     0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00,
@@ -399,11 +391,11 @@ pub fn fill_default_mjpeg_tables(
                 is_progressive
             )
             .unwrap()
-        );
+        ));
     }
     if dc_huffman_tables[1].is_none() {
         // Table K.4
-        dc_huffman_tables[1] = Some(
+        dc_huffman_tables[1] = Some(alloc::sync::Arc::new(
             HuffmanTable::new_unfilled(
                 &[
                     0x00, 0x00, 0x03, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00,
@@ -416,11 +408,11 @@ pub fn fill_default_mjpeg_tables(
                 is_progressive
             )
             .unwrap()
-        );
+        ));
     }
     if ac_huffman_tables[0].is_none() {
         // Table K.5
-        ac_huffman_tables[0] = Some(
+        ac_huffman_tables[0] = Some(alloc::sync::Arc::new(
             HuffmanTable::new_unfilled(
                 &[
                     0x00, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05, 0x04, 0x04,
@@ -445,11 +437,11 @@ pub fn fill_default_mjpeg_tables(
                 is_progressive
             )
             .unwrap()
-        );
+        ));
     }
     if ac_huffman_tables[1].is_none() {
         // Table K.6
-        ac_huffman_tables[1] = Some(
+        ac_huffman_tables[1] = Some(alloc::sync::Arc::new(
             HuffmanTable::new_unfilled(
                 &[
                     0x00, 0x00, 0x02, 0x01, 0x02, 0x04, 0x04, 0x03, 0x04, 0x07, 0x05, 0x04, 0x04,
@@ -474,6 +466,6 @@ pub fn fill_default_mjpeg_tables(
                 is_progressive
             )
             .unwrap()
-        );
+        ));
     }
 }

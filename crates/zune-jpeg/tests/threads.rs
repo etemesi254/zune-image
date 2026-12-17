@@ -41,6 +41,21 @@ fn progressive_threads_match_single_thread() {
     }
 }
 
+#[test]
+fn progressive_dc_preview_matches_single_thread() {
+    let mut data = include_bytes!("../../../test-images/jpeg/threads_1034x1034_420_prog.jpg").to_vec();
+    let second_scan = data
+        .windows(2)
+        .enumerate()
+        .filter(|(_, marker)| *marker == [0xff, 0xda])
+        .nth(1)
+        .unwrap()
+        .0;
+    data.truncate(second_scan);
+    data.extend_from_slice(&[0xff, 0xd9]);
+    assert!(decode(&data, ColorSpace::RGB, 1) == decode(&data, ColorSpace::RGB, 4));
+}
+
 /// Found by fuzzing (minimized): a progressive image the single-threaded finish rejects at its
 /// first MCU row ("Invalid component dimensions") must be rejected the same way with threads,
 /// not panic in a band that starts mid-image. The size is raised to 1024x1040 so the image is

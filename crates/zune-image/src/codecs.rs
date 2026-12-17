@@ -31,11 +31,16 @@
 //!
 #![allow(unused_imports, unused_variables, non_camel_case_types, dead_code)]
 
-use std::collections::HashMap;
-use std::io::{BufRead, Cursor, Seek};
+use crate::prelude::*;
+#[cfg(feature = "std")]
+use std::io::{BufRead, Seek};
+#[cfg(feature = "std")]
 use std::path::Path;
-use std::sync::{LazyLock, RwLock};
-use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait, ZCursor, ZReader};
+
+use crate::sync::{self, RwLock};
+use zune_core::bytestream::{
+    ZByteIoError, ZByteReaderTrait, ZByteWriterTrait, ZCursor, ZReader, ZSeekFrom,
+};
 use zune_core::log::trace;
 use zune_core::options::{DecoderOptions, EncoderOptions};
 
@@ -48,6 +53,7 @@ use crate::traits::{DecoderTrait, EncoderTrait};
 pub mod bmp;
 mod exr;
 pub mod farbfeld;
+pub mod gif;
 pub mod hdr;
 pub mod jpeg;
 pub mod jpeg_2000;
@@ -68,84 +74,212 @@ type DecoderFactory = for<'a> fn(
     DecoderOptions,
 ) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors>;
 
-pub trait BoxableReader: ZByteReaderTrait + BufRead + Seek {}
-impl<T: ZByteReaderTrait + BufRead + Seek> BoxableReader for T {}
-static REGISTRY: LazyLock<RwLock<HashMap<ImageFormat, DecoderFactory>>> = LazyLock::new(|| {
-    let mut map: HashMap<ImageFormat, DecoderFactory> = HashMap::new();
-
-    // Populate the registry with the "built-in" decoders
-    register_builtins(&mut map);
-
-    RwLock::new(map)
-});
-/// Register a decoder to be used to decode to an image
+/// A reader that decoders read from, which can be boxed.
 ///
-/// This can be used to register any custom decoder one may want to
-/// use/prefer to decode over using either built in ones or unsupported
+/// With the `std` feature it is implemented for every type that implements
+/// [`ZByteReaderTrait`], `BufRead` and `Seek`, such as [`ZCursor`] and
+/// `std::io::Cursor`; without it, for every [`ZByteReaderTrait`]. Decoder
+/// factories passed to [`register_decoder`] receive their input as one.
+#[cfg(feature = "std")]
+pub trait BoxableReader: ZByteReaderTrait + BufRead + Seek {}
+#[cfg(feature = "std")]
+impl<T: ZByteReaderTrait + BufRead + Seek> BoxableReader for T {}
+
+/// A reader that decoders read from, which can be boxed.
+///
+/// With the `std` feature it is implemented for every type that implements
+/// [`ZByteReaderTrait`], `BufRead` and `Seek`, such as [`ZCursor`] and
+/// `std::io::Cursor`; without it, for every [`ZByteReaderTrait`]. Decoder
+/// factories passed to [`register_decoder`] receive their input as one.
+#[cfg(not(feature = "std"))]
+pub trait BoxableReader: ZByteReaderTrait {}
+#[cfg(not(feature = "std"))]
+impl<T: ZByteReaderTrait> BoxableReader for T {}
+
+// With `std`, zune-core implements `ZByteReaderTrait` for every `BufRead + Seek`
+// type, boxed readers included; without it they need their own implementation.
+#[cfg(not(feature = "std"))]
+impl ZByteReaderTrait for Box<dyn BoxableReader + '_> {
+    fn read_byte_no_error(&mut self) -> u8 {
+        (**self).read_byte_no_error()
+    }
+    fn read_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), ZByteIoError> {
+        (**self).read_exact_bytes(buf)
+    }
+    fn read_bytes(&mut self, buf: &mut [u8]) -> Result<usize, ZByteIoError> {
+        (**self).read_bytes(buf)
+    }
+    fn peek_bytes(&mut self, buf: &mut [u8]) -> Result<usize, ZByteIoError> {
+        (**self).peek_bytes(buf)
+    }
+    fn peek_exact_bytes(&mut self, buf: &mut [u8]) -> Result<(), ZByteIoError> {
+        (**self).peek_exact_bytes(buf)
+    }
+    fn z_seek(&mut self, from: ZSeekFrom) -> Result<u64, ZByteIoError> {
+        (**self).z_seek(from)
+    }
+    fn is_eof(&mut self) -> Result<bool, ZByteIoError> {
+        (**self).is_eof()
+    }
+    fn z_position(&mut self) -> Result<u64, ZByteIoError> {
+        (**self).z_position()
+    }
+    fn read_remaining(&mut self, sink: &mut Vec<u8>) -> Result<usize, ZByteIoError> {
+        (**self).read_remaining(sink)
+    }
+}
+
+/// Decoders registered with [`register_decoder`], used in place of the built-in ones
+static REGISTRY: RwLock<Vec<(ImageFormat, DecoderFactory)>> = RwLock::new(Vec::new());
+/// A signature registered with [`register_format_detection_hook`]
+struct DetectionHook {
+    signature: &'static [u8],
+    mask:      &'static [u8],
+    format:    ImageFormat,
+}
+
+impl DetectionHook {
+    fn matches(&self, start: &[u8]) -> bool {
+        if start.len() < self.signature.len() {
+            return false;
+        }
+        self.signature.iter().enumerate().all(|(i, &expected)| {
+            let mask = self.mask.get(i).copied().unwrap_or(0xFF);
+            start[i] & mask == expected
+        })
+    }
+}
+
+/// Signatures checked by [`guess_format`] before the built-in ones
+static DETECTION_HOOKS: RwLock<Vec<DetectionHook>> = RwLock::new(Vec::new());
+
+/// Register a decoder for a format
+///
+/// `factory` creates the decoder from a reader and the decoder options. Use
+/// [`ImageFormat::Custom`] for a format zune-image does not know; registering a
+/// built-in format, such as [`ImageFormat::PNG`], replaces the built-in decoder.
+/// Registering a format again replaces its decoder.
+///
+/// A registered format is decoded by:
+/// - [`ImageFormat::decoder`] and [`ImageFormat::decoder_with_options`];
+/// - [`Image::open`], for files whose extension is the custom format's name
+///   (compared without regard to case), when the contents are not recognised;
+/// - [`Image::open`], [`Image::read`] and [`guess_format`], for data that starts
+///   with a signature registered with [`register_format_detection_hook`].
 ///
 /// # Example
 /// ```
+/// use zune_core::bytestream::ZCursor;
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_core::options::DecoderOptions;
+/// use zune_image::codecs::{
+///     register_decoder, register_format_detection_hook, BoxableReader, ImageFormat,
+/// };
+/// use zune_image::errors::ImageErrors;
 /// use zune_image::image::Image;
 /// use zune_image::traits::DecoderTrait;
-/// use zune_image::codecs::BoxableReader;
-/// use zune_image::errors::ImageErrors;
-///use zune_core::colorspace::ColorSpace;
-///  use zune_core::options::DecoderOptions;
-/// use zune_image::codecs::ImageFormat;
-///use zune_image::codecs::register_decoder;
-/// // Mock decoder
-/// struct ZxyDecoder<R> {
+///
+/// // A made-up format: "TINY", the width and height as one byte each, then RGB pixels
+/// struct TinyDecoder<R> {
 ///     reader: R,
 /// }
 ///
-/// impl<R: BoxableReader> DecoderTrait for ZxyDecoder<R> {
+/// impl<R: BoxableReader> DecoderTrait for TinyDecoder<R> {
 ///     fn decode(&mut self) -> Result<Image, ImageErrors> {
-///         // Mock decoding logic
-///         Ok(Image::fill::<u8>(200,zune_core::colorspace::ColorSpace::RGB, 100, 100))
-///     }
+///         let mut data = Vec::new();
+///         self.reader.read_remaining(&mut data)?;
 ///
+///         let Some(&[width, height]) = data.get(4..6) else {
+///             return Err("truncated TINY image".into());
+///         };
+///         let (width, height) = (width as usize, height as usize);
+///         if data.len() != 6 + width * height * 3 {
+///             return Err("truncated TINY image".into());
+///         }
+///         Ok(Image::from_u8(&data[6..], width, height, ColorSpace::RGB))
+///     }
 ///     fn dimensions(&self) -> Option<(usize, usize)> {
-///         Some((100, 100))
+///         None
 ///     }
-///
 ///     fn out_colorspace(&self) -> ColorSpace {
 ///         ColorSpace::RGB
 ///     }
-///
 ///     fn name(&self) -> &'static str {
-///         "ZXY-Exotic"
+///         "tiny"
 ///     }
 /// }
-/// // Next, we create the factory function.
-/// fn zxy_factory<'a>(
-///     data: Box<dyn BoxableReader + 'a>,
-///     _options: DecoderOptions
-/// ) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors> {
-///     // We simply wrap the reader in our new decoder and box it back up
-///     Ok(Box::new(ZxyDecoder { reader: data }))
-/// }
-/// // then register the decoder
-/// let my_format = ImageFormat::Custom("ZXY");
-/// register_decoder(my_format, zxy_factory);
 ///
-/// // 2. Prepare some data (a local slice!)
-/// let raw_bytes = [0u8; 10];
-/// let reader = std::io::Cursor::new(&raw_bytes);
-/// let options = DecoderOptions::default();
+/// const TINY: ImageFormat = ImageFormat::Custom("tiny");
+/// register_decoder(TINY, |reader, _options| Ok(Box::new(TinyDecoder { reader })));
+/// register_format_detection_hook(TINY, b"TINY", None);
 ///
-/// // 3. Use the generic entry point
-/// // This looks exactly the same as calling it for a JPEG!
-/// let mut decoder = my_format.decoder_with_options(reader, options)?;
+/// // a 2x1 image: one red pixel, one blue pixel
+/// let file = ZCursor::new(b"TINY\x02\x01\xff\x00\x00\x00\x00\xff");
+/// let image = Image::read(file, DecoderOptions::default())?;
 ///
-/// let image = decoder.decode()?;
-/// assert_eq!(image.dimensions(),(100,100));
-/// Ok::<(),ImageErrors>(())
+/// assert_eq!(image.dimensions(), (2, 1));
+/// assert_eq!(image.metadata().image_format(), Some(TINY));
+/// # Ok::<(), ImageErrors>(())
 /// ```
-///
-///
 pub fn register_decoder(format: ImageFormat, factory: DecoderFactory) {
-    let mut lock = REGISTRY.write().unwrap();
-    lock.insert(format, factory);
+    let mut registry = sync::write(&REGISTRY);
+    registry.retain(|(registered, _)| *registered != format);
+    registry.push((format, factory));
+}
+
+/// The decoder factory for `format`: a registered one, else the built-in one
+fn decoder_factory(format: ImageFormat) -> Option<DecoderFactory> {
+    let registered = sync::read(&REGISTRY)
+        .iter()
+        .find(|(registered, _)| *registered == format)
+        .map(|(_, factory)| *factory);
+    registered.or_else(|| builtin_decoder(format))
+}
+
+/// Register a signature by which [`guess_format`], and so [`Image::open`] and
+/// [`Image::read`], recognise `format`
+///
+/// `signature` is the bytes the format's files start with. `mask` marks which of
+/// them to compare: each byte of the data is ANDed with its mask byte before it
+/// is compared with the signature, so `0xFF` compares a byte and `0x00` ignores
+/// it. Bytes past the end of the mask are compared; `None` compares them all.
+///
+/// Registered signatures are checked before the built-in ones, in the order they
+/// were registered. A format with several signatures is registered once for each.
+/// The format still needs a decoder, from [`register_decoder`] or built in.
+///
+/// # Example
+/// ```
+/// use zune_image::codecs::{register_format_detection_hook, ImageFormat};
+///
+/// // "RIFF", four bytes of length, then "WEBP"
+/// register_format_detection_hook(
+///     ImageFormat::Custom("riff-webp"),
+///     b"RIFF\0\0\0\0WEBP",
+///     Some(b"\xFF\xFF\xFF\xFF\0\0\0\0"),
+/// );
+/// ```
+pub fn register_format_detection_hook(
+    format: ImageFormat, signature: &'static [u8], mask: Option<&'static [u8]>,
+) {
+    sync::write(&DETECTION_HOOKS).push(DetectionHook {
+        signature,
+        mask: mask.unwrap_or(&[]),
+        format,
+    });
+}
+
+/// The registered [`ImageFormat::Custom`] format whose name is the extension of
+/// `path`, if there is one
+#[cfg(feature = "std")]
+fn custom_format_for_path(path: &Path) -> Option<ImageFormat> {
+    let extension = path.extension()?.to_str()?;
+    sync::read(&REGISTRY)
+        .iter()
+        .map(|(format, _)| *format)
+        .find(|format| {
+            matches!(format, ImageFormat::Custom(name) if name.eq_ignore_ascii_case(extension))
+        })
 }
 pub(crate) fn create_options_for_encoder(
     options: Option<EncoderOptions>, image: &Image,
@@ -191,6 +325,8 @@ pub enum ImageFormat {
     HEIC,
     /// JPEG 2000 decoding (supported via hayro-jpeg200(
     JPEG_2000,
+    /// Graphics Interchange Format, including animated GIFs
+    GIF,
     /// Custom register hooked decoders,
     ///
     /// To use this see the example on [crate::codecs::register_decoder]
@@ -200,6 +336,8 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
+    /// Whether a decoder for this format is available: compiled in through its
+    /// Cargo feature, or registered with [`register_decoder`]
     pub fn has_decoder(self) -> bool {
         #[cfg(feature = "jpeg-xl")]
         {
@@ -218,29 +356,36 @@ impl ImageFormat {
                 return true;
             }
         }
-        return self.decoder(Cursor::new(&[])).is_ok();
+        return self.decoder(ZCursor::new(&[])).is_ok();
     }
+    /// A decoder for this format reading from `data`, with default options.
+    ///
+    /// The data is not checked: use [`guess_format`](Self::guess_format) to find
+    /// the format first. [`Image::read`] does both in one call.
+    ///
+    /// # Errors
+    /// [`ImageErrors::ImageDecoderNotIncluded`] if the format's feature is not
+    /// enabled, [`ImageErrors::ImageDecoderNotImplemented`] for
+    /// [`ImageFormat::Unknown`], or an error from the decoder itself.
     pub fn decoder<'a, T>(&self, data: T) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors>
     where
-        T: ZByteReaderTrait + 'a + BufRead + Seek,
+        T: BoxableReader + 'a,
     {
         self.decoder_with_options(data, DecoderOptions::default())
     }
 
+    /// Like [`decoder`](Self::decoder), with decoder options such as size limits
     pub fn decoder_with_options<'a, T>(
         &self, data: T, options: DecoderOptions,
     ) -> Result<Box<dyn DecoderTrait + 'a>, ImageErrors>
     where
-        T: ZByteReaderTrait + 'a + BufRead + Seek,
+        T: BoxableReader + 'a,
     {
         if let ImageFormat::Unknown = self {
             return Err(ImageErrors::ImageDecoderNotImplemented(*self));
         }
 
-        // 2. Lock and Lookup
-        let registry = REGISTRY.read().unwrap();
-
-        if let Some(factory) = registry.get(self) {
+        if let Some(factory) = decoder_factory(*self) {
             // Erase T into Box<dyn BoxableReader>
             let boxed_data = Box::new(data);
 
@@ -268,9 +413,38 @@ impl ImageFormat {
             ImageFormat::JPEG_XL => cfg!(feature = "jpeg-xl"),
             ImageFormat::HDR => cfg!(feature = "hdr"),
             ImageFormat::WEBP => cfg!(feature = "webp"),
+            ImageFormat::GIF => cfg!(feature = "gif"),
             _ => false,
         }
     }
+    /// Encode `image` in this format into `sink` (a `Vec<u8>`, a file, ...).
+    ///
+    /// `encoder_options` sets things like the quality and effort; the image's
+    /// dimensions, depth and colorspace are filled in from the image. If the
+    /// format cannot store the image's depth or colorspace, a converted copy is
+    /// encoded and the image itself is left unchanged.
+    ///
+    /// # Returns
+    /// The number of bytes written.
+    ///
+    /// # Errors
+    /// [`ImgEncodeErrors::NoEncoderForFormat`] if the format has no encoder or
+    /// its feature is not enabled, or an error from the encoder.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_core::options::EncoderOptions;
+    /// use zune_image::codecs::ImageFormat;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 64, 64);
+    /// let mut jpeg = Vec::new();
+    /// ImageFormat::JPEG
+    ///     .encode(&image, EncoderOptions::default().set_quality(90), &mut jpeg)
+    ///     .unwrap();
+    /// assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+    /// ```
     pub fn encode<T: ZByteWriterTrait>(
         &self, image: &Image, encoder_options: EncoderOptions, sink: T,
     ) -> Result<usize, ImageErrors> {
@@ -333,6 +507,13 @@ impl ImageFormat {
                     return encoder.encode(image, sink);
                 }
             }
+            ImageFormat::GIF => {
+                #[cfg(feature = "gif")]
+                {
+                    let mut encoder = codecs::gif::GifEncoder::new_with_options(encoder_options);
+                    return encoder.encode(image, sink);
+                }
+            }
             _ => {}
         }
         Err(ImageErrors::EncodeErrors(
@@ -340,6 +521,23 @@ impl ImageFormat {
         ))
     }
 
+    /// Detect the format of encoded data from its first bytes.
+    ///
+    /// The same as the free function [`guess_format`](crate::codecs::guess_format).
+    ///
+    /// # Returns
+    /// The format and the reader, positioned back at the start, or `None` if the
+    /// data is not in a known format.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::bytestream::ZCursor;
+    /// use zune_image::codecs::ImageFormat;
+    ///
+    /// let png_signature = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    /// let (format, _) = ImageFormat::guess_format(ZCursor::new(&png_signature)).unwrap();
+    /// assert_eq!(format, ImageFormat::PNG);
+    /// ```
     pub fn guess_format<T>(bytes: T) -> Option<(ImageFormat, T)>
     where
         T: ZByteReaderTrait,
@@ -347,6 +545,20 @@ impl ImageFormat {
         guess_format(bytes)
     }
 
+    /// The format to encode to for a file extension, without the dot (`"png"`,
+    /// `"jpg"`, `"jxl"`, ...), as used by [`Image::save`].
+    ///
+    /// Returns `None` for unknown extensions and for formats whose encoder is
+    /// not compiled in. Extensions are matched as given, so pass them in lower
+    /// case.
+    ///
+    /// ```
+    /// use zune_image::codecs::ImageFormat;
+    ///
+    /// assert_eq!(ImageFormat::encoder_for_extension("jpg"), Some(ImageFormat::JPEG));
+    /// assert_eq!(ImageFormat::encoder_for_extension("pgm"), Some(ImageFormat::PPM));
+    /// assert_eq!(ImageFormat::encoder_for_extension("bmp"), None); // decode only
+    /// ```
     #[allow(unreachable_code)]
     pub fn encoder_for_extension<P: AsRef<str>>(extension: P) -> Option<ImageFormat> {
         match extension.as_ref() {
@@ -406,6 +618,13 @@ impl ImageFormat {
                 }
                 None
             }
+            "gif" => {
+                #[cfg(feature = "gif")]
+                {
+                    return Some(ImageFormat::GIF);
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -436,10 +655,44 @@ impl Image {
     /// // save to jpeg
     /// image.save("hello.jpg").unwrap();
     /// ```
+    #[cfg(feature = "std")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "std")))]
     pub fn save<P: AsRef<Path>>(&self, file: P) -> Result<(), ImageErrors> {
+        self.save_with_options(file, EncoderOptions::default())
+    }
+
+    /// Save the image to a file with encoder options, using the extension to
+    /// determine the format.
+    ///
+    /// The options set things like the quality, effort or whether to keep
+    /// metadata; see [`EncoderOptions`]. The extension is matched without regard
+    /// to case, so `photo.JPG` is a JPEG.
+    ///
+    /// # Errors
+    /// If the path has no extension, the extension has no encoder, or encoding or
+    /// writing fails.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_core::options::EncoderOptions;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 640, 480);
+    /// let options = EncoderOptions::default()
+    ///     .set_quality(90)
+    ///     .set_strip_metadata(true);
+    /// image.save_with_options("photo.jpg", options).unwrap();
+    /// ```
+    #[cfg(feature = "std")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "std")))]
+    pub fn save_with_options<P: AsRef<Path>>(
+        &self, file: P, options: EncoderOptions,
+    ) -> Result<(), ImageErrors> {
         if let Some(ext) = file.as_ref().extension() {
-            if let Some(format) = ImageFormat::encoder_for_extension(ext.to_string_lossy()) {
-                self.save_to(file, format)
+            let ext = ext.to_string_lossy().to_ascii_lowercase();
+            if let Some(format) = ImageFormat::encoder_for_extension(&ext) {
+                self.save_to_with_options(file, format, options)
             } else {
                 let msg = format!("No encoder for extension {ext:?}");
 
@@ -486,7 +739,31 @@ impl Image {
     ///     Ok(())
     /// }
     /// ```
+    #[cfg(feature = "std")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "std")))]
     pub fn save_to<P: AsRef<Path>>(&self, file: P, format: ImageFormat) -> Result<(), ImageErrors> {
+        self.save_to_with_options(file, format, EncoderOptions::default())
+    }
+
+    /// Save the image to a file in the given format, with encoder options.
+    ///
+    /// See [`save_with_options`](Self::save_with_options) for the options, and
+    /// [`save_to`](Self::save_to) for how depth and colorspace are handled.
+    ///
+    /// # Errors
+    /// If the format has no encoder (nothing is written then), or encoding or
+    /// writing fails.
+    #[cfg(feature = "std")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "std")))]
+    pub fn save_to_with_options<P: AsRef<Path>>(
+        &self, file: P, format: ImageFormat, options: EncoderOptions,
+    ) -> Result<(), ImageErrors> {
+        // check first, so an existing file is not truncated for nothing
+        if !format.has_encoder() {
+            return Err(ImageErrors::EncodeErrors(
+                ImgEncodeErrors::NoEncoderForFormat(format),
+            ));
+        }
         // open a file for which we will write directly to
         let mut file = std::io::BufWriter::new(
             std::fs::OpenOptions::new()
@@ -495,7 +772,9 @@ impl Image {
                 .truncate(true)
                 .open(file)?,
         );
-        self.encode(format, &mut file)?;
+        self.encode_with_options(format, options, &mut file)?;
+        // surface write errors instead of losing them when the writer is dropped
+        std::io::Write::flush(&mut file)?;
         Ok(())
     }
 
@@ -518,7 +797,7 @@ impl Image {
     /// use zune_image::codecs::ImageFormat;
     /// use zune_image::image::Image;
     /// // create an image using from fn, to generate a gradient image
-    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|x,y,px|{
+    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|y,x,px|{
     ///         let r = (0.3 * x as f32) as u8;
     ///         let b = (0.3 * y as f32) as u8;
     ///         px[0] = r;
@@ -528,9 +807,34 @@ impl Image {
     /// let contents = image.write_to_vec(ImageFormat::QOI).unwrap();
     /// ```
     pub fn write_to_vec(&self, format: ImageFormat) -> Result<Vec<u8>, ImageErrors> {
+        self.write_to_vec_with_options(format, EncoderOptions::default())
+    }
+
+    /// Encode the image in memory with encoder options, returning the encoded
+    /// bytes.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_core::options::EncoderOptions;
+    /// use zune_image::codecs::ImageFormat;
+    /// use zune_image::image::Image;
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 64, 64);
+    /// let small = image
+    ///     .write_to_vec_with_options(ImageFormat::JPEG, EncoderOptions::default().set_quality(30))
+    ///     .unwrap();
+    /// let large = image
+    ///     .write_to_vec_with_options(ImageFormat::JPEG, EncoderOptions::default().set_quality(95))
+    ///     .unwrap();
+    /// assert!(small.len() < large.len());
+    /// ```
+    pub fn write_to_vec_with_options(
+        &self, format: ImageFormat, options: EncoderOptions,
+    ) -> Result<Vec<u8>, ImageErrors> {
         if format.has_encoder() {
             let mut sink = vec![];
-            self.encode(format, &mut sink)?;
+            self.encode_with_options(format, options, &mut sink)?;
             Ok(sink)
             // encode
         } else {
@@ -561,7 +865,7 @@ impl Image {
     /// let encoder = JpegEncoder::new();
     ///
     /// // create an image using from fn, to generate a gradient image
-    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|x,y,px|{
+    /// let image = Image::from_fn::<u8,_>(300,300,ColorSpace::RGB,|y,x,px|{
     ///         let r = (0.3 * x as f32) as u8;
     ///         let b = (0.3 * y as f32) as u8;
     ///         px[0] = r;
@@ -590,7 +894,13 @@ impl Image {
     /// - file: The file path from which to read the file from, the file must be a supported format
     ///   otherwise it's an error to try and decode
     ///
+    /// The format is detected from the file's contents. If they are not
+    /// recognised and the extension is the name of an [`ImageFormat::Custom`]
+    /// format registered with [`register_decoder`], that decoder is used.
+    ///
     /// See also [read](Self::read) for reading from memory
+    #[cfg(feature = "std")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "std")))]
     pub fn open<P: AsRef<Path>>(file: P) -> Result<Image, ImageErrors> {
         Self::open_with_options(file, DecoderOptions::default())
     }
@@ -611,11 +921,29 @@ impl Image {
     /// let options = DecoderOptions::default().set_strict_mode(true).set_max_width(100);
     /// let image = Image::open_with_options("/a/file.jpeg",options).unwrap();
     /// ```
+    #[cfg(feature = "std")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "std")))]
     pub fn open_with_options<P: AsRef<Path>>(
         file: P, options: DecoderOptions,
     ) -> Result<Image, ImageErrors> {
-        let reader = std::io::BufReader::new(std::fs::File::open(file)?);
-        Self::read(reader, options)
+        let path = file.as_ref();
+        let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+
+        match Self::read(reader, options) {
+            // unrecognised contents: try a registered custom format named after the extension
+            Err(ImageErrors::ImageDecoderNotImplemented(ImageFormat::Unknown)) => {
+                let Some(format) = custom_format_for_path(path) else {
+                    return Err(ImageErrors::ImageDecoderNotImplemented(
+                        ImageFormat::Unknown,
+                    ));
+                };
+                let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+                let mut image = format.decoder_with_options(reader, options)?.decode()?;
+                image.metadata.format = Some(format);
+                Ok(image)
+            }
+            result => result,
+        }
     }
     /// Open a new file from memory with the configured options
     ///  
@@ -634,7 +962,7 @@ impl Image {
     ///```
     pub fn read<T>(src: T, options: DecoderOptions) -> Result<Image, ImageErrors>
     where
-        T: ZByteReaderTrait + Seek + BufRead,
+        T: BoxableReader,
     {
         let decoder = ImageFormat::guess_format(src);
 
@@ -666,17 +994,18 @@ impl Image {
     ) -> Result<usize, ImageErrors> {
         self.encode_with_options(format, EncoderOptions::default(), sink)
     }
-    /// Encode to a generic sink an image of a specific format
+    /// Encode the image into any sink (a `Vec<u8>`, a file, a socket, ...) with
+    /// encoder options
     ///
     /// # Arguments
     ///
     ///  - format: The image format to write to sink
-    ///  - sink: An encapsulation of where we will be sending data to
-    ///  - encoder_options: Custom options used for encoding
-    /// # Returns
-    ///  - The size of bytes written to sink or an error if it occurs
+    ///  - encoder_options: Options such as the quality, see [`EncoderOptions`]
+    ///  - sink: Where the encoded data goes
     ///
-    fn encode_with_options<T: ZByteWriterTrait>(
+    /// # Returns
+    ///  - The number of bytes written to sink
+    pub fn encode_with_options<T: ZByteWriterTrait>(
         &self, format: ImageFormat, encoder_options: EncoderOptions, sink: T,
     ) -> Result<usize, ImageErrors> {
         format.encode(self, encoder_options, sink)
@@ -691,12 +1020,12 @@ impl Image {
     ///
     ///```no_run
     /// // requires ppm feature
-    /// use std::io::Cursor;
+    /// use zune_core::bytestream::ZCursor;
     /// use zune_image::codecs::ppm::PPMDecoder;
     /// use zune_image::image::Image;
     ///
     /// // create a simple ppm p5 grayscale format
-    /// let decoder = PPMDecoder::new(Cursor::new(b"P5 1 1 255 1"));
+    /// let decoder = PPMDecoder::new(ZCursor::new(b"P5 1 1 255 1"));
     ///
     /// let image = Image::from_decoder(decoder);
     ///```
@@ -725,6 +1054,22 @@ where
     T: ZByteReaderTrait,
 {
     let mut reader = ZReader::new(bytes);
+
+    // registered signatures come first, so they can take over built-in formats
+    let found = {
+        let hooks = sync::read(&DETECTION_HOOKS);
+        hooks
+            .iter()
+            .find(|hook| {
+                reader
+                    .peek_at(0, hook.signature.len())
+                    .is_ok_and(|start| hook.matches(start))
+            })
+            .map(|hook| hook.format)
+    };
+    if let Some(format) = found {
+        return Some((format, reader.consume()));
+    }
     // stolen from imagers
     let magic_bytes: Vec<(&[u8], ImageFormat)> = vec![
         (&[137, 80, 78, 71, 13, 10, 26, 10], ImageFormat::PNG),
@@ -740,6 +1085,8 @@ where
         (b"8BPS", ImageFormat::PSD),
         (b"farbfeld", ImageFormat::Farbfeld),
         (b"qoif", ImageFormat::QOI),
+        (b"GIF87a", ImageFormat::GIF),
+        (b"GIF89a", ImageFormat::GIF),
         (b"#?RADIANCE\n", ImageFormat::HDR),
         (b"#?RGBE\n", ImageFormat::HDR),
         (
@@ -797,6 +1144,7 @@ where
     None
 }
 
+/// Whether `data` starts like a WebP file (a `RIFF` container of type `WEBP`)
 pub fn is_webp(data: &[u8]) -> bool {
     // WebP files are at least 12 bytes long
     if data.len() < 12 {
@@ -841,7 +1189,7 @@ pub fn is_heif(bytes: &[u8]) -> bool {
     let ftyp_size = u32::from_be_bytes(bytes[0..4].try_into().unwrap_or([0; 4])) as usize;
 
     // Ensure we don't read past the provided slice or the box size
-    let limit = std::cmp::min(ftyp_size, bytes.len());
+    let limit = core::cmp::min(ftyp_size, bytes.len());
     let mut cursor = 16;
     while cursor + 4 <= limit {
         let brand = &bytes[cursor..cursor + 4];
@@ -854,80 +1202,76 @@ pub fn is_heif(bytes: &[u8]) -> bool {
     false
 }
 /// Register built in decoders
-fn register_builtins(map: &mut HashMap<ImageFormat, DecoderFactory>) {
-    #[cfg(feature = "jpeg")]
-    map.insert(ImageFormat::JPEG, |data, opts| {
-        Ok(Box::new(zune_jpeg::JpegDecoder::new_with_options(
-            data, opts,
-        )))
-    });
-
-    #[cfg(feature = "png")]
-    {
-        map.insert(ImageFormat::PNG, |data, opts| {
+/// The decoder of a built-in format, if its Cargo feature is enabled
+#[allow(unreachable_code)]
+fn builtin_decoder(format: ImageFormat) -> Option<DecoderFactory> {
+    let factory: DecoderFactory = match format {
+        #[cfg(feature = "jpeg")]
+        ImageFormat::JPEG => |data, opts| {
+            Ok(Box::new(zune_jpeg::JpegDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "png")]
+        ImageFormat::PNG => |data, opts| {
             Ok(Box::new(codecs::png::PngDecoder::new_with_options(
                 data, opts,
             )))
-        });
-    }
-
-    #[cfg(feature = "ppm")]
-    map.insert(ImageFormat::PPM, |data, opts| {
-        Ok(Box::new(zune_ppm::PPMDecoder::new_with_options(data, opts)))
-    });
-
-    #[cfg(feature = "psd")]
-    map.insert(ImageFormat::PSD, |data, opts| {
-        Ok(Box::new(zune_psd::PSDDecoder::new_with_options(data, opts)))
-    });
-
-    #[cfg(feature = "farbfeld")]
-    map.insert(ImageFormat::Farbfeld, |data, opts| {
-        Ok(Box::new(zune_farbfeld::FarbFeldDecoder::new_with_options(
-            data, opts,
-        )))
-    });
-
-    #[cfg(feature = "qoi")]
-    map.insert(ImageFormat::QOI, |data, opts| {
-        Ok(Box::new(zune_qoi::QoiDecoder::new_with_options(data, opts)))
-    });
-
-    #[cfg(feature = "hdr")]
-    map.insert(ImageFormat::HDR, |data, opts| {
-        Ok(Box::new(zune_hdr::HdrDecoder::new_with_options(data, opts)))
-    });
-
-    #[cfg(feature = "bmp")]
-    map.insert(ImageFormat::BMP, |data, opts| {
-        Ok(Box::new(zune_bmp::BmpDecoder::new_with_options(data, opts)))
-    });
-
-    #[cfg(feature = "jpeg-xl")]
-    map.insert(ImageFormat::JPEG_XL, |data, opts| {
-        let reader = ZReader::new(data);
-        Ok(Box::new(codecs::jpeg_xl::JxlDecoder::try_new(
-            reader, opts,
-        )?))
-    });
-
-    #[cfg(feature = "webp")]
-    map.insert(ImageFormat::WEBP, |data, _opts| {
-        Ok(Box::new(codecs::webp::ZuneWebpDecoder::new(data)?))
-    });
-
-    #[cfg(feature = "heic")]
-    map.insert(ImageFormat::HEIC, |data, opts| {
-        Ok(Box::new(codecs::heic::HeifDecoder::new_with_options(
-            data, opts,
-        )))
-    });
-    #[cfg(feature = "jpeg_2000")]
-    {
-        (map.insert(ImageFormat::JPEG_2000, |data, opts| {
+        },
+        #[cfg(feature = "ppm")]
+        ImageFormat::PPM => |data, opts| {
+            Ok(Box::new(zune_ppm::PPMDecoder::new_with_options(data, opts)))
+        },
+        #[cfg(feature = "psd")]
+        ImageFormat::PSD => |data, opts| {
+            Ok(Box::new(zune_psd::PSDDecoder::new_with_options(data, opts)))
+        },
+        #[cfg(feature = "farbfeld")]
+        ImageFormat::Farbfeld => |data, opts| {
+            Ok(Box::new(zune_farbfeld::FarbFeldDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "qoi")]
+        ImageFormat::QOI => |data, opts| {
+            Ok(Box::new(zune_qoi::QoiDecoder::new_with_options(data, opts)))
+        },
+        #[cfg(feature = "hdr")]
+        ImageFormat::HDR => |data, opts| {
+            Ok(Box::new(zune_hdr::HdrDecoder::new_with_options(data, opts)))
+        },
+        #[cfg(feature = "bmp")]
+        ImageFormat::BMP => |data, opts| {
+            Ok(Box::new(zune_bmp::BmpDecoder::new_with_options(data, opts)))
+        },
+        #[cfg(feature = "jpeg-xl")]
+        ImageFormat::JPEG_XL => |data, opts| {
+            let reader = ZReader::new(data);
+            Ok(Box::new(codecs::jpeg_xl::JxlDecoder::try_new(
+                reader, opts,
+            )?))
+        },
+        #[cfg(feature = "gif")]
+        ImageFormat::GIF => |data, opts| {
+            Ok(Box::new(codecs::gif::GifDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "webp")]
+        ImageFormat::WEBP => |data, _opts| Ok(Box::new(codecs::webp::ZuneWebpDecoder::new(data)?)),
+        #[cfg(feature = "heic")]
+        ImageFormat::HEIC => |data, opts| {
+            Ok(Box::new(codecs::heic::HeifDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "jpeg_2000")]
+        ImageFormat::JPEG_2000 => |data, opts| {
             Ok(Box::new(
                 codecs::jpeg_2000::Jpeg2000Decoder::new_with_options(data, opts),
             ))
-        }));
-    }
+        },
+        _ => return None,
+    };
+    Some(factory)
 }

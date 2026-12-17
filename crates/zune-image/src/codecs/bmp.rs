@@ -12,6 +12,7 @@
 //!
 //! Decoding is done by the delegate library [zune-bmp](zune_bmp)
 
+use crate::prelude::*;
 pub use zune_bmp::*;
 use zune_core::bytestream::ZByteReaderTrait;
 use zune_core::colorspace::ColorSpace;

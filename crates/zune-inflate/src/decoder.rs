@@ -330,12 +330,12 @@ impl<'a> DeflateDecoder<'a> {
                 if adler32_expected != adler32_found {
                     let err_msg =
                         DecodeErrorStatus::MismatchedAdler(adler32_expected, adler32_found);
-                    let err = InflateDecodeErrors::new(err_msg, &data);
+                    let err = InflateDecodeErrors::from_slice(err_msg, &data);
 
                     return Err(err);
                 }
             } else {
-                let err = InflateDecodeErrors::new(DecodeErrorStatus::InsufficientData, &data);
+                let err = InflateDecodeErrors::from_slice(DecodeErrorStatus::InsufficientData, &data);
 
                 return Err(err);
             }
@@ -485,12 +485,12 @@ impl<'a> DeflateDecoder<'a> {
 
                 if crc32_expected != crc32_found {
                     let err_msg = DecodeErrorStatus::MismatchedCRC(crc32_expected, crc32_found);
-                    let err = InflateDecodeErrors::new(err_msg, &data);
+                    let err = InflateDecodeErrors::from_slice(err_msg, &data);
 
                     return Err(err);
                 }
             } else {
-                let err = InflateDecodeErrors::new(DecodeErrorStatus::InsufficientData, &data);
+                let err = InflateDecodeErrors::from_slice(DecodeErrorStatus::InsufficientData, &data);
 
                 return Err(err);
             }
@@ -505,12 +505,12 @@ impl<'a> DeflateDecoder<'a> {
             if data.len() != ac {
                 let err = DecodeErrorStatus::Generic("ISIZE does not match actual bytes");
 
-                let err = InflateDecodeErrors::new(err, &data);
+                let err = InflateDecodeErrors::from_slice(err, &data);
 
                 return Err(err);
             }
         } else {
-            let err = InflateDecodeErrors::new(DecodeErrorStatus::InsufficientData, &data);
+            let err = InflateDecodeErrors::from_slice(DecodeErrorStatus::InsufficientData, &data);
 
             return Err(err);
         }
@@ -591,7 +591,7 @@ impl<'a> DeflateDecoder<'a> {
                     out_block.truncate(dest_offset);
 
                     let err_msg = DecodeErrorStatus::Generic("over-read stream");
-                    let error = InflateDecodeErrors::new(err_msg, out_block);
+                    let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                     return Err(error);
                 }
@@ -607,7 +607,7 @@ impl<'a> DeflateDecoder<'a> {
                     out_block.truncate(dest_offset);
 
                     let err_msg = DecodeErrorStatus::Generic("Len and nlen do not match");
-                    let error = InflateDecodeErrors::new(err_msg, out_block);
+                    let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                     return Err(error);
                 }
@@ -624,7 +624,7 @@ impl<'a> DeflateDecoder<'a> {
 
                     let err_msg =
                         DecodeErrorStatus::OutputLimitExceeded(self.options.limit, projected);
-                    let error = InflateDecodeErrors::new(err_msg, out_block);
+                    let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                     return Err(error);
                 }
@@ -640,7 +640,7 @@ impl<'a> DeflateDecoder<'a> {
                     out_block.truncate(dest_offset);
 
                     let err_msg = DecodeErrorStatus::CorruptData;
-                    let error = InflateDecodeErrors::new(err_msg, out_block);
+                    let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                     return Err(error);
                 }
@@ -650,9 +650,14 @@ impl<'a> DeflateDecoder<'a> {
 
                 dest_offset += len;
 
-                // get the new position to write.
-                self.stream.position =
-                    len + (self.stream.position - usize::from(self.stream.bits_left >> 3));
+                // get the new position to write. Near the end of the input the bit
+                // buffer also holds zero bytes padded in by `refill_slow` (counted in
+                // `over_read`) that were never read from the input; only the real
+                // buffered bytes may be given back.
+                let buffered = usize::from(self.stream.bits_left >> 3)
+                    .saturating_sub(self.stream.over_read);
+                self.stream.position = len + (self.stream.position - buffered);
+                self.stream.over_read = 0;
 
                 self.stream.reset();
 
@@ -665,7 +670,7 @@ impl<'a> DeflateDecoder<'a> {
                 out_block.truncate(dest_offset);
 
                 let err_msg = DecodeErrorStatus::Generic("Reserved block type 0b11 encountered");
-                let error = InflateDecodeErrors::new(err_msg, out_block);
+                let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                 return Err(error);
             }
@@ -677,7 +682,7 @@ impl<'a> DeflateDecoder<'a> {
                     out_block.truncate(dest_offset);
 
                     let err_msg = value;
-                    let error = InflateDecodeErrors::new(err_msg, out_block);
+                    let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                     return Err(error);
                 }
@@ -864,10 +869,16 @@ impl<'a> DeflateDecoder<'a> {
                         // offset requires a subtable
                         if (entry & HUFFDEC_EXCEPTIONAL) != 0 {
                             self.stream.drop_bits(OFFSET_TABLEBITS as u8);
+                            // A literal, a length that needed a subtable and the offset
+                            // table pointer can consume up to 38 bits, leaving as few as 18,
+                            // while the rest of a 15-bit offset codeword plus 13 extra bits
+                            // needs up to 20. Refill before decoding the offset subtable
+                            // entry (libdeflate does the same).
+                            if self.stream.bits_left < 32 {
+                                self.stream.refill();
+                            }
                             let extra = self.stream.peek_var_bits(((entry >> 8) & 0x3F) as usize);
                             entry = offset_decode_table[((entry >> 16) as usize + extra) & 511];
-                            // refill to handle some weird edge case where we have
-                            // less bits than needed for reading the lit-len
                         }
                         saved_bitbuf = self.stream.buffer;
 
@@ -882,7 +893,7 @@ impl<'a> DeflateDecoder<'a> {
                             out_block.truncate(dest_offset);
 
                             let err_msg = DecodeErrorStatus::CorruptData;
-                            let error = InflateDecodeErrors::new(err_msg, out_block);
+                            let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                             return Err(error);
                         }
@@ -984,7 +995,7 @@ impl<'a> DeflateDecoder<'a> {
                                 self.options.limit,
                                 dest_offset,
                             );
-                            let error = InflateDecodeErrors::new(err_msg, out_block);
+                            let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                             return Err(error);
                         }
@@ -1007,7 +1018,7 @@ impl<'a> DeflateDecoder<'a> {
                         out_block.truncate(dest_offset);
 
                         let err_msg = DecodeErrorStatus::CorruptData;
-                        let error = InflateDecodeErrors::new(err_msg, out_block);
+                        let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                         return Err(error);
                     }
@@ -1076,7 +1087,7 @@ impl<'a> DeflateDecoder<'a> {
                         out_block.truncate(dest_offset);
 
                         let err_msg = DecodeErrorStatus::CorruptData;
-                        let error = InflateDecodeErrors::new(err_msg, out_block);
+                        let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                         return Err(error);
                     }
@@ -1103,7 +1114,7 @@ impl<'a> DeflateDecoder<'a> {
 
                         let err_msg =
                             DecodeErrorStatus::OutputLimitExceeded(self.options.limit, dest_offset);
-                        let error = InflateDecodeErrors::new(err_msg, out_block);
+                        let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                         return Err(error);
                     }
@@ -1117,7 +1128,7 @@ impl<'a> DeflateDecoder<'a> {
                 out_block.truncate(dest_offset);
 
                 let err_msg = DecodeErrorStatus::CorruptData;
-                let error = InflateDecodeErrors::new(err_msg, out_block);
+                let error = InflateDecodeErrors::from_slice(err_msg, out_block);
 
                 return Err(error);
             }

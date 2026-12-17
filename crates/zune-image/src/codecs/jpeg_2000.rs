@@ -1,15 +1,23 @@
+//! JPEG 2000 decoding support, via [hayro-jpeg2000](hayro_jpeg2000)
+//!
+//! Both JP2 files and raw codestreams are read. There is no encoder.
 #![cfg(feature = "jpeg_2000")]
 
+use crate::prelude::*;
+use crate::channel::Channel;
 use crate::errors::ImageErrors;
+use crate::frame::Frame;
 use crate::image::Image;
 use crate::traits::DecoderTrait;
 use hayro_jpeg2000;
 use hayro_jpeg2000::DecodeSettings;
-use std::num::{NonZero, NonZeroU32};
+use core::num::{NonZero, NonZeroU32};
+use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZReader};
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 
+/// JPEG 2000 decoder, used through [`DecoderTrait`]
 pub struct Jpeg2000Decoder<T: ZByteReaderTrait> {
     decoder: ZReader<T>,
     options: DecoderOptions,
@@ -18,9 +26,11 @@ pub struct Jpeg2000Decoder<T: ZByteReaderTrait> {
     colorspace: ColorSpace,
 }
 impl<T: ZByteReaderTrait> Jpeg2000Decoder<T> {
+    /// A decoder reading from `data`, with default options
     pub fn new(data: T) -> Self {
         Jpeg2000Decoder::new_with_options(data, DecoderOptions::default())
     }
+    /// A decoder reading from `data`, with options such as size limits
     pub fn new_with_options(data: T, decoder_options: DecoderOptions) -> Self {
         Jpeg2000Decoder {
             decoder: ZReader::new(data),
@@ -42,7 +52,8 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
 
         let actual_decoder = hayro_jpeg2000::Image::new(raw_bytes.as_ref(), &settings)?;
 
-        let bytes = actual_decoder.decode()?;
+        let mut ctx = hayro_jpeg2000::DecoderContext::default();
+        let bytes = actual_decoder.decode(&mut ctx)?;
         let mut icc_bytes = None;
 
         let color = match actual_decoder.color_space() {
@@ -81,7 +92,32 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
         self.width = actual_decoder.width() as usize;
         self.height = actual_decoder.height() as usize;
 
-        let mut img = Image::from_u8(&bytes, self.width, self.height, color);
+        let mut channels = vec![
+            Channel::new_with_length::<u8>(self.width * self.height);
+            bytes.components().len()
+        ];
+        // round and store
+        for (output_channel, input_channel) in channels.iter_mut().zip(bytes.components()) {
+            if input_channel.bit_depth() != 8 {
+                return Err(ImageErrors::ImageDecodeErrors(format!(
+                    "Unsupported bit depth {}",
+                    input_channel.bit_depth()
+                )));
+            }
+            // safety: We have checked the channel type to be 8 above
+            let output_alias = unsafe { output_channel.alias_mut() };
+            for (output_pix, input_pix) in output_alias.iter_mut().zip(input_channel.samples()) {
+                // normal round
+                *output_pix = (input_pix + 0.5) as u8
+            }
+        }
+        let mut img = Image::new_frames(
+            vec![Frame::new(channels)],
+            BitDepth::Eight,
+            self.width,
+            self.height,
+            color,
+        );
 
         #[cfg(feature = "metadata")]
         {

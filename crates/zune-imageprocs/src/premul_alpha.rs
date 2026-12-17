@@ -43,6 +43,7 @@
 //!
 //! [`fastdiv_u32`]
 
+use crate::prelude::*;
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::colorspace::ColorSpace;
 use zune_core::log::warn;
@@ -100,6 +101,11 @@ impl PremultiplyAlpha {
 }
 
 impl OperationsTrait for PremultiplyAlpha {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // changes the alpha state of the whole image
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "pre-multiply alpha"
     }

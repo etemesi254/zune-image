@@ -1,3 +1,4 @@
+use crate::prelude::*;
 use crate::mathops::{compute_mod_u32, fastdiv_u32};
 use crate::traits::NumOps;
 use crate::utils::as_mut_array;
@@ -15,12 +16,12 @@ pub trait BlurAccumulator: Copy + Default {
     type Accum: Copy
         + Default
         + From<i32>
-        + std::ops::AddAssign
-        + std::ops::SubAssign
-        + std::ops::Add<Output = Self::Accum>
-        + std::ops::Sub<Output = Self::Accum>
-        + std::ops::Mul<Output = Self::Accum>
-        + std::ops::Div<Output = Self::Accum>;
+        + core::ops::AddAssign
+        + core::ops::SubAssign
+        + core::ops::Add<Output = Self::Accum>
+        + core::ops::Sub<Output = Self::Accum>
+        + core::ops::Mul<Output = Self::Accum>
+        + core::ops::Div<Output = Self::Accum>;
 
     fn to_accum(self) -> Self::Accum;
     fn from_accum(val: Self::Accum) -> Self;
@@ -102,9 +103,9 @@ fn horizontal_blur_region_fast_out_u8(region: &mut PlanarRegionOut<'_, u8>, radi
             let (r1, rest) = rest.split_at_mut(width);
             let (r2, r3) = rest.split_at_mut(width);
             let mut out_rows = [r0, r1, r2, r3];
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             {
-                if std::arch::is_aarch64_feature_detected!("neon") {
+                if aarch64_feature!("neon") {
                     unsafe {
                         aarch64::horizontal_blur_gaussian_inner_u8_neon(
                             &in_rows,
@@ -117,9 +118,9 @@ fn horizontal_blur_region_fast_out_u8(region: &mut PlanarRegionOut<'_, u8>, radi
                     continue;
                 }
             }
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             {
-                if std::arch::is_x86_feature_detected!("sse2") {
+                if x86_feature!("sse2") {
                     unsafe {
                         x86_64::horizontal_blur_gaussian_inner_u8_sse(
                             &in_rows,
@@ -127,7 +128,7 @@ fn horizontal_blur_region_fast_out_u8(region: &mut PlanarRegionOut<'_, u8>, radi
                             &mut out_rows,
                             width,
                             radius,
-                        )
+                        );
                     }
                     continue;
                 }
@@ -669,6 +670,11 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
     let depth = image.depth();
 
     let ignore_alpha = false;
+    if !sigma.is_finite() {
+        return Err(ImageErrors::GenericString(format!(
+            "Gaussian Blur sigma must be finite, got {sigma}"
+        )));
+    }
     let radius = sigma_to_radius_2pass(sigma);
 
     // Swap the panicking assert for a safe library error
@@ -678,9 +684,8 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
         )));
     }
     if radius <= 1 {
-        return Err(ImageErrors::GenericString(format!(
-            "Gaussian Blur radius is too small at {radius}"
-        )));
+        // sigma <= 0, or so small (below ~0.46) that the blur would have no visible effect
+        return Ok(());
     }
 
     // 1. Allocate our scratch image upfront for Out-Of-Place processing
@@ -702,18 +707,18 @@ pub(crate) fn impl_fast_gaussian_blur(sigma: f32, image: &mut Image) -> Result<(
                 image,
                 ignore_alpha,
                 |region| {
-                    #[cfg(target_arch = "aarch64")]
+                    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
                     {
-                        if std::arch::is_aarch64_feature_detected!("neon") {
+                        if aarch64_feature!("neon") {
                             unsafe {
                                 aarch64::vertical_blur_region_u8_neon(region, radius);
                             }
                             return;
                         }
                     }
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
                     {
-                        if std::arch::is_x86_feature_detected!("avx2") {
+                        if x86_feature!("avx2") {
                             unsafe {
                                 x86_64::vertical_blur_region_u8_avx2(region, radius);
                             }

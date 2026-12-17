@@ -38,3 +38,21 @@ name = "roundtrip_zlib"
 path = "fuzz_targets/roundtrip_zlib.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "decode_zlib"
+path = "fuzz_targets/decode_zlib.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "streaming"
+path = "fuzz_targets/streaming.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "encode"
+path = "fuzz_targets/encode.rs"
+test = false
+doc = false

@@ -1,3 +1,6 @@
+//! Unsharp-mask sharpening.
+//!
+//! See [`Sharpen`].
 /*
  * Copyright (c) 2023.
  *
@@ -61,11 +64,11 @@ impl Sharpen {
     /// Create a new unsharp mask
     ///
     /// # Arguments
-    /// - sigma: This value is passed to the gaussian filter,consult [it's documentation](crate::gaussian_blur::GaussianBlur)
-    /// on how to use it
+    /// - sigma: This value is passed to the gaussian filter,consult [its documentation](crate::blur::Blur)
+    ///   on how to use it
     ///
     /// - threshold: If the result of the blur and the initial image is greater than this,  add the difference, otherwise
-    /// skip
+    ///   skip
     ///  - percentage: `threshold*percentage`
     ///
     #[must_use]
@@ -79,6 +82,11 @@ impl Sharpen {
 }
 
 impl OperationsTrait for Sharpen {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Unsharpen"
     }

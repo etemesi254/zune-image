@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use nanorand::Rng;
-use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 
 use crate::core_filters::colorspace::ColorspaceConv;
@@ -23,7 +22,9 @@ fn test_rgb_to_cmyk() {
 }
 
 #[test]
+#[cfg(feature = "std")]
 fn test_real_time_rgb_to_cmyk() {
+    use zune_core::bytestream::ZCursor;
     use zune_core::options::DecoderOptions;
     use zune_jpeg::JpegDecoder;
 

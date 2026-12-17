@@ -180,13 +180,22 @@ where
             } else {
                 HuffmanTable::new(&num_symbols, symbols, dc_or_ac == 0, is_progressive)?
             };
-            new_tables.push((dc_or_ac, index, table));
+            // A later table replaces an earlier one in the same slot, so keep one table
+            // per slot. A segment can hold thousands of tables of a few bytes each.
+            match new_tables
+                .iter_mut()
+                .find(|(class, slot, _)| *class == dc_or_ac && *slot == index)
+            {
+                Some(entry) => entry.2 = table,
+                None => new_tables.push((dc_or_ac, index, table))
+            }
         }
         if cursor.remaining() > 0 {
             return Err(DecodeErrors::FormatStatic("Bogus Huffman table definition"));
         }
         // Commit phase: only after the entire body parsed cleanly.
         for (dc_or_ac, index, table) in new_tables {
+            let table = alloc::sync::Arc::new(table);
             if dc_or_ac == 0 {
                 decoder.entropy_tables.dc_huffman[index] = Some(table);
             } else {
@@ -230,7 +239,9 @@ where
                 )));
             }
 
-            // todo: value 1 is also forbidden in lossless mode
+            if decoder.seen_sof && decoder.info.sof.is_lossless() && dc_or_ac != 0 {
+                return Err(DecodeErrors::FormatStatic("Lossless JPEG only permits DC arithmetic conditioning"));
+            }
             match dc_or_ac {
                 0 => {
                     /* DC */
@@ -279,9 +290,9 @@ where
 #[allow(clippy::cast_possible_truncation, clippy::needless_range_loop)]
 pub(crate) fn parse_dqt<T: ZByteReaderTrait>(img: &mut JpegDecoder<T>) -> Result<(), DecodeErrors> {
     with_marker_body(img, |img, mut cursor| {
-        // Build the new tables into a local Vec so the body either commits
-        // entirely or commits not at all.
-        let mut new_tables: Vec<(usize, [i32; 64])> = Vec::new();
+        // Build the new tables into a fixed local array so the body either
+        // commits entirely or commits not at all, keeping at most one table per slot.
+        let mut new_tables: [Option<[i32; 64]>; MAX_COMPONENTS] = [None; MAX_COMPONENTS];
         while cursor.remaining() > 0 {
             let qt_info = cursor.read_u8()?;
             // 0 = 8 bit otherwise 16 bit dqt
@@ -326,11 +337,13 @@ pub(crate) fn parse_dqt<T: ZByteReaderTrait>(img: &mut JpegDecoder<T>) -> Result
             };
 
             trace!("Assigning qt table {table_position} with precision {precision}");
-            new_tables.push((table_position, dct_table));
+            new_tables[table_position] = Some(dct_table);
         }
         // Commit phase.
-        for (table_position, dct_table) in new_tables {
-            img.qt_tables[table_position] = Some(dct_table);
+        for (slot, dct_table) in img.qt_tables.iter_mut().zip(new_tables) {
+            if let Some(table) = dct_table {
+                *slot = Some(table);
+            }
         }
         Ok(())
     })
@@ -682,6 +695,8 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
             let component = &mut image.components[j];
             component.dc_huff_table = usize::from((y >> 4) & 0xF);
             component.ac_huff_table = usize::from(y & 0xF);
+            component.dc_pred = 0;
+            component.dc_diff = 0;
             trace!(
                 "Assigned huffman tables {}/{} to component {j}, id={}",
                 component.dc_huff_table,
@@ -693,16 +708,17 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
         image.spec_end = spec_end;
         image.succ_high = succ_high;
         image.succ_low = succ_low;
-
         // A restart interval is scan-local: each scan restarts the counter, since a scan's
         // data units are counted from its own SOS. Not resetting it here lets a scan whose
         // data-unit count is not a multiple of the interval leak its remainder into the next
         // component's scan, shifting every later restart boundary. In a non-interleaved file
         // each component is its own scan (ITU-T.81 A.2.1), so the leaked remainder misplaces
         // RST markers for the remaining components.
-        if image.restart_interval != 0 {
-            image.todo = image.restart_interval;
-        }
+        image.todo = if image.restart_interval == 0 {
+            0x7fff_ffff
+        } else {
+            image.restart_interval
+        };
 
         trace!("Ss={spec_start}, Se={spec_end} Ah={succ_high} Al={succ_low}");
 
@@ -908,7 +924,14 @@ pub(crate) fn parse_app2<T: ZByteReaderTrait>(
         // Commit phase.
         match payload {
             App2Payload::IccChunk(chunk) => decoder.icc_data.push(chunk),
-            App2Payload::GainMap(info) => decoder.info.gain_map_info.push(info),
+            App2Payload::GainMap(info) => {
+                // libultrahdr reads the first ISO 21496-1 segment of a JPEG and skips the rest.
+                if decoder.info.gain_map_info.is_empty() {
+                    decoder.info.gain_map_info.push(info);
+                } else {
+                    warn!("Skipping an extra gain map metadata segment");
+                }
+            }
             App2Payload::Mpf { offset, data } => {
                 decoder.info.multi_picture_information_offset = Some(offset);
                 decoder.info.multi_picture_information = Some(data);

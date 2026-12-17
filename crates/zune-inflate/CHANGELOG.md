@@ -1,3 +1,18 @@
+## Version 0.2.55
+
+- Compression: `DeflateEncoder` now compresses, at levels 0 (store) to 9 (default
+  6), to raw deflate (`encode_deflate`, which now returns the bytes), zlib
+  (`encode_zlib`) or gzip (`encode_gzip`, new). Levels 1 to 3 use a zstd-style
+  fast match finder, 4 to 9 libdeflate's hash chains with greedy and lazy
+  parsing. `DeflateEncodingOptions` (now public) sets the level, and
+  `MatchFinder` lets either match finder be used at any level
+- Add `StreamingDecoder`, a deflate decoder that takes its input in chunks of any
+  size and writes to a buffer you own (`decode_chunk`, `slide_window`, `set_limit`)
+- A truncated stream is now an error once the final chunk is passed, instead of
+  asking for more input or decoding the zero padding after it as data
+- Document the crate, `StreamingDecoder` and `DeflateEncoder`, with tested examples
+- `#![forbid(unsafe_code)]`
+
 ## Version 0.2.54
 
 - Add simple encoder

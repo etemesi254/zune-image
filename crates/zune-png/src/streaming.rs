@@ -130,7 +130,6 @@ where
             };
 
             self.current_idat_bytes_left = self.current_idat_bytes_left.saturating_sub(chunk_size);
-            decoder.reset_position();
 
             if zlib_header_left > 0 {
                 let skip = zlib_header_left.min(chunk_size.saturating_sub(chunk_pos));

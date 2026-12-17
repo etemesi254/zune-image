@@ -41,6 +41,10 @@ fn decode_writer_libdeflate(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+fn decode_writer_fdeflate(bytes: &[u8]) -> Vec<u8> {
+    fdeflate::decompress_to_vec(bytes).unwrap()
+}
+
 fn decode_writer_flate_gz(bytes: &[u8]) -> Vec<u8> {
     let mut writer = Vec::new();
 
@@ -87,6 +91,10 @@ fn decode_test(c: &mut Criterion) {
     group.bench_function("libdeflate", |b| {
         b.iter(|| black_box(decode_writer_libdeflate(data.as_slice())))
     });
+
+    group.bench_function("fdeflate", |b| {
+        b.iter(|| black_box(decode_writer_fdeflate(data.as_slice())))
+    });
 }
 
 fn decode_test_crow(c: &mut Criterion) {
@@ -107,6 +115,10 @@ fn decode_test_crow(c: &mut Criterion) {
 
     group.bench_function("libdeflate", |b| {
         b.iter(|| black_box(decode_writer_libdeflate(data.as_slice())))
+    });
+
+    group.bench_function("fdeflate", |b| {
+        b.iter(|| black_box(decode_writer_fdeflate(data.as_slice())))
     });
 }
 

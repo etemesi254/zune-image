@@ -11,7 +11,8 @@
 
 #![allow(dead_code)]
 
-use std::any::TypeId;
+use crate::prelude::*;
+use core::any::TypeId;
 
 use crate::channel::{Channel, ChannelErrors};
 use crate::deinterleave::{deinterleave_f32, deinterleave_u16, deinterleave_u8};
@@ -39,9 +40,12 @@ pub struct Frame {
 /// Byte order used when serializing `u16` samples.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
 pub enum Endianness {
+    /// The byte order of the machine the code runs on
     #[default]
     Native,
+    /// Most significant byte first
     Big,
+    /// Least significant byte first
     Little,
 }
 
@@ -71,9 +75,10 @@ impl Clone for Frame {
                 let mut new_channels =
                     vec![Channel::new_with_capacity_and_type(1, size_of, bit_type); channels.len()];
 
-                std::thread::scope(|c| {
+                // each channel on rayon's thread pool
+                rayon::scope(|c| {
                     for (old, new) in channels.iter().zip(new_channels.iter_mut()) {
-                        c.spawn(|| {
+                        c.spawn(|_| {
                             let old_alias = unsafe { old.alias() };
                             // make enough space to fit the new array
                             unsafe {
@@ -277,6 +282,9 @@ impl Frame {
             &self.channels[0..colorspace.num_components()]
         }
     }
+    /// All channels of the frame, without needing the colorspace.
+    ///
+    /// Unlike [`channels_ref`](Self::channels_ref), this cannot leave out alpha.
     pub fn channels_vec_ref(&self) -> &[Channel] {
         &self.channels
     }
@@ -411,7 +419,7 @@ impl Frame {
             }
         }
         let length = self.channels[0].len() * self.channels.len();
-        if length < into.len() {
+        if into.len() < length {
             return Err(ChannelErrors::BufferTooSmall {
                 expected: length,
                 actual: into.len(),
@@ -422,7 +430,7 @@ impl Frame {
             if BIG_ENDIAN {
                 x.to_be_bytes()
             } else {
-                x.to_ne_bytes()
+                x.to_le_bytes()
             }
         };
         match self.channels.len() {
@@ -489,6 +497,15 @@ impl Frame {
         Ok(length)
     }
 
+    /// Write the samples of a 16 bit frame into `into` as interleaved bytes in
+    /// the given byte order, e.g. `R G B R G B ...` with two bytes per sample.
+    ///
+    /// # Returns
+    /// The number of bytes written.
+    ///
+    /// # Errors
+    /// If the channels are not `u16`, or `into` is shorter than
+    /// `samples * 2` bytes.
     pub fn u16_to_u8_endian_into(
         &self, endianness: Endianness, into: &mut [u8],
     ) -> Result<usize, ChannelErrors> {
@@ -507,6 +524,8 @@ impl Frame {
             Endianness::Little => self.u16_to_an_endian::<false>(into),
         }
     }
+    /// Like [`u16_to_u8_endian_into`](Self::u16_to_u8_endian_into), returning a new
+    /// vector
     pub fn u16_to_u8_endian(&self, endianness: Endianness) -> Result<Vec<u8>, ChannelErrors> {
         for channel in &self.channels {
             if channel.type_id() != TypeId::of::<u16>() {
@@ -556,22 +575,16 @@ impl Frame {
         if color_space.num_components() != self.channels.len() {
             return None;
         }
-        let mut position = color_space.alpha_position().expect("No way!!");
-        if position == 0 {
-            position = 1;
-        }
-        let (src_c1, src_c2) = self.channels.split_at(position);
+        let position = color_space.alpha_position()?;
 
-        let src_alpha_channel;
-        let src_color_channels;
-        if position == 1 {
-            // argb
-            src_alpha_channel = &src_c1[0];
-            src_color_channels = src_c2;
+        // alpha is either first (ARGB) or last (RGBA, BGRA, LumaA)
+        let (src_color_channels, src_alpha_channel) = if position == 0 {
+            let (alpha, color) = self.channels.split_at(1);
+            (color, &alpha[0])
         } else {
-            src_alpha_channel = &src_c2[0];
-            src_color_channels = src_c1;
-        }
+            let (color, alpha) = self.channels.split_at(position);
+            (color, &alpha[0])
+        };
 
         Some((src_color_channels, src_alpha_channel))
     }
@@ -600,29 +613,27 @@ impl Frame {
         if color_space.num_components() != self.channels.len() {
             return None;
         }
-        let mut position = color_space.alpha_position().expect("No way!!");
-        if position == 0 {
-            position = 1;
-        }
-        let (src_c1, src_c2) = self.channels.split_at_mut(position);
+        let position = color_space.alpha_position()?;
 
-        let src_alpha_channel;
-        let src_color_channels;
-        if position == 1 {
-            // argb
-            src_alpha_channel = &mut src_c1[0];
-            src_color_channels = src_c2;
+        // alpha is either first (ARGB) or last (RGBA, BGRA, LumaA)
+        let (src_color_channels, src_alpha_channel) = if position == 0 {
+            let (alpha, color) = self.channels.split_at_mut(1);
+            (color, &mut alpha[0])
         } else {
-            src_alpha_channel = &mut src_c2[0];
-            src_color_channels = src_c1;
-        }
+            let (color, alpha) = self.channels.split_at_mut(position);
+            (color, &mut alpha[0])
+        };
 
         Some((src_color_channels, src_alpha_channel))
     }
 
+    /// The numerator of the frame's display duration, which is
+    /// `numerator / denominator` seconds
     pub const fn numerator(&self) -> usize {
         self.numerator
     }
+    /// The denominator of the frame's display duration, which is
+    /// `numerator / denominator` seconds
     pub const fn denominator(&self) -> usize {
         self.denominator
     }
@@ -631,7 +642,32 @@ impl Frame {
 #[allow(unused_imports)]
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use crate::prelude::*;
+    #[test]
+    fn u16_to_u8_endian_writes_interleaved_bytes() {
+        use zune_core::colorspace::ColorSpace;
+
+        use super::{Endianness, Frame};
+
+        // two LumaA pixels
+        let frame = Frame::from_u16(&[0x0102, 0x0304, 0x0506, 0x0708], ColorSpace::LumaA, 1, 1);
+        assert_eq!(
+            frame.u16_to_u8_endian(Endianness::Big).unwrap(),
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(
+            frame.u16_to_u8_endian(Endianness::Little).unwrap(),
+            [2, 1, 4, 3, 6, 5, 8, 7]
+        );
+        // a larger buffer is fine, a smaller one is an error
+        let mut big = [0; 10];
+        assert_eq!(frame.u16_to_u8_endian_into(Endianness::Big, &mut big).unwrap(), 8);
+        assert_eq!(&big[..8], &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let mut small = [0; 7];
+        assert!(frame.u16_to_u8_endian_into(Endianness::Big, &mut small).is_err());
+    }
+
+    use core::num::{NonZeroU32, NonZeroUsize};
 
     use zune_core::colorspace::ColorSpace;
 
@@ -761,5 +797,43 @@ mod benchmarks {
         b.iter(|| {
             let _ = c1.clone();
         });
+    }
+}
+
+#[cfg(test)]
+mod alpha_split_tests {
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::channel::Channel;
+    use crate::frame::Frame;
+
+    fn frame(n: usize) -> Frame {
+        // channel i is filled with the value i
+        let channels = (0..n).map(|i| Channel::from_elm(4, i as u8)).collect();
+        Frame::new(channels)
+    }
+    fn first(c: &Channel) -> u8 {
+        c.reinterpret_as::<u8>().unwrap()[0]
+    }
+
+    #[test]
+    fn alpha_is_separated_for_every_layout() {
+        for (cs, alpha_index) in [
+            (ColorSpace::RGBA, 3),
+            (ColorSpace::BGRA, 3),
+            (ColorSpace::ARGB, 0),
+            (ColorSpace::LumaA, 1),
+        ] {
+            let mut f = frame(cs.num_components());
+            let (color, alpha) = f.separate_color_and_alpha_ref(cs).unwrap();
+            assert_eq!(first(alpha), alpha_index, "{cs:?}");
+            assert!(color.iter().all(|c| first(c) != alpha_index), "{cs:?}");
+            assert_eq!(color.len(), cs.num_components() - 1);
+
+            let (color, alpha) = f.separate_color_and_alpha_mut(cs).unwrap();
+            assert_eq!(first(alpha), alpha_index, "{cs:?}");
+            assert!(color.iter().all(|c| first(c) != alpha_index), "{cs:?}");
+        }
+        assert!(frame(3).separate_color_and_alpha_ref(ColorSpace::RGB).is_none());
     }
 }

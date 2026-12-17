@@ -3,148 +3,7 @@
  *
  * This software is free software; You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
-//! A fast, correct, and safe PNG and APNG decoder.
-//!
-//! This crate provides a flexible decoder for Portable Network Graphics (PNG) images,
-//! including full support for Animated PNGs (APNG). It is designed to be highly performant
-//! while correctly handling edge cases, various bit depths (8-bit and 16-bit), and complex
-//! APNG compositing lifecycles.
-//!
-//! # Features
-//! - **Standard PNG Support:** Decodes static PNGs across all standard color types and depths.
-//! - **Animated PNG (APNG) Support:** Provides tools to extract, dispose, and blend animated frames correctly.
-//! - **16-bit to 8-bit Stripping:** Optional native stripping of 16-bit images down to 8-bit.
-//! - **Endianness Handling:** Automatically manages byte swapping for 16-bit depth images on Little Endian systems.
-//! - **Zero-Allocation Decoding:** Ability to decode directly into pre-allocated buffers.
-//!
-//! # Basic Usage (Static Images)
-//!
-//! Decoding a standard, single-frame PNG is straightforward. You initialize the decoder,
-//! read the headers to understand the image properties, and then decode the pixels.
-//!
-//! ```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_core::result::DecodingResult;
-//! use zune_png::PngDecoder;
-//!
-//! // 1. Provide the raw bytes to the decoder
-//! let file_data = std::fs::read("image.png").unwrap();
-//! let mut decoder = PngDecoder::new(ZCursor::new(&file_data));
-//!
-//! // 2. Decode headers to populate image info
-//! decoder.decode_headers().unwrap();
-//!
-//! // 3. Retrieve useful metadata
-//! let (width, height) = decoder.dimensions().unwrap();
-//! let colorspace = decoder.colorspace().unwrap();
-//!
-//! // 4. Decode the image data
-//! match decoder.decode().unwrap() {
-//!     DecodingResult::U8(pixels) => {
-//!         // Handle standard 8-bit per channel images
-//!         println!("Decoded {} bytes", pixels.len());
-//!     }
-//!     DecodingResult::U16(pixels) => {
-//!         // Handle 16-bit per channel images
-//!         println!("Decoded {} 16-bit samples", pixels.len());
-//!     }
-//!     _ => unreachable!(),
-//! }
-//! ```
-//!
-//! # Animated Images (APNG)
-//!
-//! APNG files store multiple frames that must be composited sequentially onto a main canvas.
-//! The APNG specification defines a strict lifecycle for rendering frames:
-//! 1. **Disposal**: The canvas is modified based on the *previous* frame's disposal rules (e.g., cleared or reverted).
-//! 2. **Blending**: The *current* frame is drawn onto the canvas using its blend operation.
-//!
-//! To correctly decode an APNG, you must maintain the state of the main canvas and a backup canvas
-//! across iterations. The `post_process_image_apng` utility function correctly abstracts the math and
-//! state management needed for handling `DisposeOp` and `BlendOp` across both `u8` and `u16` depths.
-//!
-//! ## Example: Decoding an APNG
-//!
-//! ```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_core::result::DecodingResult;
-//! use zune_png::{PngDecoder, FrameInfo, post_process_image_apng};
-//!
-//! let file_data = std::fs::read("animated.png").unwrap();
-//! let mut decoder = PngDecoder::new(ZCursor::new(&file_data));
-//!
-//! decoder.decode_headers().unwrap();
-//!
-//! if decoder.is_animated() {
-//!     let info = decoder.info().unwrap().clone();
-//!     let colorspace = decoder.colorspace().unwrap();
-//!     let components = colorspace.num_components();
-//!
-//!     // 1. Allocate buffers for the entire canvas size
-//!     let buffer_size = info.width * info.height * components;
-//!     let mut output_canvas = vec![0u8; buffer_size];
-//!     let mut backup_canvas = vec![0u8; buffer_size];
-//!
-//!     // 2. Track the previous frame's rules for proper disposal
-//!     let mut prev_frame_info: Option<FrameInfo> = None;
-//!
-//!     // 3. Loop through all frames
-//!     while decoder.more_frames() {
-//!         decoder.decode_headers().unwrap();
-//!
-//!         // Clone the current frame info so we can store it at the end of the loop
-//!         let frame = decoder.frame_info().unwrap().clone();
-//!
-//!         match decoder.decode().unwrap() {
-//!             DecodingResult::U8(frame_pixels) => {
-//!                 // 4. Run the compositing lifecycle
-//!                 post_process_image_apng(
-//!                     &info,
-//!                     colorspace,
-//!                     &frame,
-//!                     prev_frame_info.as_ref(), // Pass previous rules for disposal
-//!                     &frame_pixels,
-//!                     &mut backup_canvas,       // Used internally for DisposeOp::Previous
-//!                     &mut output_canvas,       // The main rendering surface
-//!                     None                      // Optional gamma override
-//!                 ).unwrap();
-//!
-//!                 // `output_canvas` now contains the fully composited current frame!
-//!                 // You can save it, display it, or push it to a video encoder here.
-//!
-//!                 // 5. Save current frame info to act as disposal instructions for the next loop
-//!                 prev_frame_info = Some(frame);
-//!             }
-//!             DecodingResult::U16(_) => {
-//!                 // post_process_image_apng is generic and supports U16 as well!
-//!                 // (Implementation omitted for brevity)
-//!             }
-//!             _ => {}
-//!         }
-//!     }
-//! }
-//! ```
-//! # Zero-Allocation Decoding
-//!
-//! For performance-critical applications, or when processing many images in a loop, you can avoid
-//! allocations by decoding directly into a pre-allocated slice using `decode_into()`.
-//!
-//! ```no_run
-//! use zune_core::bytestream::ZCursor;
-//! use zune_png::PngDecoder;
-//!
-//! let file_data = std::fs::read("image.png").unwrap();
-//! let mut decoder = PngDecoder::new(ZCursor::new(&file_data));
-//!
-//! decoder.decode_headers().unwrap();
-//!
-//! // Calculate the exact bytes needed for the output
-//! let buffer_size = decoder.output_buffer_size().unwrap();
-//! let mut output = vec![0u8; buffer_size]; // Allocate once!
-//!
-//! // Decode directly into the slice
-//! decoder.decode_into(&mut output).unwrap();
-//! ```
+//! The PNG decoder, see the [crate documentation](crate) for how to use it.
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -494,6 +353,14 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
         self.actl_info.is_some()
     }
 
+    /// How many times an animated PNG plays, from its `acTL` chunk: 0 means
+    /// forever. `None` if the image is not animated.
+    ///
+    /// Call [`decode_headers`](Self::decode_headers) first.
+    pub fn num_plays(&self) -> Option<u32> {
+        self.actl_info.map(|actl| actl.num_plays)
+    }
+
     /// Returns `true` if there are still unread frames remaining in an animated image.
     ///
     /// This function evaluates the number of frame control (`fcTL`) chunks seen so far
@@ -505,10 +372,16 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
     ///
     /// # Example
     /// ```no_run
-    /// // Assuming decoder is initialized and headers are decoded
+    /// use zune_core::bytestream::ZCursor;
+    /// use zune_png::PngDecoder;
+    ///
+    /// let data = std::fs::read("animated.png").unwrap();
+    /// let mut decoder = PngDecoder::new(ZCursor::new(&data));
+    /// decoder.decode_headers().unwrap();
+    ///
     /// while decoder.more_frames() {
     ///     decoder.decode_headers().unwrap();
-    ///     let current_frame_info = decoder.frame_info().unwrap();
+    ///     let current_frame_info = decoder.frame_info().unwrap().clone();
     ///     let pixels = decoder.decode().unwrap();
     /// }
     /// ```

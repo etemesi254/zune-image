@@ -8,6 +8,7 @@
 
 #![cfg(test)]
 
+use crate::prelude::*;
 use crate::codecs::ImageFormat;
 
 #[test]
@@ -45,4 +46,237 @@ fn test_fractal() {
         })
         .unwrap();
     image.write_to_vec(ImageFormat::PPM).unwrap();
+}
+
+/// A fresh, empty directory for a test
+#[cfg(feature = "std")]
+fn test_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("zune-image-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn save_with_options_uses_the_options() {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::EncoderOptions;
+
+    use crate::image::Image;
+
+    let dir = test_dir("save-options");
+    let image = Image::from_fn::<u8, _>(128, 128, ColorSpace::RGB, |y, x, px| {
+        px[0] = (x * 2) as u8;
+        px[1] = (y * 2) as u8;
+        px[2] = ((x * y) % 256) as u8;
+    });
+    let low = dir.join("low.jpg");
+    let high = dir.join("high.jpg");
+    image
+        .save_with_options(&low, EncoderOptions::default().set_quality(20))
+        .unwrap();
+    image
+        .save_with_options(&high, EncoderOptions::default().set_quality(95))
+        .unwrap();
+    let (low, high) = (std::fs::read(low).unwrap(), std::fs::read(high).unwrap());
+    assert_eq!(&low[..2], &[0xFF, 0xD8]);
+    assert!(low.len() < high.len(), "{} >= {}", low.len(), high.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn save_matches_extensions_without_regard_to_case() {
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::image::Image;
+
+    let dir = test_dir("save-case");
+    let path = dir.join("PHOTO.PNG");
+    Image::fill(7_u8, ColorSpace::Luma, 8, 8).save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[1..4], b"PNG");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn saving_to_a_format_without_encoder_keeps_the_existing_file() {
+    use zune_core::colorspace::ColorSpace;
+
+    use crate::image::Image;
+
+    let dir = test_dir("save-no-encoder");
+    let path = dir.join("existing.bmp");
+    std::fs::write(&path, b"keep me").unwrap();
+    let result = Image::fill(7_u8, ColorSpace::Luma, 8, 8).save_to(&path, ImageFormat::BMP);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn encode_with_options_matches_write_to_vec_with_options() {
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::EncoderOptions;
+
+    use crate::image::Image;
+
+    let image = Image::fill(90_u8, ColorSpace::RGB, 32, 32);
+    let options = EncoderOptions::default().set_quality(40);
+    let mut sink = Vec::new();
+    image
+        .encode_with_options(ImageFormat::JPEG, options, &mut sink)
+        .unwrap();
+    let vec = image
+        .write_to_vec_with_options(ImageFormat::JPEG, options)
+        .unwrap();
+    assert_eq!(sink, vec);
+}
+
+mod registered_decoders {
+    use crate::prelude::*;
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+
+    use crate::codecs::{
+        register_decoder, register_format_detection_hook, BoxableReader, ImageFormat,
+    };
+    use crate::errors::ImageErrors;
+    use crate::image::Image;
+    use crate::traits::DecoderTrait;
+
+    /// Decodes to a 1x1 grey image whose value says which decoder ran
+    struct Marker<R> {
+        _reader: R,
+        value: u8,
+    }
+
+    impl<R: BoxableReader> DecoderTrait for Marker<R> {
+        fn decode(&mut self) -> Result<Image, ImageErrors> {
+            Ok(Image::fill(self.value, ColorSpace::Luma, 1, 1))
+        }
+        fn dimensions(&self) -> Option<(usize, usize)> {
+            Some((1, 1))
+        }
+        fn out_colorspace(&self) -> ColorSpace {
+            ColorSpace::Luma
+        }
+        fn name(&self) -> &'static str {
+            "marker"
+        }
+    }
+
+    fn read(data: &'static [u8]) -> Result<Image, ImageErrors> {
+        Image::read(ZCursor::new(data), DecoderOptions::default())
+    }
+
+    fn value(image: &Image) -> u8 {
+        image.frames_ref()[0].channels_ref(ColorSpace::Luma, false)[0]
+            .reinterpret_as::<u8>()
+            .unwrap()[0]
+    }
+
+    #[test]
+    fn a_registered_signature_is_detected() {
+        const FORMAT: ImageFormat = ImageFormat::Custom("test-detected");
+        register_decoder(FORMAT, |r, _| {
+            Ok(Box::new(Marker {
+                _reader: r,
+                value: 7,
+            }))
+        });
+        register_format_detection_hook(FORMAT, b"DETECTED", None);
+
+        let image = read(b"DETECTED and some data").unwrap();
+        assert_eq!(value(&image), 7);
+        assert_eq!(image.metadata().image_format(), Some(FORMAT));
+    }
+
+    #[test]
+    fn the_mask_ignores_bytes() {
+        const FORMAT: ImageFormat = ImageFormat::Custom("test-masked");
+        register_decoder(FORMAT, |r, _| {
+            Ok(Box::new(Marker {
+                _reader: r,
+                value: 5,
+            }))
+        });
+        register_format_detection_hook(FORMAT, b"MSK\0\0K", Some(b"\xFF\xFF\xFF\0\0"));
+
+        assert_eq!(value(&read(b"MSK12K").unwrap()), 5);
+        assert_eq!(value(&read(b"MSKabK").unwrap()), 5);
+        // bytes past the end of the mask are compared
+        assert!(read(b"MSK12X").is_err());
+    }
+
+    #[test]
+    fn a_format_can_have_several_signatures() {
+        const FORMAT: ImageFormat = ImageFormat::Custom("test-several");
+        register_decoder(FORMAT, |r, _| {
+            Ok(Box::new(Marker {
+                _reader: r,
+                value: 6,
+            }))
+        });
+        register_format_detection_hook(FORMAT, b"FIRSTSIG", None);
+        register_format_detection_hook(FORMAT, b"SECONDSIG", None);
+
+        assert_eq!(value(&read(b"FIRSTSIG").unwrap()), 6);
+        assert_eq!(value(&read(b"SECONDSIG").unwrap()), 6);
+    }
+
+    #[test]
+    fn without_a_signature_a_format_is_used_explicitly() {
+        const FORMAT: ImageFormat = ImageFormat::Custom("test-explicit");
+        register_decoder(FORMAT, |r, _| {
+            Ok(Box::new(Marker {
+                _reader: r,
+                value: 3,
+            }))
+        });
+
+        assert!(read(b"anything").is_err());
+        let mut decoder = FORMAT.decoder(ZCursor::new(b"anything")).unwrap();
+        assert_eq!(value(&decoder.decode().unwrap()), 3);
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn open_falls_back_to_the_extension() {
+        const FORMAT: ImageFormat = ImageFormat::Custom("testext");
+        register_decoder(FORMAT, |r, _| {
+            Ok(Box::new(Marker {
+                _reader: r,
+                value: 8,
+            }))
+        });
+
+        let dir = super::test_dir("registered-extension");
+        let path = dir.join("picture.TestExt");
+        std::fs::write(&path, b"no recognisable signature").unwrap();
+
+        let image = Image::open(&path).unwrap();
+        assert_eq!(value(&image), 8);
+        assert_eq!(image.metadata().image_format(), Some(FORMAT));
+
+        // an unregistered extension is still an error
+        let other = dir.join("picture.unregistered");
+        std::fs::write(&other, b"no recognisable signature").unwrap();
+        assert!(Image::open(&other).is_err());
+    }
+
+    #[test]
+    fn data_shorter_than_a_signature_falls_through_to_the_built_ins() {
+        register_format_detection_hook(
+            ImageFormat::Custom("test-long"),
+            b"A SIGNATURE LONGER THAN THE FILE",
+            None,
+        );
+        // a 1x1 PPM, shorter than the registered signature
+        let image = read(b"P5 1 1 255 \x09").unwrap();
+        assert_eq!(image.metadata().image_format(), Some(ImageFormat::PPM));
+    }
 }

@@ -110,8 +110,8 @@ fn lossless_huffman_headers_expose_dimensions() {
 }
 
 #[test]
-fn lossless_huffman_pixel_decode_remains_unsupported() {
-    let data = lossless_header(8, 0x11, 0);
+fn high_precision_lossless_huffman_pixel_decode_remains_unsupported() {
+    let data = lossless_header(16, 0x11, 0);
     let mut decoder = JpegDecoder::new(ZCursor::new(&data));
     decoder.decode_headers().unwrap();
     let mut output = vec![0xA5; decoder.output_buffer_size().unwrap()];
@@ -143,7 +143,9 @@ fn lossless_arithmetic_headers_expose_dimensions() {
         assert_eq!(info.components, component_count);
         assert!(info.sof.is_lossless());
 
-        let error = decoder.decode().unwrap_err();
+        let mut unsupported = data.clone();
+        unsupported[6] = 12;
+        let error = JpegDecoder::new(ZCursor::new(&unsupported)).decode().unwrap_err();
         assert!(matches!(
             error,
             DecodeErrors::Unsupported(UnsupportedSchemes::LosslessArithmetic)
@@ -187,7 +189,8 @@ fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
         for &(seq_no, num_markers) in chunks {
             data.extend_from_slice(&[0xFF, 0xE2, 0x00, 0x14]);
             data.extend_from_slice(b"ICC_PROFILE\0");
-            data.extend_from_slice(&[seq_no, num_markers, b'i', b'c', b'c', b'0' + seq_no]);
+            let tag = b'0'.wrapping_add(seq_no);
+            data.extend_from_slice(&[seq_no, num_markers, b'i', b'c', b'c', tag]);
         }
         data.extend_from_slice(&base[2..]);
         data
@@ -225,6 +228,49 @@ fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
         decoder.icc_profile().as_deref(),
         Some(b"icc1icc2".as_slice())
     );
+
+    let chunks: Vec<(u8, u8)> = (1..=255).map(|seq_no| (seq_no, 255)).collect();
+    let data = with_icc_chunks(base, &chunks);
+    let mut decoder = JpegDecoder::new(ZCursor::new(&data));
+    decoder.decode_headers().unwrap();
+    let profile: Vec<u8> = (1..=255)
+        .flat_map(|seq_no| [b'i', b'c', b'c', b'0'.wrapping_add(seq_no)])
+        .collect();
+    assert_eq!(decoder.icc_profile(), Some(profile));
+}
+
+#[test]
+fn only_the_first_gain_map_segment_is_kept() {
+    fn gain_map_segment(payload: &[u8]) -> Vec<u8> {
+        let mut body = b"urn:iso:std:iso:ts:21496:-1\0".to_vec();
+        body.extend_from_slice(payload);
+        let mut segment = vec![0xFF, 0xE2];
+        segment.extend_from_slice(&(body.len() as u16 + 2).to_be_bytes());
+        segment.extend_from_slice(&body);
+        segment
+    }
+
+    let base: &[u8] = include_bytes!("../../../test-images/jpeg/sampling_factors.jpg");
+    let eoi = base
+        .windows(2)
+        .rposition(|marker| marker == [0xFF, 0xD9])
+        .unwrap();
+    let mut data = base[..2].to_vec();
+    data.extend_from_slice(&gain_map_segment(b"first gain map"));
+    data.extend_from_slice(&gain_map_segment(b"second gain map"));
+    data.extend_from_slice(&base[2..eoi]);
+    data.extend_from_slice(&gain_map_segment(b"gain map after the scan"));
+    data.extend_from_slice(&base[eoi..]);
+
+    let mut decoder = JpegDecoder::new(ZCursor::new(&data));
+    let pixels = decoder.decode().unwrap();
+    assert_eq!(
+        pixels,
+        JpegDecoder::new(ZCursor::new(base)).decode().unwrap()
+    );
+    let gain_map_info = decoder.info().unwrap().gain_map_info;
+    assert_eq!(gain_map_info.len(), 1);
+    assert_eq!(gain_map_info[0].data, b"first gain map");
 }
 
 #[test]
@@ -322,4 +368,32 @@ fn extended_huffman_8_bit_decode_remains_supported() {
 
     let actual = decoder.decode().expect("8-bit SOF1 pixels should decode");
     assert_eq!(actual, expected);
+}
+
+#[cfg(not(feature = "arith"))]
+#[test]
+fn unsupported_arithmetic_sof_returns_typed_unsupported_error() {
+    let seq = include_bytes!("../../../test-images/jpeg/arith/seq.jpg");
+    let err = JpegDecoder::new(ZCursor::new(seq.as_slice()))
+        .decode_headers()
+        .expect_err("SOF9 without arith feature must fail");
+    assert!(
+        matches!(
+            err,
+            DecodeErrors::Unsupported(UnsupportedSchemes::ExtendedSequentialDctArithmetic)
+        ),
+        "expected Unsupported(ExtendedSequentialDctArithmetic), got {err:?}"
+    );
+
+    let prog = include_bytes!("../../../test-images/jpeg/arith/prog.jpg");
+    let err = JpegDecoder::new(ZCursor::new(prog.as_slice()))
+        .decode_headers()
+        .expect_err("SOF10 without arith feature must fail");
+    assert!(
+        matches!(
+            err,
+            DecodeErrors::Unsupported(UnsupportedSchemes::ProgressiveDctArithmetic)
+        ),
+        "expected Unsupported(ProgressiveDctArithmetic), got {err:?}"
+    );
 }

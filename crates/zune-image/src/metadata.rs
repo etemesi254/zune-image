@@ -11,6 +11,7 @@
 //! This module provides the ability to store image metadata and transfer it
 //! from one image to another
 
+use crate::prelude::*;
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::{ColorCharacteristics, ColorPrimaries, ColorSpace};
 
@@ -23,10 +24,19 @@ mod exif;
 /// or it's not
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum AlphaState {
+    /// The color channels have been multiplied by alpha
     PreMultiplied,
+    /// The color channels are independent of alpha (straight alpha), as most
+    /// formats store them
     NonPreMultiplied,
 }
 
+/// The gain map of an Ultra HDR image.
+///
+/// Work in progress: nothing fills this in yet, so it is hidden from the docs
+/// until gain map support lands.
+#[doc(hidden)]
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct GainMapImage {
     pub(crate) width: usize,
@@ -57,13 +67,20 @@ pub struct ImageMetadata {
     /// whether or not the image is in linear colorspace or gamma encoded
     pub(crate) is_linear: bool,
     /// The explicit xy coordinates of the colors (from cHRM)
+    #[cfg_attr(not(feature = "jpeg-xl"), allow(dead_code))]
     pub(crate) color_primaries: Option<ColorPrimaries>,
     /// The target color space standard (from cICP color_primaries field, e.g., 9 for Rec2020)
+    #[cfg_attr(not(feature = "jpeg-xl"), allow(dead_code))]
     pub(crate) color_standard: Option<u8>,
-    /// Maximum Content Light Level in nits (from cLLI chunk)
+    /// Maximum Content Light Level in nits (from cLLI chunk). Read by the
+    /// upcoming gain map support, not used yet
+    #[allow(dead_code)]
     pub(crate) max_cll: Option<u32>,
-    /// Gain map image (currently can be extracted from JPEG)
+    /// Gain map image, see [`GainMapImage`]. Not filled in yet
+    #[allow(dead_code)]
     pub(crate) gain_map_image: Option<GainMapImage>,
+    /// How many times an animation plays, 0 for forever
+    pub(crate) loop_count: Option<u32>,
 }
 
 impl Default for ImageMetadata {
@@ -85,11 +102,27 @@ impl Default for ImageMetadata {
             color_standard: None,
             max_cll: None,
             gain_map_image: None,
+            loop_count: None,
         }
     }
 }
 
 impl ImageMetadata {
+    /// How many times an animation plays, 0 meaning forever, if the image is
+    /// animated and its format records it (APNG does).
+    ///
+    /// Encoders of animated formats write it; when it is `None` they loop
+    /// forever.
+    pub const fn loop_count(&self) -> Option<u32> {
+        self.loop_count
+    }
+
+    /// Set how many times an animation plays, 0 meaning forever. See
+    /// [`loop_count`](Self::loop_count).
+    pub fn set_loop_count(&mut self, loop_count: Option<u32>) {
+        self.loop_count = loop_count;
+    }
+
     /// Return the exif metadata of an image or none if it
     /// doesn't exist
     ///
@@ -195,23 +228,34 @@ impl ImageMetadata {
         self.format
     }
 
+    /// Whether the color channels are premultiplied by alpha
     pub const fn alpha(&self) -> AlphaState {
         self.alpha
     }
+    /// Whether [`alpha`](Self::alpha) is [`AlphaState::PreMultiplied`]
     pub fn is_premultiplied_alpha(&self) -> bool {
         self.alpha.eq(&AlphaState::PreMultiplied)
     }
 
+    /// Record whether the color channels are premultiplied by alpha. This only
+    /// changes the metadata; to convert the pixels, use the `PremultiplyAlpha`
+    /// operation in zune-imageprocs
     pub fn set_alpha(&mut self, alpha_state: AlphaState) {
         self.alpha = alpha_state;
     }
 
+    /// Set the ICC profile, as raw bytes. Encoders that support ICC profiles write
+    /// it; the pixels are not converted
     pub fn set_icc_chunk(&mut self, icc_chunk: Vec<u8>) {
         self.icc_chunk = Some(icc_chunk);
     }
     /// Return the icc chunk of the image
     pub fn icc_chunk(&self) -> Option<&Vec<u8>> {
         self.icc_chunk.as_ref()
+    }
+    /// Remove the icc chunk from the image, returning it if there was one
+    pub fn remove_icc_chunk(&mut self) -> Option<Vec<u8>> {
+        self.icc_chunk.take()
     }
 
     /// Return whether the image is in linear colorspace or not

@@ -15,14 +15,13 @@ use core::fmt::{Debug, Display, Formatter};
 
 /// A struct returned when decompression fails
 ///
-/// This struct contains two fields,
+/// It has two fields:
 ///
-/// - `error`:Tells you the error that actually occured.
-/// - `data`: Gives you decoded data up until that point when
-/// the error was encountered.
+/// - `error`: what went wrong.
+/// - `data`: the bytes decoded before the error.
 ///
-/// One can recover data up to the error if they so wish but
-/// guarantees about data state is not given
+/// The bytes in `data` can be used to recover part of a damaged stream, but
+/// how much of it is correct is not guaranteed.
 pub struct InflateDecodeErrors {
     /// reason why decompression fails
     pub error: DecodeErrorStatus,
@@ -31,27 +30,16 @@ pub struct InflateDecodeErrors {
 }
 
 impl InflateDecodeErrors {
-    /// Create a new decode wrapper with data being
-    /// how many bytes we actually decoded before hitting an error
-    ///
-    /// # Arguments
-    /// - `error`: Error encountered during decoding
-    /// - `data`:  Data up to that point of decoding
-    ///
-    /// # Returns
-    /// Itself
-    pub fn new(error: DecodeErrorStatus, data: &[u8]) -> InflateDecodeErrors {
-        InflateDecodeErrors {
-            error,
-            data: data.to_vec()
-        }
+    /// Create an error, with `data` holding the bytes decoded before it.
+    pub fn new(error: DecodeErrorStatus, data: Vec<u8>) -> InflateDecodeErrors {
+        InflateDecodeErrors { error, data }
     }
-    /// Create a new decode wrapper with an empty vector
-    ///
-    /// # Arguments
-    /// - `error`: Error encountered during decoding.
+    /// Create an error, copying the bytes decoded before it.
+    pub(crate) fn from_slice(error: DecodeErrorStatus, data: &[u8]) -> InflateDecodeErrors {
+        InflateDecodeErrors::new(error, data.to_vec())
+    }
     pub fn new_with_error(error: DecodeErrorStatus) -> InflateDecodeErrors {
-        InflateDecodeErrors::new(error, &[])
+        InflateDecodeErrors::new(error, Vec::new())
     }
 }
 

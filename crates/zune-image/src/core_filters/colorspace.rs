@@ -17,6 +17,7 @@
 //! the library converts the image to an intermediate colorspace(most of the time this is RGB or RGBA)
 //! and then from the intermediate color converts it to the desired colorspace
 //!
+use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::{ColorSpace, ALL_COLORSPACES};
 
@@ -53,6 +54,7 @@ pub struct ColorspaceConv {
 }
 
 impl ColorspaceConv {
+    /// An operation converting images to the colorspace `to`
     pub fn new(to: ColorSpace) -> ColorspaceConv {
         ColorspaceConv { to }
     }

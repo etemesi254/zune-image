@@ -1,9 +1,7 @@
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use core::arch::aarch64::*;
-#[cfg(target_arch = "aarch64")]
-use rayon::prelude::*;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn transpose_8_by_8_neon_u8(
@@ -61,7 +59,7 @@ unsafe fn transpose_8_by_8_neon_u8(
     vst1_u8(out.as_mut_ptr().add(out_stride * 7), out7);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn transpose_8_by_8_neon_u16(
@@ -119,7 +117,7 @@ unsafe fn transpose_8_by_8_neon_u16(
     vst1q_u16(out.as_mut_ptr().add(out_stride * 7), out7);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
 #[inline]
 unsafe fn transpose_neon_float_4x4_inner(
@@ -155,7 +153,7 @@ unsafe fn transpose_neon_float_4x4_inner(
 // (These map exactly to the sse41 logic, just wrapping the NEON inner loops)
 // ===========================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub unsafe fn transpose_neon_u8(
     in_matrix: &[u8], out_matrix: &mut [u8], width: usize, height: usize
 ) {
@@ -173,7 +171,7 @@ pub unsafe fn transpose_neon_u8(
     let main_src_h = src_h - (src_h % BLOCK);
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    main_dest.par_chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
+    main_dest.chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
         let dest_y_start = band_idx * BLOCK;
 
         for dest_x in (0..main_src_h).step_by(BLOCK) {
@@ -205,7 +203,7 @@ pub unsafe fn transpose_neon_u8(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub unsafe fn transpose_neon_u16(
     in_matrix: &[u16], out_matrix: &mut [u16], width: usize, height: usize
 ) {
@@ -223,7 +221,7 @@ pub unsafe fn transpose_neon_u16(
     let main_src_h = src_h - (src_h % BLOCK);
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    main_dest.par_chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
+    main_dest.chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
         let dest_y_start = band_idx * BLOCK;
 
         for dest_x in (0..main_src_h).step_by(BLOCK) {
@@ -253,7 +251,7 @@ pub unsafe fn transpose_neon_u16(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 pub unsafe fn transpose_neon_float(
     in_matrix: &[f32], out_matrix: &mut [f32], width: usize, height: usize
 ) {
@@ -271,7 +269,7 @@ pub unsafe fn transpose_neon_float(
     let main_src_h = src_h - (src_h % BLOCK);
     let (main_dest, bottom_dest) = out_matrix.split_at_mut(main_src_w * dest_w);
 
-    main_dest.par_chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
+    main_dest.chunks_mut(BLOCK * dest_w).enumerate().for_each(|(band_idx, dest_band)| {
         let dest_y_start = band_idx * BLOCK;
 
         for dest_x in (0..main_src_h).step_by(BLOCK) {
@@ -301,7 +299,7 @@ pub unsafe fn transpose_neon_float(
     }
 }
 #[cfg(test)]
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon_transpose_tests {
     use super::*;
     // Adjust this import path depending on where your scalar transpose actually lives
@@ -324,7 +322,7 @@ mod neon_transpose_tests {
 
     #[test]
     fn test_transpose_neon_u8_equivalence() {
-        if !std::arch::is_aarch64_feature_detected!("neon") {
+        if !aarch64_feature!("neon") {
             return;
         }
 
@@ -349,7 +347,7 @@ mod neon_transpose_tests {
 
     #[test]
     fn test_transpose_neon_u16_equivalence() {
-        if !std::arch::is_aarch64_feature_detected!("neon") {
+        if !aarch64_feature!("neon") {
             return;
         }
 
@@ -374,7 +372,7 @@ mod neon_transpose_tests {
 
     #[test]
     fn test_transpose_neon_f32_equivalence() {
-        if !std::arch::is_aarch64_feature_detected!("neon") {
+        if !aarch64_feature!("neon") {
             return;
         }
 

@@ -143,6 +143,10 @@ typedef enum ZImageFormat {
    * Windows Bitmap Files
    */
   ZilBMP,
+  /**
+   * Graphics Interchange Format
+   */
+  ZilGIF,
 } ZImageFormat;
 
 /**

@@ -9,7 +9,8 @@
 //! Resize an image to a new width and height
 //!
 //!
-use std::cmp::PartialEq;
+use crate::prelude::*;
+use core::cmp::PartialEq;
 
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::colorspace::ColorCharacteristics;
@@ -18,19 +19,21 @@ use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
 use zune_image::frame::Frame;
 use zune_image::image::Image;
-use zune_image::metadata::AlphaState;
+use zune_image::planar_regions::PlanarRegionMut;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
-use crate::premul_alpha::PremultiplyAlpha;
 use crate::resize::seperable_kernel::{
-    resample_region_generic, resample_region_u8, LinearLightLut, PrecomputedKernels,
+    resample_strip_f32_f32, resample_strip_f32_u16, resample_strip_f32_u8,
+    resample_strip_u8_dispatch, AxisKernels, F32Plan, Load, ResampleSample, U8Plan, U8Tables,
 };
-use crate::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
+use crate::transfer_curve::curve::Curve;
+use crate::transfer_curve::{ConversionType, TransferFunction};
 
 pub(crate) mod seperable_kernel;
 
 /// Resampling algorithms available for image resizing.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ResizeMethod {
     /// Lanczos filter with a window of 3. Provides the highest quality and sharpest
     /// results for both upscaling and downscaling, but is the slowest.
@@ -52,11 +55,20 @@ pub enum ResizeMethod {
     /// Bilinear interpolation. Very fast, but produces blurry results when upscaling
     /// and aliasing artifacts when downscaling.
     Bilinear,
+    /// Box filter. When shrinking, each output pixel is the average of the input
+    /// pixels it covers; when enlarging, pixels are repeated. Matches ImageMagick's
+    /// `-scale`.
+    Box,
+    /// Nearest neighbour. Each output pixel is a copy of the input pixel nearest to
+    /// its center, with no averaging or interpolation, so no new colors are created.
+    /// Matches ImageMagick's `-sample`.
+    Nearest,
     //MagicKernelSharp
 }
 
 /// Geometry constraints for calculating the final resized dimensions.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub enum ResizeDimensions {
     /// Resizes the image by a percentage of its original width and height (e.g., `50`, `75`).
     Percentage(usize, usize),
@@ -77,6 +89,15 @@ pub enum ResizeDimensions {
     /// Scales the image so its total pixel count matches the specified area, maintaining aspect ratio.
     Area(usize),
 }
+
+impl ResizeDimensions {
+    /// The width and height `image` would have after resizing to these
+    /// dimensions.
+    #[must_use]
+    pub fn output_dimensions(self, image: &Image) -> (usize, usize) {
+        calc_absolute_dimensions(self, image)
+    }
+}
 /// Resizes an image to new dimensions using a specified resampling algorithm.
 ///
 /// # Color Accuracy
@@ -84,10 +105,17 @@ pub enum ResizeDimensions {
 /// To prevent visual artifacts (such as dark fringing or color shifting), this operation
 /// automatically performs mathematical resampling in a **linear color space**.
 ///
-/// 1. If the image is gamma-encoded (e.g., sRGB), it is temporarily linearized.
-/// 2. If the image has an alpha channel, it is temporarily converted to **premultiplied alpha**.
-/// 3. The image is resampled.
-/// 4. The image is converted back to its original gamma and alpha state.
+/// 1. If the image is gamma-encoded (e.g., sRGB), samples are linearized.
+/// 2. If the image has straight alpha, colors are **premultiplied** by it.
+/// 3. The samples are resampled.
+/// 4. The result goes back to the original gamma and alpha state.
+///
+/// This happens row by row while resampling, so no converted copy of the image is
+/// made. u8 images without alpha are resampled in 16-bit fixed point at 13 bits of
+/// linear light, everything else in `f32`.
+///
+/// An axis whose size does not change is copied, not filtered, so resizing only the
+/// width never blurs the rows, whatever the method.
 ///
 /// # Example
 ///
@@ -126,12 +154,289 @@ impl Resize {
     }
 }
 
+/// Index of the input pixel nearest to the center of each output pixel.
+///
+/// When the center falls exactly between two pixels the lower one is taken, as
+/// ImageMagick's `-sample` does.
+fn nearest_indices(in_size: usize, out_size: usize) -> Vec<usize> {
+    let ratio = in_size as f64 / out_size as f64;
+    (0..out_size)
+        .map(|i| {
+            let idx = ((i as f64 + 0.5) * ratio - 1.0).ceil().max(0.0) as usize;
+            idx.min(in_size - 1)
+        })
+        .collect()
+}
+
+fn resize_nearest(image: &mut Image, new_w: usize, new_h: usize) -> Result<(), ImageErrors> {
+    let (old_w, old_h) = image.dimensions();
+    if old_w == 0 || old_h == 0 || new_w == 0 || new_h == 0 {
+        return Err(ImageErrors::GenericStr(
+            "Cannot resize an image to or from zero pixels",
+        ));
+    }
+    let xs = nearest_indices(old_w, new_w);
+    let ys = nearest_indices(old_h, new_h);
+    let depth = image.depth().bit_type();
+
+    fn sample<T: Copy>(src: &[T], old_w: usize, xs: &[usize], ys: &[usize]) -> Vec<T> {
+        let mut out = Vec::with_capacity(xs.len() * ys.len());
+        for &y in ys {
+            let row = &src[y * old_w..(y + 1) * old_w];
+            out.extend(xs.iter().map(|&x| row[x]));
+        }
+        out
+    }
+
+    for channel in image.channels_mut(false) {
+        let new_channel = match depth {
+            BitType::U8 => {
+                let px = sample(channel.reinterpret_as::<u8>()?, old_w, &xs, &ys);
+                let mut c = Channel::from_elm(px.len(), 0_u8);
+                c.reinterpret_as_mut::<u8>()?.copy_from_slice(&px);
+                c
+            }
+            BitType::U16 => {
+                let px = sample(channel.reinterpret_as::<u16>()?, old_w, &xs, &ys);
+                let mut c = Channel::from_elm(px.len(), 0_u16);
+                c.reinterpret_as_mut::<u16>()?.copy_from_slice(&px);
+                c
+            }
+            BitType::F32 => {
+                let px = sample(channel.reinterpret_as::<f32>()?, old_w, &xs, &ys);
+                let mut c = Channel::from_elm(px.len(), 0.0_f32);
+                c.reinterpret_as_mut::<f32>()?.copy_from_slice(&px);
+                c
+            }
+            d => return Err(ImageErrors::ImageOperationNotImplemented("Resize", d)),
+        };
+        *channel = new_channel;
+    }
+    image.set_dimensions(new_w, new_h);
+    Ok(())
+}
+
+/// What resampling does about color, from the image's metadata
+struct ColorHandling {
+    transfer_function: TransferFunction,
+    /// For each channel: whether it goes through the transfer curve. Every
+    /// channel but alpha does, unless the image is linear already
+    linearize: Vec<bool>,
+    /// The alpha channel colors are premultiplied by while resampling, for
+    /// straight alpha; `None` when there is no alpha or it is premultiplied already
+    premultiply: Option<usize>,
+}
+
+impl ColorHandling {
+    fn new(image: &Image) -> ColorHandling {
+        let colorspace = image.colorspace();
+
+        let mut alpha = None;
+        if colorspace.has_alpha() {
+            alpha = colorspace.alpha_position();
+        }
+
+        // gamma encoded images are resampled in linear light, see the type docs
+        let trc = image.metadata().color_trc();
+        let image_is_linear = trc == Some(ColorCharacteristics::Linear);
+        let transfer_function = TransferFunction::from(trc.unwrap_or(ColorCharacteristics::sRGB));
+
+        let mut linearize = vec![false; colorspace.num_components()];
+        if !image_is_linear {
+            for (c, linearize) in linearize.iter_mut().enumerate() {
+                *linearize = Some(c) != alpha;
+            }
+        }
+
+        let mut premultiply = alpha;
+        if image.metadata().is_premultiplied_alpha() {
+            premultiply = None;
+        }
+
+        ColorHandling {
+            transfer_function,
+            linearize,
+            premultiply,
+        }
+    }
+
+    /// Whether any channel goes through the transfer curve
+    fn any_linearized(&self) -> bool {
+        self.linearize.contains(&true)
+    }
+}
+
+/// The output size, and the kernels for each axis (`None` for an axis that
+/// keeps its size)
+struct Axes {
+    in_width: usize,
+    width: usize,
+    height: usize,
+    horizontal: Option<AxisKernels>,
+    vertical: Option<AxisKernels>,
+}
+
+/// u8 images without alpha to premultiply: 16-bit fixed point
+fn resize_u8_fixed_point(
+    image: &mut Image, axes: &Axes, color: &ColorHandling,
+) -> Result<(), ImageErrors> {
+    let tables = U8Tables::new(color.transfer_function);
+    let plan = U8Plan {
+        horizontal: axes.horizontal.as_ref(),
+        vertical: axes.vertical.as_ref(),
+        in_width: axes.in_width,
+        linearize: color.linearize.clone(),
+        tables: &tables,
+    };
+    resample_frames::<u8, _>(image, axes, |region, src| {
+        resample_strip_u8_dispatch(region, src, &plan);
+    })
+}
+
+/// Everything else: u8 with alpha to premultiply, u16 and f32, in f32
+fn resize_in_f32(image: &mut Image, axes: &Axes, color: &ColorHandling) -> Result<(), ImageErrors> {
+    let depth = image.depth();
+    let (old_w, old_h) = image.dimensions();
+    let channels = image.colorspace().num_components();
+    let frames = image.frames_ref().len();
+    let in_samples = old_w * old_h * channels * frames;
+    let out_samples = axes.width * axes.height * channels * frames;
+    let function = color.transfer_function;
+
+    // u8 samples to f32, with and without the curve
+    let mut u8_plain = [0.0_f32; 256];
+    let mut u8_linear = [0.0_f32; 256];
+    for i in 0..256 {
+        u8_plain[i] = i as f32 / 255.0;
+        u8_linear[i] = function.linearize(u8_plain[i]);
+    }
+
+    // u16 and f32 samples to linear light: a table of every u16 value for large
+    // u16 images, otherwise the curve (itself a table when there are enough
+    // samples, see `Curve`)
+    let mut u16_linear: Option<Vec<f32>> = None;
+    let mut to_linear: Option<Curve> = None;
+    // and the way back, for every depth
+    let mut to_gamma: Option<Curve> = None;
+
+    if color.any_linearized() {
+        to_gamma = Some(Curve::new(
+            function,
+            ConversionType::LinearToGamma,
+            out_samples,
+        ));
+
+        if depth == BitDepth::Sixteen && in_samples >= 16 * 65536 {
+            let table = (0..=u16::MAX)
+                .map(|v| function.linearize(f32::from(v) / 65535.0))
+                .collect();
+            u16_linear = Some(table);
+        } else if depth != BitDepth::Eight {
+            to_linear = Some(Curve::new(
+                function,
+                ConversionType::GammaToLinear,
+                in_samples,
+            ));
+        }
+    }
+
+    let mut load = Vec::with_capacity(channels);
+    let mut store = Vec::with_capacity(channels);
+    for &linearize in &color.linearize {
+        if linearize {
+            load.push(Load {
+                u8_table: &u8_linear,
+                u16_table: u16_linear.as_deref(),
+                curve: to_linear.as_ref(),
+            });
+            store.push(to_gamma.as_ref());
+        } else {
+            load.push(Load {
+                u8_table: &u8_plain,
+                u16_table: None,
+                curve: None,
+            });
+            store.push(None);
+        }
+    }
+
+    let plan = F32Plan {
+        horizontal: axes.horizontal.as_ref(),
+        vertical: axes.vertical.as_ref(),
+        in_width: axes.in_width,
+        load,
+        store,
+        premultiply: color.premultiply,
+    };
+
+    match depth.bit_type() {
+        BitType::U8 => resample_frames::<u8, _>(image, axes, |region, src| {
+            resample_strip_f32_u8(region, src, &plan);
+        }),
+        BitType::U16 => resample_frames::<u16, _>(image, axes, |region, src| {
+            resample_strip_f32_u16(region, src, &plan);
+        }),
+        BitType::F32 => resample_frames::<f32, _>(image, axes, |region, src| {
+            resample_strip_f32_f32(region, src, &plan);
+        }),
+        d => Err(ImageErrors::ImageOperationNotImplemented("resize", d)),
+    }
+}
+
+/// Resample every frame of `image` to the size in `axes`: `strip` fills one strip
+/// of output rows from all the source channels, strips run on threads
+fn resample_frames<T, F>(image: &mut Image, axes: &Axes, strip: F) -> Result<(), ImageErrors>
+where
+    T: ResampleSample,
+    F: Fn(&mut PlanarRegionMut<'_, T>, &[&[T]]) + Send + Sync,
+{
+    let colorspace = image.colorspace();
+    let depth = image.depth();
+    let channels = colorspace.num_components();
+    let out_len = axes.width * axes.height * depth.size_of();
+
+    for frame in image.frames_mut() {
+        // separate zeroed allocations, not clones of one channel
+        let mut new_channels = Vec::with_capacity(channels);
+        for _ in 0..channels {
+            new_channels.push(Channel::new_with_bit_type(out_len, depth.bit_type()));
+        }
+        let mut resized = Frame::new(new_channels);
+
+        {
+            let mut src = Vec::with_capacity(channels);
+            for channel in frame.channels_ref(colorspace, false) {
+                src.push(channel.reinterpret_as::<T>()?);
+            }
+            T::par_process_frame_regions(
+                &mut resized,
+                axes.width,
+                axes.height,
+                colorspace,
+                |region| strip(region, &src),
+            )?;
+        }
+
+        // swap the resized channels into the frame
+        let old_channels = frame.channels_mut(colorspace, false);
+        let new_channels = resized.channels_mut(colorspace, false);
+        for (old, new) in old_channels.iter_mut().zip(new_channels) {
+            core::mem::swap(old, new);
+        }
+    }
+    Ok(())
+}
+
 impl OperationsTrait for Resize {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels, so every channel must change together
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
     fn name(&self) -> &'static str {
         "Resize"
     }
 
-    #[allow(clippy::too_many_lines, unused_variables)]
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         let (old_w, old_h) = image.dimensions();
         let (new_w, new_h) = calc_absolute_dimensions(self.dimensions, image);
@@ -141,161 +446,31 @@ impl OperationsTrait for Resize {
             return Ok(());
         }
 
-        let is_image_linear = image.metadata().color_trc() == Some(ColorCharacteristics::Linear);
-        let transfer_function = TransferFunction::from(
-            image
-                .metadata()
-                .color_trc()
-                .unwrap_or(ColorCharacteristics::sRGB),
-        );
-
-        let is_premultiplied = image.metadata().is_premultiplied_alpha();
-        let colorspace = image.colorspace();
-        let has_alpha = colorspace.has_alpha();
-        let original_depth = image.depth();
-        let needs_premultiply = !is_premultiplied && has_alpha;
-
-        if needs_premultiply {
-            // Convert before linearizing so the transfer curve runs at full precision
-            image.convert_depth(BitDepth::Float32)?;
+        if self.method == ResizeMethod::Nearest {
+            // a plain copy of pixels, so no linearizing or premultiplying is needed
+            return resize_nearest(image, new_w, new_h);
         }
-
-        // u8 images are linearized inside the resampler via lookup tables, since 8 bits
-        // can't hold linear light without crushing dark tones.
-        let linearize_in_kernel = !is_image_linear && image.depth().bit_type() == BitType::U8;
-        let linearize_whole_image = !is_image_linear && !linearize_in_kernel;
-
-        if linearize_whole_image {
-            trace!("Converting image to linear along resize method");
-            TransferCurve::new(transfer_function, ConversionType::GammaToLinear)
-                .execute_impl(image)?;
-        }
-
-        if needs_premultiply {
-            trace!("Premultiplying alpha along resize method");
-            PremultiplyAlpha::new(AlphaState::PreMultiplied).execute_impl(image)?;
-        }
-
-        let depth = image.depth().bit_type();
-        // Channel lengths are in bytes
-        let pix_size = image.depth().size_of();
-
         trace!("Resize dims -> width:{new_w} height:{new_h}");
 
-        let precomputed_kernels = if depth == BitType::U8 {
-            PrecomputedKernels::new_both_axes(old_w, old_h, new_w, new_h, self.method)
-        } else {
-            PrecomputedKernels::new(old_w, old_h, new_w, new_h, self.method)
+        let axes = Axes {
+            in_width: old_w,
+            width: new_w,
+            height: new_h,
+            horizontal: AxisKernels::new(old_w, new_w, self.method),
+            vertical: AxisKernels::new(old_h, new_h, self.method),
         };
-        let linear_lut = linearize_in_kernel.then(|| LinearLightLut::new(transfer_function));
+        let color = ColorHandling::new(image);
 
-        for frame in image.frames_mut() {
-            let src_channels: Vec<&Channel> =
-                frame.channels_ref(colorspace, false).iter().collect();
-            let num_channels = src_channels.len();
-
-            let new_channels = vec![Channel::new_with_bit_type(new_w * new_h * pix_size, depth); num_channels];
-            let mut dest_frame = Frame::new(new_channels);
-
-            // 2. Dispatch to the frame primitive using the new dimensions
-            match depth {
-                BitType::U8 => {
-                    let src_slices: Vec<&[u8]> = src_channels
-                        .iter()
-                        .map(|c| c.reinterpret_as().unwrap())
-                        .collect();
-                    Image::par_process_frame_regions::<u8, _>(
-                        &mut dest_frame,
-                        new_w,
-                        new_h,
-                        colorspace,
-                        false,
-                        |region| {
-                            resample_region_u8(
-                                region,
-                                &src_slices,
-                                old_w,
-                                &precomputed_kernels,
-                                linear_lut.as_ref(),
-                            );
-                        },
-                    )?;
-                }
-                BitType::U16 => {
-                    let src_slices: Vec<&[u16]> = src_channels
-                        .iter()
-                        .map(|c| c.reinterpret_as().unwrap())
-                        .collect();
-                    
-                    Image::par_process_frame_regions::<u16, _>(
-                        &mut dest_frame,
-                        new_w,
-                        new_h,
-                        colorspace,
-                        false,
-                        |region| {
-                            resample_region_generic::<u16>(
-                                region,
-                                &src_slices,
-                                old_w,
-                                &precomputed_kernels,
-                            );
-                        },
-                    )?;
-                }
-                BitType::F32 => {
-                    let src_slices: Vec<&[f32]> = src_channels
-                        .iter()
-                        .map(|c| c.reinterpret_as().unwrap())
-                        .collect();
-                    Image::par_process_frame_regions::<f32, _>(
-                        &mut dest_frame,
-                        new_w,
-                        new_h,
-                        colorspace,
-                        false,
-                        |region| {
-                            resample_region_generic::<f32>(
-                                region,
-                                &src_slices,
-                                old_w,
-                                &precomputed_kernels,
-                            );
-                        },
-                    )?;
-                }
-                d => return Err(ImageErrors::ImageOperationNotImplemented("resize", d)),
-            }
-
-            // 3. Swap the processed, resized channels back into the original frame
-            for (old_chan, new_chan) in frame
-                .channels_mut(colorspace, false)
-                .iter_mut()
-                .zip(dest_frame.channels_mut(colorspace, false))
-            {
-                std::mem::swap(old_chan, new_chan);
-            }
+        if image.depth() == BitDepth::Eight && color.premultiply.is_none() {
+            resize_u8_fixed_point(image, &axes, &color)?;
+        } else {
+            resize_in_f32(image, &axes, &color)?;
         }
 
         image.set_dimensions(new_w, new_h);
-
-        if needs_premultiply {
-            trace!("Un-premultiplying alpha along resize method");
-            PremultiplyAlpha::new(AlphaState::NonPreMultiplied).execute_impl(image)?;
-        }
-
-        if linearize_whole_image {
-            trace!("Converting image back to gamma along resize method");
-            TransferCurve::new(transfer_function, ConversionType::LinearToGamma)
-                .execute_impl(image)?;
-        }
-
-        if needs_premultiply {
-            image.convert_depth(original_depth)?;
-        }
-
         Ok(())
     }
+
     fn supported_types(&self) -> &'static [BitType] {
         &[BitType::U8, BitType::U16, BitType::F32]
     }
@@ -360,9 +535,10 @@ fn calc_absolute_dimensions(resize_dims: ResizeDimensions, image: &Image) -> (us
         ResizeDimensions::Exact(w, h) => (w, h),
 
         // Percentage math
+        // rounded to the nearest pixel, as ImageMagick does
         ResizeDimensions::Percentage(percent_w, percent_h) => (
-            orig_w.saturating_mul(percent_w) / 100,
-            orig_h.saturating_mul(percent_h) / 100,
+            orig_w.saturating_mul(percent_w).saturating_add(50) / 100,
+            orig_h.saturating_mul(percent_h).saturating_add(50) / 100,
         ),
 
         // Provide width, calculate height to keep aspect ratio

@@ -10,6 +10,7 @@
 //!
 //!  A description can be found [here](https://homepages.inf.ed.ac.uk/rbf/CVonline/LOCAL_COPIES/MANDUCHI1/Bilateral_Filtering.html)
 //!
+use crate::prelude::*;
 use crate::simd_fn;
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
@@ -72,6 +73,11 @@ impl BilateralFilter {
 }
 
 impl OperationsTrait for BilateralFilter {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Bilateral Filter"
     }
@@ -139,7 +145,7 @@ simd_fn!(
 fn bilateral_filter_region<T>(region: &mut PlanarRegionOut<'_, T>, coeffs: &BilateralCoeffs)
 where
     T: Copy + NumOps<T> + Default + Send + Sync,
-    i32: std::convert::From<T>,
+    i32: core::convert::From<T>,
 {
     let radius = coeffs.radius as i32;
     let width = region.width;
@@ -252,6 +258,7 @@ fn init_bilateral(
 
 #[cfg(test)]
 mod tests {
+    use crate::prelude::*;
     use crate::bilateral_filter::BilateralFilter;
     use zune_image::image::Image;
     use zune_image::traits::OperationsTrait;

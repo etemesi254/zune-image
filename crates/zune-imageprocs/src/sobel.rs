@@ -8,6 +8,9 @@
 #![allow(clippy::items_after_statements)]
 
 //! Sobel derivative filter
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)] // the tests link std, whose methods take over
+use num_traits::Float;
 use crate::simd_fn;
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
@@ -43,6 +46,7 @@ use zune_image::traits::{OperationColorValues, OperationsTrait};
 pub struct Sobel;
 
 impl Sobel {
+    /// Create a new Sobel edge detector.
     #[must_use]
     pub fn new() -> Sobel {
         Self
@@ -50,6 +54,11 @@ impl Sobel {
 }
 
 impl OperationsTrait for Sobel {
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // each channel is processed on its own through the masked region helpers
+        zune_image::traits::ChannelMaskSupport::Native
+    }
+
     fn name(&self) -> &'static str {
         "Sobel"
     }
@@ -135,6 +144,8 @@ simd_fn!(
     }
 );
 
+/// Scalar implementation of the 3×3 gradient magnitude for 8-bit regions:
+/// each output is `sqrt(gx² + gy²)` of the given kernels, saturated to 255.
 #[inline(always)] // Try to get some calc elided
 pub fn gradient_region_fallback(
     region: &mut PlanarRegionOut<'_, u8>, gx: &[i32; 9], gy: &[i32; 9],
@@ -255,13 +266,15 @@ pub fn gradient_region_fallback(
         }
     }
 }
+/// Compute the 3×3 gradient magnitude `sqrt(gx² + gy²)` of a region for any
+/// sample type, accumulating in `Acc`.
 pub fn gradient_region<T, Acc>(region: &mut PlanarRegionOut<'_, T>, gx: &[Acc; 9], gy: &[Acc; 9])
 where
     T: NumOps<T> + Copy + Default + Send + Sync,
     Acc: Copy
         + Default
-        + std::ops::Add<Output = Acc>
-        + std::ops::Mul<Output = Acc>
+        + core::ops::Add<Output = Acc>
+        + core::ops::Mul<Output = Acc>
         + Into<f64>
         + From<T>,
 {

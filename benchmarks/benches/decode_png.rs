@@ -13,7 +13,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use spng::{ContextFlags, DecodeFlags};
 use zune_benches::sample_path;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
@@ -38,18 +37,7 @@ fn decode_zune(data: &[u8]) -> Vec<u8> {
         .unwrap()
 }
 
-fn decode_spng(data: &[u8]) -> Vec<u8> {
-    let cursor = std::io::Cursor::new(data);
-    let mut decoder = spng::Decoder::new(cursor);
-    decoder.set_decode_flags(DecodeFlags::TRANSPARENCY);
-    decoder.set_context_flags(ContextFlags::IGNORE_ADLER32);
 
-    let (_, mut reader) = decoder.read_info().unwrap();
-    let output_buffer_size = reader.output_buffer_size();
-    let mut out = vec![0; output_buffer_size];
-    reader.next_frame(&mut out).unwrap();
-    out
-}
 
 fn generic_bench<S: AsRef<Path>>(c: &mut Criterion, path: S, name: &str) {
     let data = read(path).unwrap();
@@ -65,9 +53,7 @@ fn generic_bench<S: AsRef<Path>>(c: &mut Criterion, path: S, name: &str) {
         b.iter(|| black_box(decode_ref(data.as_slice())))
     });
 
-    group.bench_function("spng", |b| {
-        b.iter(|| black_box(decode_spng(data.as_slice())))
-    });
+
 }
 
 fn decode_test(c: &mut Criterion) {

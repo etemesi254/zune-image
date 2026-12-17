@@ -1,9 +1,16 @@
+//! Reading images from URLs (the `web` feature)
+//!
+//! [`open_web`] downloads with a blocking HTTP request, via [ureq], and decodes
+//! the data as it arrives; the response is only read as far as the decoder needs.
 #![cfg(feature = "web")]
+use crate::prelude::*;
 use crate::errors::ImageErrors;
 use crate::image::Image;
 use std::io::BufRead;
 use std::io::{Error, ErrorKind, Read, Result as IoResult, Seek, SeekFrom};
 use zune_core::options::DecoderOptions;
+/// A seekable reader over an HTTP response body, which downloads data as it
+/// is read and keeps what it has downloaded
 pub struct WebBuffer {
     /// The contiguous buffer holding downloaded data
     buffer: Vec<u8>,
@@ -31,6 +38,10 @@ impl WebBuffer {
         }
     }
 
+    /// Start a GET request for `url`
+    ///
+    /// # Errors
+    /// If the request fails or the server returns an error status.
     pub fn new(url: &str) -> Result<Self, Box<dyn std::error::Error>> {
         // Perform a synchronous GET request
         let resp = ureq::get(url).call()?;
@@ -85,7 +96,7 @@ impl Read for WebBuffer {
         }
 
         // Copy from our internal buffer to the caller's buffer
-        let to_read = std::cmp::min(buf.len(), available);
+        let to_read = core::cmp::min(buf.len(), available);
         buf[..to_read].copy_from_slice(&self.buffer[pos..pos + to_read]);
 
         // Advance our internal cursor
@@ -143,7 +154,7 @@ impl Seek for WebBuffer {
         self.pull_until(new_pos)?;
 
         // Update the position, capping it at the actual EOF if the seek was beyond the file size.
-        self.position = std::cmp::min(new_pos, self.buffer.len() as u64);
+        self.position = core::cmp::min(new_pos, self.buffer.len() as u64);
 
         Ok(self.position)
     }
@@ -168,6 +179,8 @@ impl BufRead for WebBuffer {
     }
 }
 
+/// Download and decode the image at `url`, see
+/// [`Image::open_web`](crate::image::Image::open_web)
 pub fn open_web(url: &str, decoder_options: DecoderOptions) -> Result<Image, ImageErrors> {
     let web_buffer = WebBuffer::new(url)
         .map_err(|e| ImageErrors::GenericString(format!("Network error: {}", e)))?;
