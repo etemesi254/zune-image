@@ -198,105 +198,103 @@ pub fn de_filter_sub_sse2<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
     unsafe { de_filter_sub_generic_sse2::<SIZE>(raw, current) }
 }
 
+/// Load one pixel of `SIZE` bytes
+///
+/// Reads 4 bytes for pixels up to 4 bytes, and 8 bytes for larger ones. The extra
+/// bytes end up in lanes that the next pixel overwrites
 #[inline]
-#[target_feature(enable = "sse4.1")]
-fn if_then_else(c: __m128i, t: __m128i, e: __m128i) -> __m128i {
-    _mm_blendv_epi8(e, t, c)
-
-    // SSE 2
-    //return _mm_or_si128(_mm_and_si128(c, t), _mm_andnot_si128(c, e));
+#[target_feature(enable = "sse2")]
+fn load_pixel<const SIZE: usize>(bytes: &[u8]) -> __m128i {
+    let pixel = if SIZE <= 4 {
+        u64::from(u32::from_le_bytes(bytes[..4].try_into().unwrap()))
+    } else {
+        u64::from_le_bytes(bytes[..8].try_into().unwrap())
+    };
+    bytemuck::cast([pixel, 0])
 }
 
-// 16 bpp RGBA SSE filtering code
+/// Undo the paeth filter for one pixel
+///
+/// `a` (left) and the result have 16 bits per lane, `b` (up), `c` (upper left) and
+/// `raw` are bytes.
+///
+/// The predictor is the one from stb_image.h (by Fabian Giesen), see
+/// [`paeth`](super::de_filter::paeth) for the scalar version:
+///
+/// ```text
+/// thresh = 3*c - b - a
+/// if thresh <= min(a, b) => max(a, b)
+/// else if thresh >= max(a, b) => min(a, b)
+/// else => c
+/// ```
+///
+/// Every pixel waits for the one on its left, so the speed is set by the longest
+/// chain of instructions from `a` to the result. `3*c - b` doesn't need `a` and has
+/// to stay out of that chain. It is a `maddubs` since the compiler rewrites separate
+/// additions and subtractions to `3*c - (a + b)`, which puts one more in the chain
+#[inline]
 #[target_feature(enable = "sse4.1")]
-#[allow(unused_assignments)]
-fn de_filter_paeth_sse41_inner<const SIZE: usize>(
-    prev_row: &[u8],
-    raw: &[u8],
-    current: &mut [u8],
-) {
+fn paeth_pixel_sse41(a: __m128i, b: __m128i, c: __m128i, raw: __m128i) -> __m128i {
     let zero = _mm_setzero_si128();
+    // bytes (3, -1) in every lane
+    let weights = _mm_set1_epi16(i16::from_le_bytes([3, 0xff]));
+    let three_c_minus_b = _mm_maddubs_epi16(_mm_unpacklo_epi8(c, b), weights);
+    let thresh = _mm_sub_epi16(three_c_minus_b, a);
 
-    // c = upper-left
-    // b = upper
-    // a = left
-    // d = current/raw
-    let (mut c, mut b, mut a, mut d) = (zero, zero, zero, zero);
+    let b = _mm_unpacklo_epi8(b, zero);
+    let c = _mm_unpacklo_epi8(c, zero);
+    let raw = _mm_unpacklo_epi8(raw, zero);
 
-    let (mut f, mut g) = ([0u8; 16], [0u8; 16]);
+    let lo = _mm_min_epi16(a, b);
+    let hi = _mm_max_epi16(a, b);
 
-    for ((prev, raw), current_row) in prev_row
-        .chunks_exact(SIZE)
-        .zip(raw.chunks_exact(SIZE))
-        .zip(current.chunks_exact_mut(SIZE))
-    {
-        f[..SIZE].copy_from_slice(prev);
-        g[..SIZE].copy_from_slice(raw);
+    let lo_or_c = _mm_blendv_epi8(lo, c, _mm_cmpgt_epi16(hi, thresh));
+    let nearest = _mm_blendv_epi8(hi, lo_or_c, _mm_cmpgt_epi16(thresh, lo));
 
-        // Slide previous vectors
+    // add modulo 256, the high byte of every lane is zero
+    _mm_add_epi8(raw, nearest)
+}
+
+#[target_feature(enable = "sse4.1")]
+fn de_filter_paeth_sse41_inner<const SIZE: usize>(
+    prev_row: &[u8], raw: &[u8], current: &mut [u8],
+) {
+    // Bytes read and written per pixel. For 3 and 6 byte pixels this spills into
+    // the next pixel, which is then overwritten. Going through a 16 byte buffer
+    // instead would stall on every load, as it was just written in smaller pieces
+    let width = if SIZE <= 4 { 4 } else { 8 };
+
+    let len = prev_row.len().min(raw.len()).min(current.len());
+    let len = len - len % SIZE;
+    let (prev_row, raw, current) = (&prev_row[..len], &raw[..len], &mut current[..len]);
+
+    // a = left, c = upper left
+    let mut a = _mm_setzero_si128();
+    let mut c = _mm_setzero_si128();
+    let mut pos = 0;
+
+    while pos + width <= len {
+        let b = load_pixel::<SIZE>(&prev_row[pos..pos + width]);
+        let x = load_pixel::<SIZE>(&raw[pos..pos + width]);
+
+        a = paeth_pixel_sse41(a, b, c, x);
         c = b;
-        a = d;
 
-        // Load next upper/raw bytes as widened i16 lanes
-        b = _mm_unpacklo_epi8(
-            bytemuck::cast(f),
-            zero,
-        );
+        let pixel: [u8; 16] = bytemuck::cast(_mm_packus_epi16(a, a));
+        current[pos..pos + width].copy_from_slice(&pixel[..width]);
+        pos += SIZE;
+    }
 
-        d = _mm_unpacklo_epi8(
-            bytemuck::cast(g),
-            zero,
-        );
+    // the last 3 or 6 byte pixel has no room for the wider read and write
+    if pos < len {
+        let (mut up, mut last) = ([0_u8; 8], [0_u8; 8]);
+        up[..SIZE].copy_from_slice(&prev_row[pos..]);
+        last[..SIZE].copy_from_slice(&raw[pos..]);
 
-        //
-        // stb-style Paeth predictor:
-        //
-        // thresh = 3*c - (a+b)
-        //
-        // if hi <= thresh => lo
-        // else if thresh <= lo => hi
-        // else => c
-        //
+        a = paeth_pixel_sse41(a, load_pixel::<SIZE>(&up), c, load_pixel::<SIZE>(&last));
 
-        let lo = _mm_min_epi16(a, b);
-        let hi = _mm_max_epi16(a, b);
-
-        let cc = _mm_add_epi16(c, c);
-        let three_c = _mm_add_epi16(cc, c);
-
-        let ab = _mm_add_epi16(a, b);
-
-        let thresh = _mm_sub_epi16(three_c, ab);
-
-        // thresh <= lo
-        let choose_hi = _mm_cmpeq_epi16(
-            _mm_min_epi16(thresh, lo),
-            thresh,
-        );
-
-        // hi <= thresh
-        let choose_lo = _mm_cmpeq_epi16(
-            _mm_min_epi16(hi, thresh),
-            hi,
-        );
-
-        let nearest = if_then_else(
-            choose_lo,
-            lo,
-            if_then_else(
-                choose_hi,
-                hi,
-                c,
-            ),
-        );
-
-        // modulo-256 reconstruction add
-        d = _mm_add_epi8(d, nearest);
-
-        // pack back to bytes
-        f = bytemuck::cast(_mm_packus_epi16(d, d));
-
-        current_row.copy_from_slice(&f[..SIZE]);
+        let pixel: [u8; 16] = bytemuck::cast(_mm_packus_epi16(a, a));
+        current[pos..].copy_from_slice(&pixel[..SIZE]);
     }
 }
 
@@ -366,5 +364,73 @@ pub fn defilter_avg_sse<const SIZE: usize>(prev_row: &[u8], raw: &[u8], current:
     }
     unsafe {
         defilter_avg_sse2_inner::<SIZE>(prev_row, raw, current);
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::filters::de_filter::handle_paeth;
+
+    /// Run every (a, b, c) through the kernel, against the definition in the PNG
+    /// specification
+    #[test]
+    fn paeth_matches_the_specification() {
+        fn specification(a: u8, b: u8, c: u8) -> u8 {
+            let (pa, pb, pc) = (i32::from(a), i32::from(b), i32::from(c));
+            let p = pa + pb - pc;
+            let (pa, pb, pc) = ((p - pa).abs(), (p - pb).abs(), (p - pc).abs());
+            if pa <= pb && pa <= pc {
+                a
+            } else if pb <= pc {
+                b
+            } else {
+                c
+            }
+        }
+        if !is_x86_feature_detected!("sse4.1") {
+            return;
+        }
+        for c in 0..=255_u8 {
+            for b in 0..=255_u8 {
+                // two pixels, the first one sets the left and upper left of the second
+                let prev = [c, c, c, c, c, c, c, c, b, b, b, b, b, b, b, b];
+                for a in (0..=255_u8).step_by(8) {
+                    let left: [u8; 8] = core::array::from_fn(|i| a + i as u8);
+                    let mut raw = [0; 16];
+                    for (raw, left) in raw.iter_mut().zip(left) {
+                        *raw = left.wrapping_sub(c);
+                    }
+                    let mut out = [0; 16];
+                    de_filter_paeth_sse41::<8>(&prev, &raw, &mut out);
+                    assert_eq!(out[..8], left);
+                    assert_eq!(out[8..], left.map(|a| specification(a, b, c)), "b {b}, c {c}");
+                }
+            }
+        }
+    }
+
+    /// Short rows and the last pixel must match the scalar loop and stay in bounds
+    #[test]
+    fn paeth_matches_scalar_for_every_width() {
+        fn check<const SIZE: usize>() {
+            for pixels in 1..70 {
+                let len = pixels * SIZE;
+                let prev: Vec<u8> = (0..len).map(|i| (i * 91 + i / 7) as u8).collect();
+                let raw: Vec<u8> = (0..len).map(|i| (i * 57 + i / 3) as u8).collect();
+                let mut expected = vec![0xAA; len + 5];
+                handle_paeth(&prev, &raw, &mut expected, SIZE, false);
+                let mut out = vec![0xAA; len + 5];
+                de_filter_paeth_sse41::<SIZE>(&prev, &raw, &mut out);
+                assert_eq!(out, expected, "{SIZE} bytes, {pixels} pixels");
+            }
+        }
+        if !is_x86_feature_detected!("sse4.1") {
+            return;
+        }
+        check::<3>();
+        check::<4>();
+        check::<6>();
+        check::<8>();
     }
 }

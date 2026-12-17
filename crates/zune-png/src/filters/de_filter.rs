@@ -147,12 +147,28 @@ pub fn handle_sub(raw: &[u8], current: &mut [u8], components: usize, use_sse2: b
 pub fn handle_paeth(
     prev_row: &[u8], raw: &[u8], current: &mut [u8], components: usize, use_sse4: bool,
 ) {
+    // compiled for neon, so the CPU has it; no run-time check, which needs std
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        use crate::filters::neon::de_filter_paeth_neon;
+        unsafe {
+            match components {
+                3 => return de_filter_paeth_neon::<3>(prev_row, raw, current),
+                4 => return de_filter_paeth_neon::<4>(prev_row, raw, current),
+                6 => return de_filter_paeth_neon::<6>(prev_row, raw, current),
+                8 => return de_filter_paeth_neon::<8>(prev_row, raw, current),
+                _ => (),
+            }
+        }
+    }
     #[cfg(feature = "sse")]
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
-        // 3 byte pixels are left to the scalar loop below, it is faster for them
         if use_sse4 {
             match components {
+                3 => {
+                    return crate::filters::sse4::de_filter_paeth_sse41::<3>(prev_row, raw, current)
+                }
                 4 => {
                     return crate::filters::sse4::de_filter_paeth_sse41::<4>(prev_row, raw, current)
                 }
