@@ -11,20 +11,21 @@
 //! The channel is analogous to C/C++ `void *` but comes with some safety
 //! measures imposed by it's usage and the Rust interface in general
 //!
-//! It exposes few methods to have a small unsafe footprint
-//! since it relies on unsafe primitives to transmute between types
+//! The only unsafe code is marking the 64-byte allocation unit as plain bytes,
+//! the conversions between types are checked by `bytemuck`
 //!
 //! The channel is able to store multiple bit depths but has no internal
 //! representation of what upper type it represents,i.e it doesn't distinguish between u8 and u16
 //! as separate bit depths.
 //! All are seen as u8 to it with the only difference being the latter is twice as big as the former.
 //!
-use alloc::alloc::{alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout};
+use alloc::vec::Vec;
 use core::any::TypeId;
 use core::fmt::{Debug, Formatter};
-use core::mem::size_of;
+use core::mem::{align_of, size_of};
 
-use bytemuck::{Pod, Zeroable};
+use bytemuck::Zeroable;
+pub use bytemuck::Pod;
 use zune_core::bit_depth::BitType;
 
 /// Minimum alignment for all types allocated in the channel
@@ -95,83 +96,36 @@ impl Debug for ChannelErrors {
 ///
 /// Most of the operations in the channel work by calling
 /// `reinterpret` methods, both as reference and as mutable.
-#[derive(Eq)]
+#[derive(Clone, Eq)]
 pub struct Channel {
-    ptr: *mut u8,
+    // the storage, `length` bytes of it are in use
+    blocks: Vec<Block>,
     length: usize,
-    capacity: usize,
     // type id for which the channel was created with
     type_id: TypeId,
-    // size of the type (from sizeof)
-    size_of: usize,
-    layout: Layout,
 }
 
-// safety: The functions ae unsafe because the
-// compiler cannot see that we own the data since self.ptr is a *mut 8
-// which can be stored at a different location from the array,
-// but since we own it and we do not expose it, this is safe
-unsafe impl Send for Channel {}
+/// The unit of allocation, it gives every channel an alignment of [`MIN_ALIGNMENT`]
+#[derive(Copy, Clone, Eq, PartialEq)]
+#[repr(C, align(64))]
+struct Block([u8; MIN_ALIGNMENT]);
 
-unsafe impl Sync for Channel {}
+const _: () = assert!(size_of::<Block>() == MIN_ALIGNMENT && align_of::<Block>() == MIN_ALIGNMENT);
 
-impl Clone for Channel {
-    fn clone(&self) -> Self {
-        let mut new_channel =
-            Channel::new_with_capacity_and_type(self.capacity(), self.size_of, self.type_id);
-        // copy items by calling extend
-
-        // Safety:
-        //
-        // no-slop-bytes: U8's cannot have slop bytes
-        // ptr is valid since we own it, and memory is allocated by us.
-        //
-        unsafe {
-            new_channel.extend_unchecked(self.reinterpret_as_unchecked::<u8>());
-        }
-        new_channel
-    }
-}
+// SAFETY: a byte array with size == alignment, so there is no padding and every
+// bit pattern is valid
+unsafe impl Zeroable for Block {}
+unsafe impl Pod for Block {}
 
 impl PartialEq for Channel {
     fn eq(&self, other: &Self) -> bool {
-        // check if length matches
-        if self.length != other.length {
-            return false;
-        }
-        // check if type matches
-        if self.type_id != other.type_id {
-            return false;
-        }
-        unsafe {
-            // interpret them as a bag of u8, and iterate
-
-            // safety:
-            // u8's can alias anything.
-
-            // we confirmed that the items have the same length
-            // and that they are of the same type
-            let us = self.reinterpret_as_unchecked::<u8>();
-            let them = other.reinterpret_as_unchecked::<u8>();
-
-            for (a, b) in us.iter().zip(them) {
-                if *a != *b {
-                    return false;
-                }
-            }
-        }
-        // everything is good
-        true
+        self.type_id == other.type_id && self.as_bytes() == other.as_bytes()
     }
 }
 
 impl Debug for Channel {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
-        // safety.
-        // all types can alias u8,
-        // length points to the length spanning the ptr
-        let slice = unsafe { core::slice::from_raw_parts(self.ptr, self.length) };
-        writeln!(f, "raw_bytes: {slice:?}")
+        writeln!(f, "raw_bytes: {:?}", self.as_bytes())
     }
 }
 
@@ -181,8 +135,16 @@ impl Channel {
     ///
     /// It returns the number of raw bytes, not respecting
     /// type stored
-    pub const fn capacity(&self) -> usize {
-        self.capacity
+    pub fn capacity(&self) -> usize {
+        self.blocks.len() * MIN_ALIGNMENT
+    }
+    /// The bytes stored in the channel, in native endian
+    pub fn as_bytes(&self) -> &[u8] {
+        &bytemuck::cast_slice(&self.blocks)[..self.length]
+    }
+    /// Mutable access to the bytes stored in the channel, in native endian
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut bytemuck::cast_slice_mut(&mut self.blocks)[..self.length]
     }
     /// Return the length of the underlying array
     ///
@@ -196,18 +158,6 @@ impl Channel {
     pub const fn len(&self) -> usize {
         self.length
     }
-    /// Set a new length for the channel
-    ///
-    /// # Safety
-    /// It is up to the caller to ensure the channel
-    /// bytes are valid in whatever they are to represent
-    ///
-    #[allow(dead_code)]
-    pub(crate) unsafe fn set_len(&mut self, len: usize) {
-        assert!(len <= self.capacity);
-        self.length = len;
-    }
-
     /// Return true whether this channel length is zero
     ///
     /// # Example
@@ -220,73 +170,11 @@ impl Channel {
         self.length == 0
     }
 
-    /// Allocates some bytes using the system allocator.
-    /// but align it to MIN_ALIGNMENT
-    ///
-    /// It is not unsafe to call this, it's just left as unsafe
-    /// to remind one to be careful of what they are doing
-    unsafe fn alloc(size: usize) -> (*mut u8, Layout) {
-        let layout = Self::layout_for(size);
-        // Safety
-        //  alloc zeroed == alloc + core::mem::zeroed()
-        // and we are bound by the zeroed trait, hence we are sure that
-        // for whatever type we are going to allocate for,
-        // it can be represented with a bit-representation of zero.
-        //
-        // layout_for never returns a zero sized layout
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
-            handle_alloc_error(layout);
-        }
-        (ptr, layout)
-    }
-    /// The layout used to store `size` bytes
-    ///
-    /// Allocating zero bytes is undefined behaviour for the global allocator,
-    /// so an empty channel still allocates one byte.
-    fn layout_for(size: usize) -> Layout {
-        Layout::from_size_align(size.max(1), MIN_ALIGNMENT).unwrap()
-    }
-    /// Reallocate the pointer in place increasing
-    /// it's capacity
-    ///
-    /// # Safety
-    ///
-    /// See [`GlobalAlloc::realloc`](alloc::alloc::GlobalAlloc::realloc).
-    ///
-    /// From above these are the only concerns
-    ///
-    /// * `new_size` is greater than zero.
-    ///
-    /// * `new_size`, when rounded up to the nearest multiple of `layout.align()`,
-    ///   does not overflow `isize` (i.e., the rounded value must be less than or
-    ///   equal to `isize::MAX`).
-    pub unsafe fn realloc(&mut self, new_size: usize) {
-        let new_layout = Self::layout_for(new_size);
-        // self.layout is the layout of the current allocation,
-        // and new_layout.size() is never zero
-        let ptr = unsafe { realloc(self.ptr, self.layout, new_layout.size()) };
-        if ptr.is_null() {
-            handle_alloc_error(new_layout);
-        }
-        self.ptr = ptr;
-        // the next realloc/dealloc must use the layout of this allocation
-        self.layout = new_layout;
-        // set capacity to be new size
-        self.capacity = new_size;
-    }
-    /// Deallocate storage allocated for this channel
-    unsafe fn dealloc(&mut self) {
-        // safety
-        // - self.layout is the layout the current allocation was made with
-        unsafe { dealloc(self.ptr, self.layout) };
-    }
-
     /// Create a new channel
     ///
     ///
     /// This stores a single plane for an image
-    pub fn new<T: 'static + Zeroable>() -> Channel {
+    pub fn new<T: 'static + Pod>() -> Channel {
         Self::new_with_capacity::<T>(10)
     }
     /// Create a new channel with the specified length and capacity
@@ -295,7 +183,7 @@ impl Channel {
     ///
     /// # Arguments
     ///  - length: The length of the new channel
-    pub fn new_with_length<T: 'static + Zeroable>(length: usize) -> Channel {
+    pub fn new_with_length<T: 'static + Pod>(length: usize) -> Channel {
         let mut channel = Channel::new_with_capacity::<T>(length);
         channel.length = length;
 
@@ -310,14 +198,7 @@ impl Channel {
     ///  - type_id: The type id of the type this is supposed to store
     ///
     pub fn new_with_length_and_type(length: usize, type_id: TypeId) -> Channel {
-        let size = if TypeId::of::<u8>() == type_id {
-            size_of::<u8>()
-        } else if type_id == TypeId::of::<u16>() {
-            size_of::<u16>()
-        } else {
-            size_of::<u32>()
-        };
-        let mut channel = Channel::new_with_capacity_and_type(length, size, type_id);
+        let mut channel = Channel::new_with_capacity_and_type(length, type_id);
         channel.length = length;
 
         channel
@@ -367,12 +248,6 @@ impl Channel {
     pub fn type_id(&self) -> TypeId {
         self.type_id
     }
-    /// Get the size of the item in the channel
-    /// (kind of works)
-    #[cfg_attr(not(feature = "threads"), allow(dead_code))]
-    pub(crate) fn size_of(&self) -> usize {
-        self.size_of
-    }
     /// Create a new channel with the specified capacity
     /// and zero length
     ///
@@ -382,8 +257,8 @@ impl Channel {
     /// let channel = Channel::new_with_capacity::<u16>(100);    
     /// assert!(channel.is_empty());
     /// ```
-    pub fn new_with_capacity<T: 'static + Zeroable>(capacity: usize) -> Channel {
-        Self::new_with_capacity_and_type(capacity, core::mem::size_of::<T>(), TypeId::of::<T>())
+    pub fn new_with_capacity<T: 'static + Pod>(capacity: usize) -> Channel {
+        Self::new_with_capacity_and_type(capacity, TypeId::of::<T>())
     }
 
     /// Create a new channel with a specified
@@ -397,17 +272,12 @@ impl Channel {
     /// returns: Channel
     ///
     pub(crate) fn new_with_capacity_and_type(
-        capacity: usize, size_of: usize, type_id: TypeId,
+        capacity: usize, type_id: TypeId,
     ) -> Channel {
-        let (ptr, layout) = unsafe { Self::alloc(capacity) };
-
         Self {
-            ptr,
+            blocks: bytemuck::zeroed_vec(capacity.div_ceil(MIN_ALIGNMENT)),
             length: 0,
-            capacity,
-            size_of,
             type_id,
-            layout,
         }
     }
 
@@ -429,7 +299,7 @@ impl Channel {
     /// ```
     pub fn from_elm<T>(length: usize, elm: T) -> Channel
     where
-        T: Clone + Copy + 'static + Zeroable + Pod,
+        T: Clone + Copy + 'static + Pod,
     {
         // new currently zeroes memory
         let mut new_chan = Channel::new_with_length::<T>(length * size_of::<T>());
@@ -438,121 +308,48 @@ impl Channel {
 
         new_chan
     }
-    /// Return true if we can store `extra`
-    /// items without resizing/reallocating
-    fn has_capacity(&self, extra: usize) -> bool {
-        self.length.saturating_add(extra) <= self.capacity
-    }
     /// Extend this channel with items from data
     ///
     ///
-    pub fn extend<T: Copy + 'static + Zeroable>(&mut self, data: &[T]) {
+    pub fn extend<T: 'static + Pod>(&mut self, data: &[T]) {
         assert_eq!(
             TypeId::of::<T>(),
             self.type_id,
             "Type Id's do not match, trying to extend the channel
        with a type it wasn't created with"
         );
-        unsafe {
-            self.extend_unchecked(data);
-        }
+        self.extend_bytes(bytemuck::cast_slice(data));
     }
-    /// Extend items from an array
-    ///
-    /// # Safety
-    ///
-    /// - Type of element should match, otherwise behaviour is undefined
-    /// - Alignment must match
-    unsafe fn extend_unchecked<T: Copy + 'static + Zeroable>(&mut self, data: &[T]) {
-        // get size of the generic type
-        let data_size = core::mem::size_of::<T>();
-        // get number of items we need to store
-        let items = data.len().saturating_mul(data_size);
-        // check if we need to realloc
-        if !self.has_capacity(items) {
-            // reallocate to handle enough of the length.
-            // realloc will set the new capacity
-            // but as callers we have to set the new length
-            unsafe { self.realloc(self.capacity.saturating_add(items).saturating_add(10)) };
+    fn extend_bytes(&mut self, data: &[u8]) {
+        let start = self.length;
+        let end = start.checked_add(data.len()).expect("Channel length overflowed usize");
+        if end > self.capacity() {
+            // Vec grows by doubling
+            self.blocks.resize(end.div_ceil(MIN_ALIGNMENT), Block::zeroed());
         }
-        // now we have enough space, extend
-
-        // Safety
-        // - self.ptr+length cannot overflow, since it's usize
-        // -  data is valid for data size
-        //
-        unsafe {
-            self.ptr.wrapping_add(self.length).copy_from(
-                data.as_ptr().cast::<u8>(),
-                data.len().saturating_mul(data_size),
-            );
-        }
-
-        // new length becomes old length + items added
-        self.length = self.length.checked_add(items).unwrap();
+        self.length = end;
+        self.as_bytes_mut()[start..].copy_from_slice(data);
     }
 
     /// Reinterpret the channel as being composed of the following type
     ///
     /// The length of the new slice is defined
     /// as size of T over the length of the stored items in the pointer
-    pub fn reinterpret_as<T: Default + 'static>(&self) -> Result<&[T], ChannelErrors> {
+    pub fn reinterpret_as<T: 'static + Pod>(&self) -> Result<&[T], ChannelErrors> {
         // check if the alignment is correct
         // plus we can evenly divide this
         self.confirm_suspicions::<T>()?;
 
-        // safety:
-        //  - we confirmed that the type we are reinterpreting as
-        //    is the same type the channel was initialized with
-        //  - alignment is not an issue since we align all reads
-        // to 16 bytes(bytes, not bits), the highest type we have
-        // has an alignment of
-        Ok(unsafe { self.reinterpret_as_unchecked() })
+        Ok(bytemuck::cast_slice(self.as_bytes()))
     }
 
-    /// Reinterpret a slice of `&[u8]` to another type
-    ///
-    ///  # Safety
-    /// - Invariants for [`core::slice::from_raw_parts`] should be upheld
-    /// - There should be no sloppy bytes at the end of the memory location
-    ///
-    /// # Returns
-    /// - `Some(&[T])`: THe re-interpreted bits
-    unsafe fn reinterpret_as_unchecked<T: Default + 'static>(&self) -> &[T] {
-        unsafe {
-            // Safety:
-            //  validity: We own the data
-            //  well aligned: You cannot have u8 having bad alignment as the least bit denomination
-            // of alignment is a byte and u8==1 byte
-            //
-            let new_slice = core::slice::from_raw_parts_mut::<u8>(self.ptr, self.length);
-
-            let (a, b, c) = new_slice.align_to();
-
-            assert!(a.is_empty(), "extra sloppy bytes");
-            assert!(c.is_empty(), "extra sloppy bytes");
-
-            b
-        }
-    }
     /// Reinterpret a slice of `&[u8]` into another type
     pub fn reinterpret_as_mut<T: 'static + Pod>(&mut self) -> Result<&mut [T], ChannelErrors> {
         // Get size of pointer
         // check if the alignment is correct + size evenly divides
         self.confirm_suspicions::<T>()?;
 
-        // Safety:
-        //  validity: We own the data
-        //  well aligned: You cannot have u8 having bad alignment
-        //
-        let new_slice = unsafe { core::slice::from_raw_parts_mut::<u8>(self.ptr, self.length) };
-
-        let (a, b, c) = bytemuck::pod_align_to_mut(new_slice);
-
-        assert!(a.is_empty(), "extra sloppy bytes");
-        assert!(c.is_empty(), "extra sloppy bytes");
-
-        Ok(b)
+        Ok(bytemuck::cast_slice_mut(self.as_bytes_mut()))
     }
 
     /// Push a single element to the channel.
@@ -575,34 +372,8 @@ impl Channel {
     /// // assert that length matches
     /// assert_eq!(channel.len(),len);
     /// ```
-    pub fn push<T: Copy + 'static + Zeroable>(&mut self, elm: T) {
-        let size = core::mem::size_of::<T>(); // compile time
-
-        if !self.has_capacity(size) {
-            // grow by 3/2, but never to less than what we need to store this element,
-            // a small capacity (e.g. 0 or 1 bytes) would otherwise not grow at all
-            let needed = self
-                .length
-                .checked_add(size)
-                .expect("Channel length overflowed usize");
-            let new_capacity = (self.capacity.saturating_mul(3) / 2).max(needed);
-            unsafe {
-                self.realloc(new_capacity);
-            }
-        }
-        // safety:
-        // We ensured above there that we have space enough for one more element
-        unsafe {
-            // Store elm in a 1 element array in order to cast it's
-            // pointer to u8 so that we can copy it
-            let arr = [elm];
-
-            self.ptr
-                .add(self.length)
-                .copy_from(arr.as_ptr().cast(), size);
-        }
-        // increment length by number of bytes it takes to represent this type.
-        self.length += size;
+    pub fn push<T: 'static + Pod>(&mut self, elm: T) {
+        self.extend_bytes(bytemuck::bytes_of(&elm));
     }
 
     /// Fill the channel with a specific element
@@ -636,14 +407,6 @@ impl Channel {
     ///
     /// the type T can evenly divide length
     fn confirm_suspicions<T: 'static>(&self) -> Result<(), ChannelErrors> {
-        // confirm the data is aligned for T
-        if !is_aligned::<T>(self.ptr) {
-            return Err(ChannelErrors::UnalignedPointer(
-                self.ptr as usize,
-                size_of::<T>(),
-            ));
-        }
-
         // confirm we can evenly divide length
         if !self.length.is_multiple_of(size_of::<T>()) {
             return Err(ChannelErrors::UnevenLength(self.length, size_of::<T>()));
@@ -659,40 +422,6 @@ impl Channel {
 
         Ok(())
     }
-
-    /// Return the raw memory layout of the channel as `&[u8]`
-    ///
-    /// # Safety
-    /// This is unsafe just as a remainder that the memory is just
-    /// a bag of bytes and may not be just `&[u8]`.
-    pub unsafe fn alias(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self.ptr, self.length) }
-    }
-
-    /// Return the raw memory layout of the channel as `mut &[u8]`
-    ///
-    /// # Safety
-    /// This is unsafe just as a remainder that the memory is just
-    /// a bag of bytes and may not be just `mut &[u8]`.
-    pub unsafe fn alias_mut(&mut self) -> &mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.length) }
-    }
-}
-
-impl Drop for Channel {
-    fn drop(&mut self) {
-        // dealloc storage
-        unsafe {
-            self.dealloc();
-        }
-    }
-}
-
-/// Check if a pointer is aligned.
-fn is_aligned<T>(ptr: *const u8) -> bool {
-    let size = core::mem::size_of::<T>();
-
-    (ptr as usize) & ((size) - 1) == 0
 }
 
 #[allow(unused_imports)]
@@ -720,7 +449,6 @@ mod tests {
     #[test]
     fn test_push_grows_small_capacity() {
         let mut ch = Channel::new_with_length::<u8>(1);
-        assert_eq!(ch.capacity(), 1);
         ch.push(7_u8);
         ch.push(8_u8);
         assert!(ch.capacity() >= ch.len());
