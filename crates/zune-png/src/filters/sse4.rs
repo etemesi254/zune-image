@@ -170,32 +170,67 @@ use core::arch::x86::*;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use core::arch::x86_64::*;
 
-#[allow(unused_assignments)]
-#[target_feature(enable = "sse2")]
-fn de_filter_sub_generic_sse2<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
-    let mut zero = [0_u8; 16];
-    let (mut a, mut d) = (_mm_setzero_si128(), _mm_setzero_si128());
+/// Undo the sub filter: every pixel is the sum of all the ones before it in the row.
+///
+/// Adds up 16 bytes at once: after adding the vector to itself moved by 1, 2, 4..
+/// pixels every pixel holds the sum of the ones before it in the vector, and the last
+/// pixel of the previous vector is added to all of them.
+#[target_feature(enable = "ssse3")]
+fn de_filter_sub_ssse3_inner<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
+    let len = raw.len().min(current.len());
+    let (raw, current) = (&raw[..len], &mut current[..len]);
 
-    for (raw, out) in raw.chunks_exact(SIZE).zip(current.chunks_exact_mut(SIZE)) {
-        zero[0..SIZE].copy_from_slice(raw);
+    // whole pixels in 16 bytes
+    let step = 16 - 16 % SIZE;
+    // repeats the last whole pixel
+    let mut repeat_last = [0_u8; 16];
+    for (i, index) in repeat_last.iter_mut().enumerate() {
+        *index = (step - SIZE + i % SIZE) as u8;
+    }
+    let repeat_last: __m128i = bytemuck::cast(repeat_last);
 
-        a = d;
-        d = bytemuck::cast(zero);
-        d = _mm_add_epi8(d, a);
-        zero = bytemuck::cast(d);
+    let mut previous = _mm_setzero_si128();
+    let mut pos = 0;
 
-        out.copy_from_slice(&zero[0..SIZE]);
+    macro_rules! add_shifted {
+        ($sum:ident, $($bytes:literal),+) => {{
+            $($sum = _mm_add_epi8($sum, _mm_slli_si128::<$bytes>($sum));)+
+        }};
+    }
+
+    while pos + 16 <= len {
+        let mut sum: __m128i = bytemuck::pod_read_unaligned(&raw[pos..pos + 16]);
+        match SIZE {
+            1 => add_shifted!(sum, 1, 2, 4, 8),
+            2 => add_shifted!(sum, 2, 4, 8),
+            3 => add_shifted!(sum, 3, 6, 12),
+            4 => add_shifted!(sum, 4, 8),
+            6 => add_shifted!(sum, 6),
+            8 => add_shifted!(sum, 8),
+            _ => unreachable!(),
+        }
+        sum = _mm_add_epi8(sum, previous);
+        previous = _mm_shuffle_epi8(sum, repeat_last);
+
+        // for 3 and 6 byte pixels the last bytes are part of the next pixel, and are
+        // overwritten
+        current[pos..pos + 16].copy_from_slice(bytemuck::bytes_of(&sum));
+        pos += step;
+    }
+    for i in pos..len {
+        let left = if i < SIZE { 0 } else { current[i - SIZE] };
+        current[i] = raw[i].wrapping_add(left);
     }
 }
 
-pub fn de_filter_sub_sse2<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
+pub fn de_filter_sub_ssse3<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
     #[cfg(feature = "std")]
     {
-        if !is_x86_feature_detected!("sse2") {
+        if !is_x86_feature_detected!("ssse3") {
             panic!("Internal error, calling platform specific function where not supported")
         }
     }
-    unsafe { de_filter_sub_generic_sse2::<SIZE>(raw, current) }
+    unsafe { de_filter_sub_ssse3_inner::<SIZE>(raw, current) }
 }
 
 /// Load one pixel of `SIZE` bytes
@@ -285,16 +320,19 @@ fn de_filter_paeth_sse41_inner<const SIZE: usize>(
         pos += SIZE;
     }
 
-    // the last 3 or 6 byte pixel has no room for the wider read and write
-    if pos < len {
+    // the last pixels have no room for the wider read and write
+    while pos < len {
         let (mut up, mut last) = ([0_u8; 8], [0_u8; 8]);
-        up[..SIZE].copy_from_slice(&prev_row[pos..]);
-        last[..SIZE].copy_from_slice(&raw[pos..]);
+        up[..SIZE].copy_from_slice(&prev_row[pos..pos + SIZE]);
+        last[..SIZE].copy_from_slice(&raw[pos..pos + SIZE]);
+        let b = load_pixel::<SIZE>(&up);
 
-        a = paeth_pixel_sse41(a, load_pixel::<SIZE>(&up), c, load_pixel::<SIZE>(&last));
+        a = paeth_pixel_sse41(a, b, c, load_pixel::<SIZE>(&last));
+        c = b;
 
         let pixel: [u8; 16] = bytemuck::cast(_mm_packus_epi16(a, a));
-        current[pos..].copy_from_slice(&pixel[..SIZE]);
+        current[pos..pos + SIZE].copy_from_slice(&pixel[..SIZE]);
+        pos += SIZE;
     }
 }
 
@@ -310,48 +348,41 @@ pub fn de_filter_paeth_sse41<const SIZE: usize>(prev_row: &[u8], raw: &[u8], cur
     }
 }
 
-#[cfg(target_feature = "sse2")]
+/// Undo the average filter, `out = raw + (left + up) / 2`
+///
+/// SSE only has an average that rounds up. Correcting it takes more instructions, and
+/// every pixel has to wait for the one on its left. But rounding up the average of the
+/// inverted values is the inverse of rounding down: `!((a + b) / 2) == avg(!a, !b)`.
+/// So keep the left pixel inverted, then the next inverted pixel is
+/// `!(raw + !avg(!a, !b)) == avg(!a, !b) - raw`, which is only two instructions.
 #[target_feature(enable = "sse2")]
 fn defilter_avg_sse2_inner<const SIZE: usize>(
     prev_row: &[u8], raw: &[u8], current: &mut [u8]
 ) {
-    /* The Avg filter predicts each pixel as the (truncated) average of a and b.
-     * There's no pixel to the left of the first pixel.  Luckily, it's
-     * predicted to be half of the pixel above it.  So again, this works
-     * perfectly with our loop if we make sure a starts at zero.
-     */
+    // see `de_filter_paeth_sse41_inner`
+    let width = if SIZE <= 4 { 4 } else { 8 };
 
-    let zero = _mm_setzero_si128();
+    let len = prev_row.len().min(raw.len()).min(current.len());
+    let (prev_row, raw, current) = (&prev_row[..len], &raw[..len], &mut current[..len]);
 
-    let (mut x, mut y) = ([0_u8; 16], [0_u8; 16]);
+    let ones = _mm_set1_epi8(-1);
+    let mut inverted = ones;
+    let mut pos = 0;
 
-    let (mut a, mut b);
-    let mut d = zero;
-    let mut avg;
+    while pos + width <= len {
+        let up = load_pixel::<SIZE>(&prev_row[pos..pos + width]);
+        let x = load_pixel::<SIZE>(&raw[pos..pos + width]);
 
-    for ((prev, raw), current_row) in prev_row
-        .chunks_exact(SIZE)
-        .zip(raw.chunks_exact(SIZE))
-        .zip(current.chunks_exact_mut(SIZE))
-    {
-        x[0..SIZE].copy_from_slice(raw);
-        y[0..SIZE].copy_from_slice(prev);
+        inverted = _mm_sub_epi8(_mm_avg_epu8(inverted, _mm_xor_si128(up, ones)), x);
 
-        //b = load3(prev.try_into().unwrap());
-        b = bytemuck::cast(y);
-        a = d;
-        //d = load3(raw.try_into().unwrap());
-        d = bytemuck::cast(x);
-        /* PNG requires a truncating average, so we can't just use _mm_avg_epu8 */
-        avg = _mm_avg_epu8(a, b);
-        /* ...but we can fix it up by subtracting off 1 if it rounded up. */
-        avg = _mm_sub_epi8(avg, _mm_and_si128(_mm_xor_si128(a, b), _mm_set1_epi8(1)));
-
-        d = _mm_add_epi8(d, avg);
-        x = bytemuck::cast(d);
-
-        // store3(current,d)
-        current_row.copy_from_slice(&x[0..SIZE]);
+        let pixel: [u8; 16] = bytemuck::cast(_mm_xor_si128(inverted, ones));
+        current[pos..pos + width].copy_from_slice(&pixel[..width]);
+        pos += SIZE;
+    }
+    for i in pos..len {
+        let left = if i < SIZE { 0 } else { current[i - SIZE] };
+        let average = (u16::from(left) + u16::from(prev_row[i])) / 2;
+        current[i] = raw[i].wrapping_add(average as u8);
     }
 }
 
@@ -428,6 +459,41 @@ mod tests {
         if !is_x86_feature_detected!("sse4.1") {
             return;
         }
+        check::<2>();
+        check::<3>();
+        check::<4>();
+        check::<6>();
+        check::<8>();
+    }
+
+    #[test]
+    fn sub_and_average_match_the_specification_for_every_width() {
+        fn check<const SIZE: usize>() {
+            for pixels in 1..70 {
+                let len = pixels * SIZE;
+                let prev: Vec<u8> = (0..len).map(|i| (i * 91 + i / 7) as u8).collect();
+                let raw: Vec<u8> = (0..len).map(|i| (i * 57 + i / 3) as u8).collect();
+                let mut sub = vec![0xAA; len + 5];
+                let mut average = vec![0xAA; len + 5];
+                for i in 0..len {
+                    let (a, b) = if i < SIZE { (0, 0) } else { (sub[i - SIZE], average[i - SIZE]) };
+                    sub[i] = raw[i].wrapping_add(a);
+                    average[i] =
+                        raw[i].wrapping_add(((u16::from(b) + u16::from(prev[i])) / 2) as u8);
+                }
+                let mut out = vec![0xAA; len + 5];
+                defilter_avg_sse::<SIZE>(&prev, &raw, &mut out);
+                assert_eq!(out, average, "average, {SIZE} bytes, {pixels} pixels");
+
+                if is_x86_feature_detected!("ssse3") {
+                    let mut out = vec![0xAA; len + 5];
+                    de_filter_sub_ssse3::<SIZE>(&raw, &mut out);
+                    assert_eq!(out, sub, "sub, {SIZE} bytes, {pixels} pixels");
+                }
+            }
+        }
+        check::<1>();
+        check::<2>();
         check::<3>();
         check::<4>();
         check::<6>();

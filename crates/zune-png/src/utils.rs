@@ -18,21 +18,41 @@ pub const fn is_le() -> bool {
 }
 
 pub(crate) fn expand_palette(
-    mut input: &[u8], mut out: &mut [u8], palette: &[PLTEEntry; 256], components: usize,
+    input: &[u8], out: &mut [u8], palette: &[PLTEEntry; 256], components: usize,
 ) {
     if components == 3 {
-        // From image-rs/png
-        while out.len() >= 4 && !input.is_empty() {
-            // Copying 4 bytes at a time is more efficient than 3.
-            let rgba = &palette[input[0] as usize].0;
-            out[0..4].copy_from_slice(rgba);
+        // Eight pixels at a time, every pixel is written as four bytes and the next one
+        // overwrites the extra byte. The fixed sizes leave one bounds check per block.
+        //
+        // The last pixel of a block writes one byte of the next one, so the final
+        // pixels are written by the loop below
+        const PIXELS: usize = 8;
+        const BLOCK: usize = PIXELS * 3 + 1;
 
-            input = &input[1..];
-            out = &mut out[3..];
+        let pixels = input.len().min(out.len() / 3);
+        let mut done = 0;
+
+        while done + PIXELS < pixels {
+            let (Some(in_px), Some(px)) = (
+                input[done..].first_chunk::<PIXELS>(),
+                out[done * 3..].first_chunk_mut::<BLOCK>(),
+            ) else {
+                break;
+            };
+            macro_rules! write_pixels {
+                ($($i:literal)*) => {
+                    $(px[$i * 3..$i * 3 + 4].copy_from_slice(&palette[usize::from(in_px[$i])].0);)*
+                };
+            }
+            write_pixels!(0 1 2 3 4 5 6 7);
+            done += PIXELS;
         }
-        if out.len() >= 3 && !input.is_empty() {
-            let rgba = &palette[input[0] as usize].0;
-            out[0..3].copy_from_slice(&rgba[0..3]);
+
+        for (in_px, px) in input[done..pixels]
+            .iter()
+            .zip(out[done * 3..].chunks_exact_mut(3))
+        {
+            px.copy_from_slice(&palette[usize::from(*in_px)].0[..3]);
         }
     } else if components == 4 {
         let mut out_chunks = out.chunks_exact_mut(8);
@@ -389,4 +409,35 @@ pub(crate) fn add_alpha(input: &[u8], output: &mut [u8], colorspace: PngColor, d
 
 pub fn convert_u16_to_u8_slice(slice: &mut [u16]) -> &mut [u8] {
     bytemuck::cast_slice_mut(slice)
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use super::expand_palette;
+    use crate::decoder::PLTEEntry;
+
+    /// The block loop writes past each pixel, every width has to end at the right byte
+    #[test]
+    fn palette_expansion_matches_a_lookup_per_pixel() {
+        let mut palette = [PLTEEntry::default(); 256];
+        for (i, entry) in palette.iter_mut().enumerate() {
+            let i = i as u8;
+            entry.0 = [i, i.wrapping_mul(7), i ^ 0x5A, i.wrapping_add(99)];
+        }
+        for components in [3, 4] {
+            for width in 0..70 {
+                let input: Vec<u8> = (0..width).map(|x| (x * 37 + 11) as u8).collect();
+                let expected: Vec<u8> = input
+                    .iter()
+                    .flat_map(|x| palette[usize::from(*x)].0[..components].to_vec())
+                    .collect();
+                let mut out = vec![0; width * components];
+                expand_palette(&input, &mut out, &palette, components);
+                assert_eq!(out, expected, "width {width}, components {components}");
+            }
+        }
+    }
 }

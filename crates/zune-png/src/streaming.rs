@@ -25,9 +25,28 @@ const YSPC: [usize; 7] = [8, 8, 8, 4, 4, 2, 2];
 
 // Minimum bytes read on a delfate buffer
 const BUF_READ: usize = 65536;
-// Maximum deflate chunk size
-// Covers both compressed and uncompressed deflate chunks
-const MAX_DEFLATE_CHUNK: usize = 65536;
+// Decoded bytes kept for the inflate decoder, a match can copy from this far back
+const INFLATE_WINDOW: usize = 32768;
+// Room for new bytes in the inflate buffer, next to the window and one row.
+//
+// Every time the buffer is full the window is moved to the start, so a small value spends
+// more time on moving memory than on decoding. A large one doesn't fit in the L2 cache
+const INFLATE_ROOM: usize = 4 * 32768;
+// Extra room when the whole image fits in the buffer, the inflate decoder switches to a
+// slower loop close to the end of it
+const INFLATE_SLACK: usize = 1024;
+
+/// Sizes of the buffers for compressed and decompressed data, `(read, inflate)`
+///
+/// `total` is the decompressed size of the image and `row_size` that of its longest row.
+/// Small images get small buffers, for them clearing the memory would be most of the work
+fn buffer_sizes(total: usize, row_size: usize) -> (usize, usize) {
+    let whole_image = total.saturating_add(INFLATE_SLACK);
+    (
+        BUF_READ.min(whole_image),
+        (INFLATE_WINDOW + INFLATE_ROOM + row_size).min(whole_image),
+    )
+}
 
 struct InterlaceState {
     // Current interlace pass, bounded from 0 to 7
@@ -119,7 +138,18 @@ where
             // final chunk, even when the file ends right after the chunk header that
             // ended the IDAT run.
             if !is_final_chunk && self.stream.eof()? {
-                return Ok(());
+                // The file is cut short, keep the rows that could be decoded
+                let rows = extract_callback(
+                    self,
+                    deflate_buf,
+                    &mut processed_bytes,
+                    decoder.current_dest_offset(),
+                    final_out,
+                );
+                return match rows {
+                    Err(e) if self.options.strict_mode() => Err(e),
+                    _ => Ok(()),
+                };
             }
 
             let read_len = core::cmp::min(byte_buf.len(), self.current_idat_bytes_left);
@@ -166,7 +196,7 @@ where
                             .current_dest_offset()
                             .saturating_sub(processed_bytes);
 
-                        let keep_amount = core::cmp::max(MAX_DEFLATE_CHUNK, unread_bytes);
+                        let keep_amount = core::cmp::max(INFLATE_WINDOW, unread_bytes);
                         let slide_amount =
                             decoder.current_dest_offset().saturating_sub(keep_amount);
 
@@ -174,6 +204,11 @@ where
                             deflate_buf.copy_within(slide_amount..decoder.current_dest_offset(), 0);
                             decoder.slide_window(slide_amount);
                             processed_bytes -= slide_amount;
+                        } else {
+                            // the same call would stop at the same place again
+                            return Err(PngDecodeErrors::GenericStatic(
+                                "Image data is larger than the image",
+                            ));
                         }
                     }
 
@@ -494,17 +529,12 @@ where
         };
 
         // --- 3. Setup Deflate ---
-        let buf_size = MAX_DEFLATE_CHUNK + max_row_size + 4096;
         // allocations we make, buf_size is generally enough to hold 2 rows, including
         //
         // Furthermore, we split it into 1 allocation of two buffers so that we reduce alloc pressure
         // the buffer is then split into 2 separate buffers and used for first reading the zlib
         // data into temporary buffer and then second for storing decoded bytes from the buffer
-        let mut major_buf = vec![0u8; buf_size + BUF_READ];
-
-        let (byte_buf, deflate_buf) = major_buf.split_at_mut(BUF_READ);
-
-        let mut decoder = zune_inflate::StreamingDecoder::new();
+        //
         // calculate maximum expected bytes used for interlaced decoding
         // so that we set that up as a limit
         let mut total_expected_bytes: usize = 0;
@@ -516,6 +546,11 @@ where
                 total_expected_bytes += ph * row_bytes;
             }
         }
+        let (read_size, inflate_size) = buffer_sizes(total_expected_bytes, max_row_size);
+        let mut major_buf = vec![0u8; read_size + inflate_size];
+        let (byte_buf, deflate_buf) = major_buf.split_at_mut(read_size);
+
+        let mut decoder = zune_inflate::StreamingDecoder::new();
         decoder.set_limit(total_expected_bytes);
 
         self.process_zlib_stream(
@@ -660,12 +695,12 @@ where
         let mut raw_buffers = vec![0u8; width_stride * 2 * usize::from(will_post_process)];
 
         // 3. Setup Deflate Buffers
-        let buf_size = MAX_DEFLATE_CHUNK + row_size + 4096;
-        let mut major_buf = vec![0u8; buf_size + BUF_READ];
-        let (byte_buf, deflate_buf) = major_buf.split_at_mut(BUF_READ);
+        let decoder_limit = row_size * height;
+        let (read_size, inflate_size) = buffer_sizes(decoder_limit, row_size);
+        let mut major_buf = vec![0u8; read_size + inflate_size];
+        let (byte_buf, deflate_buf) = major_buf.split_at_mut(read_size);
 
         let mut decoder = zune_inflate::StreamingDecoder::new();
-        let decoder_limit = row_size * height;
         decoder.set_limit(decoder_limit);
 
         let mut current_row_idx = 0;
@@ -812,7 +847,6 @@ impl<T> PngDecoder<T> {
         is_first_row: bool, components: usize,
     ) -> Result<(), PngDecodeErrors> {
         let use_sse4 = self.options.use_sse41();
-        let use_sse2 = self.options.use_sse2();
         let width_stride = raw.len();
 
         let mut filter = FilterMethod::from_int(filter_byte)
@@ -832,7 +866,7 @@ impl<T> PngDecoder<T> {
         match filter {
             FilterMethod::None => current[..width_stride].copy_from_slice(raw),
             FilterMethod::Average => handle_avg(prev_row, raw, current, components, use_sse4),
-            FilterMethod::Sub => handle_sub(raw, current, components, use_sse2),
+            FilterMethod::Sub => handle_sub(raw, current, components, use_sse4),
             FilterMethod::Up => handle_up(prev_row, raw, current),
             FilterMethod::Paeth => handle_paeth(prev_row, raw, current, components, use_sse4),
             FilterMethod::PaethFirst => handle_paeth_first(raw, current, components),

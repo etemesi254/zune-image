@@ -39,3 +39,19 @@ fn test_file_ending_after_iend_header() {
         assert_eq!(decode_zune(&contents), decode_ref(&contents), "{name}");
     }
 }
+
+#[test]
+fn rows_before_the_end_of_a_cut_file_are_kept() {
+    let path = env!("CARGO_MANIFEST_DIR").to_string() + "/tests/png_suite/PngSuite.png";
+    let mut contents = read(path).unwrap();
+    let full = decode_zune(&contents);
+
+    contents.truncate(contents.len() * 3 / 4);
+    let cut = decode_zune(&contents);
+
+    assert_eq!(cut.len(), full.len());
+    let same = cut.iter().zip(&full).take_while(|(a, b)| a == b).count();
+    // what could not be decoded stays zero
+    assert!(same > full.len() / 2, "only {same} of {} bytes", full.len());
+    assert!(cut[same..].iter().all(|x| *x == 0));
+}
