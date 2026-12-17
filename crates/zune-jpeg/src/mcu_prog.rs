@@ -1297,6 +1297,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     let mut tmp = [0_i32; DCT_BLOCK];
                     let mut scratch = alloc::vec![0_i16; scratch_len];
                     let mut sink = alloc::vec![0_u8; prime_len];
+                    let mut discarded = 0;
                     let mut written = 0;
                     for i in start.saturating_sub(1)..end {
                         if cancel.is_cancelled() {
@@ -1309,7 +1310,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         }
                         // Discard the priming row while keeping its up-sampler state.
                         let (dest, offset) = if i < start {
-                            (sink.as_mut_slice(), &mut 0)
+                            (sink.as_mut_slice(), &mut discarded)
                         } else {
                             (&mut *band, &mut written)
                         };
