@@ -252,7 +252,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         scan_block: &mut [Vec<i16>; MAX_COMPONENTS], upsampler_scratch: &mut Vec<i16>
     ) -> Result<(), DecodeErrors> {
         setup_component_params(self)?;
-        let mut mcu_height;
+        let mcu_height;
         let mut mcu_width;
 
         if self.input_colorspace == ColorSpace::Luma && self.is_interleaved {
@@ -277,16 +277,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             && (self.info.sample_ratio == SampleRatios::V
                 || self.info.sample_ratio == SampleRatios::HV)
         {
-            // For a specific set of images, e.g interleaved,
-            // when converting from YcbCr to grayscale, we need to
-            // take into account mcu height since the MCU decoding needs to take
-            // it into account for padding purposes and the post processor
-            // parses two rows per mcu width.
-            //
             // set coeff to be 2 to ensure that we increment two rows
             // for every mcu processed also
-            mcu_height *= self.v_max;
-            mcu_height /= self.h_max;
             self.coeff = 2;
         }
 
@@ -1369,10 +1361,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 //
                 // For interleaved images, this gives us the exact pixels comprising a whole MCU
                 // block
-                //
-                // Not `block.len() / mcu_height`: for grayscale output of a vertically sampled
-                // image (`self.coeff = 2`) the buffers are sized for twice as many MCU rows as
-                // there are stripes, which would double the step and read the wrong rows.
                 let step = component.width_stride * component.vertical_sample * 8;
                 // where we will be reading our pixels from.
                 let start = i * step;
