@@ -18,7 +18,7 @@ use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale
 
 #[target_feature(enable = "avx2")]
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-pub(crate) unsafe fn convert_rgb_to_grayscale_u8_avx2(r: &[u8], g: &[u8], b: &[u8], gr: &mut [u8]) {
+pub(crate) fn convert_rgb_to_grayscale_u8_avx2(r: &[u8], g: &[u8], b: &[u8], gr: &mut [u8]) {
     // Code is from https://stackoverflow.com/questions/57832444/efficient-c-code-no-libs-for-image-transformation-into-custom-rgb-pixel-grey
     // Code is from https://stackoverflow.com/questions/57832444/efficient-c-code-no-libs-for-image-transformation-into-custom-rgb-pixel-grey
     const CHUNK_SIZE: usize = 16;
@@ -34,9 +34,9 @@ pub(crate) unsafe fn convert_rgb_to_grayscale_u8_avx2(r: &[u8], g: &[u8], b: &[u
         .zip(gr.chunks_exact_mut(CHUNK_SIZE))
     {
         // Load to memory
-        let mut r_c = _mm256_cvtepu8_epi16(_mm_loadu_si128(r_chunk.as_ptr().cast()));
-        let mut g_c = _mm256_cvtepu8_epi16(_mm_loadu_si128(g_chunk.as_ptr().cast()));
-        let mut b_c = _mm256_cvtepu8_epi16(_mm_loadu_si128(b_chunk.as_ptr().cast()));
+        let mut r_c = _mm256_cvtepu8_epi16(bytemuck::pod_read_unaligned(r_chunk));
+        let mut g_c = _mm256_cvtepu8_epi16(bytemuck::pod_read_unaligned(g_chunk));
+        let mut b_c = _mm256_cvtepu8_epi16(bytemuck::pod_read_unaligned(b_chunk));
 
         // Multiply input elements by 64 for improved accuracy.
         r_c = _mm256_slli_epi16::<6>(r_c);
@@ -67,10 +67,7 @@ pub(crate) unsafe fn convert_rgb_to_grayscale_u8_avx2(r: &[u8], g: &[u8], b: &[u
         g_out = _mm256_permute4x64_epi64::<0b00_00_11_00>(g_out);
 
         // Write out
-        _mm_storeu_si128(
-            out.as_mut_ptr().cast(),
-            _mm256_extracti128_si256::<0>(g_out)
-        );
+        out.copy_from_slice(bytemuck::bytes_of(&_mm256_extracti128_si256::<0>(g_out)));
     }
     // remainders
     if r.len() % CHUNK_SIZE != 0 {

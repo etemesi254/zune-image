@@ -36,7 +36,7 @@
 //! }
 //! ```
 //!
-//#![forbid(unsafe_code)]
+#![forbid(unsafe_code)]
 #![no_std]
 extern crate alloc;
 pub extern crate zune_core;

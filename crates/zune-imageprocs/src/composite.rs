@@ -607,12 +607,7 @@ mod tests {
 
     /// Read a single channel value from the first pixel of an image.
     fn pixel_channel(images: &[Image], channel: usize) -> u8 {
-        unsafe {
-            *images[0].channels_ref(false)[channel]
-                .alias()
-                .first()
-                .unwrap()
-        }
+        images[0].channels_ref(false)[channel].as_bytes()[0]
     }
 
     // ── Over (alpha-aware) ────────────────────────────────────────────────────

@@ -140,9 +140,9 @@ unsafe fn transpose_8_by_8_u8(
     // Godbolt :https://godbolt.org/z/axoorxT8o
     // Stack overflow: https://stackoverflow.com/a/42316675
 
-    assert!((7 * out_stride) <= out.len());
+    assert!(7 * out_stride + 8 <= out.len());
 
-    assert!((7 * in_stride) <= in_matrix.len());
+    assert!(7 * in_stride + 8 <= in_matrix.len());
 
     let sv = _mm_set_epi8(15, 7, 14, 6, 13, 5, 12, 4, 11, 3, 10, 2, 9, 1, 8, 0);
 
@@ -425,9 +425,9 @@ pub unsafe fn transpose_sse_float(
 unsafe fn transpose_sse_float_4x4_inner(
     in_matrix: &[f32], out: &mut [f32], in_stride: usize, out_stride: usize
 ) {
-    assert!((3 * out_stride) <= out.len());
+    assert!(3 * out_stride + 4 <= out.len());
 
-    assert!((3 * in_stride) <= in_matrix.len());
+    assert!(3 * in_stride + 4 <= in_matrix.len());
 
     let mut row0 = _mm_loadu_ps(in_matrix.as_ptr().cast());
     let mut row1 = _mm_loadu_ps(in_matrix.get_unchecked(in_stride..).as_ptr().cast());

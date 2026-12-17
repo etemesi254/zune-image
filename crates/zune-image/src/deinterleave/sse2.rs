@@ -24,7 +24,7 @@ use crate::deinterleave::scalar::de_interleave_three_channels_scalar;
 /// [r,r],[g,g],[b,b]
 /// ```
 #[target_feature(enable = "sse2")]
-pub(crate) unsafe fn de_interleave_three_channels_sse2(
+pub(crate) fn de_interleave_three_channels_sse2(
     source: &[u8], c1: &mut [u8], c2: &mut [u8], c3: &mut [u8]
 ) {
     const CHUNK_SIZE: usize = 96;
@@ -41,12 +41,12 @@ pub(crate) unsafe fn de_interleave_three_channels_sse2(
         .zip(c3.chunks_exact_mut(OUT_CHUNK_SIZE))
     {
         // https://docs.google.com/presentation/d/1I0-SiHid1hTsv7tjLST2dYW5YF5AJVfs9l4Rg9rvz48/htmlpresent
-        let layer0_chunk0 = _mm_loadu_si128(source_chunk.as_ptr().cast());
-        let layer0_chunk1 = _mm_loadu_si128(source_chunk[16..].as_ptr().cast());
-        let layer0_chunk2 = _mm_loadu_si128(source_chunk[32..].as_ptr().cast());
-        let layer0_chunk3 = _mm_loadu_si128(source_chunk[48..].as_ptr().cast());
-        let layer0_chunk4 = _mm_loadu_si128(source_chunk[64..].as_ptr().cast());
-        let layer0_chunk5 = _mm_loadu_si128(source_chunk[80..].as_ptr().cast());
+        let layer0_chunk0 = bytemuck::pod_read_unaligned(&source_chunk[..16]);
+        let layer0_chunk1 = bytemuck::pod_read_unaligned(&source_chunk[16..32]);
+        let layer0_chunk2 = bytemuck::pod_read_unaligned(&source_chunk[32..48]);
+        let layer0_chunk3 = bytemuck::pod_read_unaligned(&source_chunk[48..64]);
+        let layer0_chunk4 = bytemuck::pod_read_unaligned(&source_chunk[64..80]);
+        let layer0_chunk5 = bytemuck::pod_read_unaligned(&source_chunk[80..96]);
 
         let layer1_chunk0 = _mm_unpacklo_epi8(layer0_chunk0, layer0_chunk3);
         let layer1_chunk1 = _mm_unpackhi_epi8(layer0_chunk0, layer0_chunk3);
@@ -86,12 +86,12 @@ pub(crate) unsafe fn de_interleave_three_channels_sse2(
         let blue_chunk1 = _mm_unpackhi_epi8(layer4_chunk2, layer4_chunk5);
 
         // convert to u16s
-        _mm_storeu_si128(a[00..].as_mut_ptr().cast(), red_chunk0);
-        _mm_storeu_si128(a[16..].as_mut_ptr().cast(), red_chunk1);
-        _mm_storeu_si128(b[00..].as_mut_ptr().cast(), green_chunk0);
-        _mm_storeu_si128(b[16..].as_mut_ptr().cast(), green_chunk1);
-        _mm_storeu_si128(c[00..].as_mut_ptr().cast(), blue_chunk0);
-        _mm_storeu_si128(c[16..].as_mut_ptr().cast(), blue_chunk1);
+        a[0..16].copy_from_slice(bytemuck::bytes_of(&red_chunk0));
+        a[16..32].copy_from_slice(bytemuck::bytes_of(&red_chunk1));
+        b[0..16].copy_from_slice(bytemuck::bytes_of(&green_chunk0));
+        b[16..32].copy_from_slice(bytemuck::bytes_of(&green_chunk1));
+        c[0..16].copy_from_slice(bytemuck::bytes_of(&blue_chunk0));
+        c[16..32].copy_from_slice(bytemuck::bytes_of(&blue_chunk1));
     }
     if source.len() % CHUNK_SIZE != 0 {
         // do the remainder

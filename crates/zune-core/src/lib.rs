@@ -45,6 +45,7 @@
 //!
 #![cfg_attr(not(feature = "std"), no_std)]
 #![macro_use]
+#![forbid(unsafe_code)]
 extern crate alloc;
 extern crate core;
 

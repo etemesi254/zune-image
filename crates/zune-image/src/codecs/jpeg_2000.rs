@@ -104,8 +104,7 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
                     input_channel.bit_depth()
                 )));
             }
-            // safety: We have checked the channel type to be 8 above
-            let output_alias = unsafe { output_channel.alias_mut() };
+            let output_alias = output_channel.reinterpret_as_mut::<u8>()?;
             for (output_pix, input_pix) in output_alias.iter_mut().zip(input_channel.samples()) {
                 // normal round
                 *output_pix = (input_pix + 0.5) as u8

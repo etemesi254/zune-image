@@ -19,15 +19,14 @@ impl Image {
         &self, py: Python<'py>, expected: ImageDepth
     ) -> PyResult<Bound<'py, PyAny>>
     where
-        T: Copy + Default + 'static + numpy::Element + Send
+        T: Default + zune_image::channel::Pod + numpy::Element + Send
     {
         let colorspace = self.image.colorspace();
 
         // handle animated images
         return if self.image.is_animated() {
             // create a 4D array
-            let arr = unsafe {
-                PyArray4::<T>::new(
+            let arr = PyArray4::<T>::zeros(
                     py,
                     [
                         self.image.frames_len(),
@@ -36,8 +35,7 @@ impl Image {
                         colorspace.num_components()
                     ],
                     false
-                )
-            };
+                );
             let single_im_frame_dims = self.height() * self.width() * colorspace.num_components();
 
             let mut arr_v = arr
@@ -57,7 +55,7 @@ impl Image {
         } else {
             if colorspace.num_components() == 1 {
                 // just one component
-                let arr = unsafe { PyArray2::<T>::new(py, [self.height(), self.width()], false) };
+                let arr = PyArray2::<T>::zeros(py, [self.height(), self.width()], false);
                 let mut arr_v = arr
                     .try_readwrite()
                     .expect("This should be safe as we own the array and haven't exposed it");
@@ -74,13 +72,11 @@ impl Image {
             }
             let arr = {
                 //PyArray3::uget_raw()
-                let arr = unsafe {
-                    PyArray3::<T>::new(
+                let arr = PyArray3::<T>::zeros(
                         py,
                         [self.height(), self.width(), colorspace.num_components()],
                         false
-                    )
-                };
+                    );
 
                 //obtain first channel
                 let channels = self.image.frames_ref()[0].channels_ref(colorspace, false);

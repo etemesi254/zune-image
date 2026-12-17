@@ -57,7 +57,7 @@ fn bench_input(c: &mut Criterion, group_name: &str, data: &[u8]) {
     let mut group = c.benchmark_group(group_name);
     group.throughput(Throughput::Bytes(data.len() as u64));
 
-    for level in [1_u8, 6, 9] {
+    for level in [1_u8, 6] {
         group.bench_with_input(BenchmarkId::new("zune-inflate", level), &level, |b, &level| {
             b.iter(|| black_box(encode_zune(data, level)))
         });
@@ -73,7 +73,7 @@ fn bench_input(c: &mut Criterion, group_name: &str, data: &[u8]) {
 
     // Speed alone does not compare compressors, so print the sizes too.
     println!("{group_name}: compressed sizes of {} bytes", data.len());
-    for level in [1_u8, 6, 9] {
+    for level in [1_u8, 6] {
         println!(
             "  level {level}: zune-inflate {}, libdeflate {}, flate2 {}",
             encode_zune(data, level).len(),

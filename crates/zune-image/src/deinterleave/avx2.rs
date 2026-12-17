@@ -14,7 +14,7 @@ use crate::deinterleave::scalar::{
 };
 
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn de_interleave_three_channels_avx2<T: Copy>(
+pub(crate) fn de_interleave_three_channels_avx2<T: Copy>(
     source: &[T], c1: &mut [T], c2: &mut [T], c3: &mut [T]
 ) {
     // Rely on the auto-vectorizer
@@ -24,7 +24,7 @@ pub(crate) unsafe fn de_interleave_three_channels_avx2<T: Copy>(
 }
 
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn de_interleave_four_channels_avx2<T: Copy>(
+pub(crate) fn de_interleave_four_channels_avx2<T: Copy>(
     source: &[T], c1: &mut [T], c2: &mut [T], c3: &mut [T], c4: &mut [T]
 ) {
     // Rely on the auto-vectorizer

@@ -15,7 +15,7 @@ macro_rules! simd_fn {
             {
                 if x86_feature!("avx2") {
                     #[target_feature(enable = "avx2")]
-                    unsafe fn inner $(<$($gen)*>)? (
+                    fn inner $(<$($gen)*>)? (
                         $($arg : $argty),*
                     ) {
                         $body
@@ -31,7 +31,7 @@ macro_rules! simd_fn {
             {
                 if aarch64_feature!("neon") {
                     #[target_feature(enable = "neon")]
-                    unsafe fn inner $(<$($gen)*>)? (
+                    fn inner $(<$($gen)*>)? (
                         $($arg : $argty),*
                     ) {
                         $body

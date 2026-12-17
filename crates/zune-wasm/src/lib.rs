@@ -26,6 +26,7 @@
 //!
 //! Every operation is a zune_imageprocs operation. Where the API differs from
 //! sharp's is listed in the README.
+#![forbid(unsafe_code)]
 
 use wasm_bindgen::prelude::*;
 

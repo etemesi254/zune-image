@@ -23,7 +23,7 @@ To deal with the main image struct, those are prefixed with `zil_zimg`,
 
 Most APIs take a `ZStatus` that is used to indicate whether an operation succeded
 
-E.g. to read image headers to extract width one can use `zil_read_headers` in the following way
+E.g. to read image headers to extract width one can use `zil_read_headers_from_file` in the following way
 
 ```c
 #include <zil.h>
@@ -31,26 +31,28 @@ E.g. to read image headers to extract width one can use `zil_read_headers` in th
 
 int main() {
     // file containing image data
-    const char* file = "/image.png"
-    // create a new status struct        
+    const char* file = "/image.png";
+    // create a new status struct
     ZStatus* status = zil_status_new();
     // read image metadata
-    ZImageMetadata metadata = zil_read_headers(file,&status);
+    ZImageMetadata metadata;
+    zil_read_headers_from_file(file, &metadata, status);
     // check for error
-    if (!zil_status_okay(status)){
+    if (!zil_status_ok(status)) {
         // print and bail
-        printf("error: %s",zil_status_message(status));
+        printf("error: %s\n", zil_status_message(status));
         // free status
-        zil_status_free(&status);
-        return -1
-    } else{
-        printf("Image width: %d",metadata.width);
+        zil_status_free(status);
+        return -1;
     }
+    printf("Image width: %u\n", metadata.width);
     // free status
-    zil_status_free(&status);
+    zil_status_free(status);
     return 0;
 }
 ```
+
+`zil_imread` and `zil_imdecode` return the pixels, or null on errors. Free them with `zil_free`
 
 The status field will tell you if something went wrong and give you additional details of what
 that was

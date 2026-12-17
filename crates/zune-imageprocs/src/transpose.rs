@@ -119,9 +119,17 @@ impl OperationsTrait for Transpose {
     }
 }
 
+/// The SIMD kernels read and write without bounds checks, they rely on this
+fn assert_matrix_sizes(in_len: usize, out_len: usize, width: usize, height: usize) {
+    let size = width.checked_mul(height).expect("matrix size overflows usize");
+    assert!(in_len >= size, "input has {in_len} samples, {width}x{height} needs {size}");
+    assert!(out_len >= size, "output has {out_len} samples, {width}x{height} needs {size}");
+}
+
 /// Transpose a `width × height` matrix of `u16` into `out_matrix` (`height × width`),
 /// using SIMD when the CPU supports it.
 pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, height: usize) {
+    assert_matrix_sizes(in_matrix.len(), out_matrix.len(), width, height);
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     {
@@ -147,6 +155,7 @@ pub fn transpose_u16(in_matrix: &[u16], out_matrix: &mut [u16], width: usize, he
 /// Transpose a `width × height` matrix of `u8` into `out_matrix` (`height × width`),
 /// using SIMD when the CPU supports it.
 pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, height: usize) {
+    assert_matrix_sizes(in_matrix.len(), out_matrix.len(), width, height);
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     {
@@ -172,6 +181,7 @@ pub fn transpose_u8(in_matrix: &[u8], out_matrix: &mut [u8], width: usize, heigh
 /// Transpose a `width × height` matrix of `f32` into `out_matrix` (`height × width`),
 /// using SIMD when the CPU supports it.
 pub fn transpose_float(in_matrix: &[f32], out_matrix: &mut [f32], width: usize, height: usize) {
+    assert_matrix_sizes(in_matrix.len(), out_matrix.len(), width, height);
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     #[cfg(feature = "sse41")]
     {

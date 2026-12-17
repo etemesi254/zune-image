@@ -11,7 +11,6 @@ use zune_image::errors::ImageErrors;
 use crate::enums::{ZImageColorspace, ZImageDepth, ZImageFormat};
 use crate::errno::ZStatusType::{ZilDecodeErrors, ZilImageIsNull, ZilIoErrors};
 use crate::errno::{ZStatus, ZStatusType};
-use crate::utils::zil_free;
 use crate::ZImage;
 
 /// Get the image width from the image
@@ -156,9 +155,7 @@ pub extern "C" fn zil_zimg_write_to_output(
 /// This is the preferred way to initialize this, not via memset or malloc+sizeof
 #[no_mangle]
 pub extern "C" fn zil_zimg_new() -> *mut ZImage {
-    let ptr = unsafe { libc::malloc(std::mem::size_of::<ZImage>()) }.cast();
-    unsafe { *ptr = ZImage::new(vec![], BitDepth::Unknown, 0, 0, ColorSpace::Unknown) };
-    ptr
+    Box::into_raw(Box::new(ZImage::new(vec![], BitDepth::Unknown, 0, 0, ColorSpace::Unknown)))
 }
 /// Free an image
 ///
@@ -166,11 +163,7 @@ pub extern "C" fn zil_zimg_new() -> *mut ZImage {
 #[no_mangle]
 pub extern "C" fn zil_zimg_free(image: *mut ZImage) {
     if !image.is_null() {
-        // free object
-        unsafe { image.drop_in_place() }
-
-        // free memory holding it
-        unsafe { zil_free(image.cast()) }
+        drop(unsafe { Box::from_raw(image) });
     }
 }
 /// Open an image from disk into memory

@@ -30,7 +30,7 @@ default = ["x86", "neon", "std"]
 
 
 [dependencies]
-zune-core = { path = "../zune-core", version = "0.5.4" }
+zune-core = { path = "../zune-core", version = "^0.5.4" }
 
 
 [dev-dependencies]

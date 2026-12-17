@@ -169,7 +169,7 @@ impl OperationsTrait for Append {
 }
 
 
-fn append_many<T: Copy+Default +'static>(
+fn append_many<T: Default + zune_image::channel::Pod>(
     imgs: &[Image],
     frame_idx: usize,
     ch_idx: usize,

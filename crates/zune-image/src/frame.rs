@@ -67,36 +67,9 @@ impl Clone for Frame {
             // to copy huge images
             let channels = &self.channels;
             // safeguards to ensure that we justify starting threads
-            if channels.len() > 1 && unsafe { channels[0].alias().len() > 1000 } {
-                let bit_type = channels[0].type_id();
-                let size_of = channels[0].size_of();
-
-                // create new channels
-                let mut new_channels =
-                    vec![Channel::new_with_capacity_and_type(1, size_of, bit_type); channels.len()];
-
-                // each channel on rayon's thread pool
-                rayon::scope(|c| {
-                    for (old, new) in channels.iter().zip(new_channels.iter_mut()) {
-                        c.spawn(|_| {
-                            let old_alias = unsafe { old.alias() };
-                            // make enough space to fit the new array
-                            unsafe {
-                                // Safety: This is only unsafe since we are reallocating the
-                                // old array
-                                new.realloc(old_alias.len());
-                                // Safety: We have guaranteed the new array has this size
-                                // and we double in the function (capacity >=len)
-                                new.set_len(old_alias.len());
-                            }
-                            let new_alias = unsafe { new.alias_mut() };
-
-                            assert_eq!(old_alias.len(), new_alias.len());
-                            // now copy
-                            new_alias.copy_from_slice(old_alias);
-                        });
-                    }
-                });
+            if channels.len() > 1 && channels[0].len() > 1000 {
+                use rayon::prelude::*;
+                let new_channels = channels.par_iter().map(Channel::clone).collect();
                 return Frame {
                     channels: new_channels,
                     numerator: self.numerator,
@@ -354,10 +327,7 @@ impl Frame {
                 // with the assert after
                 //
                 // Reason: Speeds up operations on x86 that can use simd instructions now to improve speeds
-                let mut output = Vec::with_capacity(size);
-                unsafe {
-                    output.set_len(size);
-                }
+                let mut output = vec![T::default(); size];
                 let bytes_written = swizzle_channels(self.channels.as_ref(), &mut output).unwrap();
                 assert_eq!(bytes_written, size);
                 output

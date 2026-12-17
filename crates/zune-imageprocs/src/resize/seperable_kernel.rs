@@ -487,7 +487,7 @@ pub(crate) struct Load<'a> {
 }
 
 /// A sample type the f32 engine reads and writes
-pub(crate) trait ResampleSample: Copy + Default + Send + Sync + 'static {
+pub(crate) trait ResampleSample: zune_image::channel::Pod + Default + Send + Sync {
     /// One row to f32, `0.0..=1.0` for integers
     fn load(src: &[Self], dst: &mut [f32], load: &Load<'_>);
     /// One row back, through `curve` (to gamma) if given

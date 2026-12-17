@@ -8,6 +8,7 @@ use crate::utils::{zil_free, zil_malloc};
 #[repr(C)]
 #[derive(Copy, Clone, Eq, PartialEq)]
 #[allow(clippy::enum_variant_names)]
+#[allow(dead_code)] // part of the C API, not every status is used by the library
 pub enum ZStatusType {
     /// Everything is okay, operation succeeded
     ZilOk = 0,

@@ -48,17 +48,17 @@ fn to_numpy_from_bytes<'py, T: Copy + Default + 'static + numpy::Element + Send>
 ) -> PyResult<Bound<'py, PyAny>> {
     debug_assert_eq!(data.len(), width * height * color.num_components());
 
-    unsafe {
+    {
         return match color.num_components() {
             1 => {
-                let arr = PyArray2::<T>::new(py, [height, width], false);
+                let arr = PyArray2::<T>::zeros(py, [height, width], false);
                 let mut write_array = arr.try_readwrite()?;
                 write_array.as_slice_mut()?.copy_from_slice(data);
 
                 Ok(arr.into_any())
             }
             n @ 2..=4 => {
-                let arr = PyArray3::<T>::new(py, [height, width, n], false);
+                let arr = PyArray3::<T>::zeros(py, [height, width, n], false);
                 let mut write_array = arr.try_readwrite()?;
                 write_array.as_slice_mut()?.copy_from_slice(data);
                 Ok(arr.into_any())

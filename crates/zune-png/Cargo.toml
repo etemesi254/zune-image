@@ -22,6 +22,7 @@ portable-simd = []
 default = ["sse", "std"]
 
 [dependencies]
+bytemuck = { version = "1.25.0", default-features = false }
 zune-core = { path = "../zune-core", version = "^0.5.4" }
 zune-inflate = { path = "../zune-inflate", version = "^0.2.55", default-features = false, features = ["zlib"] }
 

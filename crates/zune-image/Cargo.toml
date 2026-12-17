@@ -95,7 +95,7 @@ zune-png = { path = "../zune-png", version = "0.5.2", optional = true, default-f
 zune-gif = { path = "../zune-gif", version = "^0.5.0", optional = true, default-features = false }
 
 # Channel conversions in a safe way
-bytemuck = { version = "1.25.0", default-features = false }
+bytemuck = { version = "1.25.0", default-features = false, features = ["extern_crate_alloc"] }
 
 # Serializing info
 serde = { version = "^1.0", optional = true }

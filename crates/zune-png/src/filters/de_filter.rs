@@ -50,12 +50,11 @@ pub fn handle_avg(
     #[cfg(feature = "sse")]
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
-        // use sse features where applicable
+        // 3 and 6 byte pixels are left to the scalar loop below, which is
+        // 2 to 3 times faster than SSE for them
         if use_sse4 {
             match components {
-                3 => return crate::filters::sse4::defilter_avg_sse::<3>(prev_row, raw, current),
                 4 => return crate::filters::sse4::defilter_avg_sse::<4>(prev_row, raw, current),
-                6 => return crate::filters::sse4::defilter_avg_sse::<6>(prev_row, raw, current),
                 8 => return crate::filters::sse4::defilter_avg_sse::<8>(prev_row, raw, current),
                 _ => (),
             }
@@ -151,11 +150,9 @@ pub fn handle_paeth(
     #[cfg(feature = "sse")]
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
     {
+        // 3 byte pixels are left to the scalar loop below, it is faster for them
         if use_sse4 {
             match components {
-                3 => {
-                    return crate::filters::sse4::de_filter_paeth_sse41::<3>(prev_row, raw, current)
-                }
                 4 => {
                     return crate::filters::sse4::de_filter_paeth_sse41::<4>(prev_row, raw, current)
                 }

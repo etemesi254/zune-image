@@ -29,13 +29,13 @@ fn swizzle_three_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
-unsafe fn swizzle_three_channels_neon<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
+fn swizzle_three_channels_neon<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_three_channels_fallback(r, y);
 }
 
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
-unsafe fn swizzle_three_channels_avx<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
+fn swizzle_three_channels_avx<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_three_channels_fallback(r, y); // the function below is inlined here
 }
 
@@ -76,13 +76,13 @@ fn swizzle_four_channels<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
 
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
 #[target_feature(enable = "avx2")]
-unsafe fn swizzle_four_channels_avx<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
+fn swizzle_four_channels_avx<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_four_channels_fallback(r, y); // the function below is inlined here
 }
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[target_feature(enable = "neon")]
-unsafe fn swizzle_four_channels_neon<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
+fn swizzle_four_channels_neon<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
     swizzle_four_channels_fallback(r, y);
 }
 #[inline(always)]
@@ -139,7 +139,7 @@ fn swizzle_four_channels_fallback<T: Copy + Default>(r: &[&[T]], y: &mut [T]) {
 ///     Ok(())
 /// }
 /// ```
-pub fn swizzle_channels<T: Copy + Default + 'static>(
+pub fn swizzle_channels<T: Copy + Default + 'static + bytemuck::Pod>(
     channels: &[Channel], output: &mut [T],
 ) -> Result<usize, ChannelErrors> {
     match channels.len() {

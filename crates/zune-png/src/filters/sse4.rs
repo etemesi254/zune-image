@@ -172,17 +172,17 @@ use core::arch::x86_64::*;
 
 #[allow(unused_assignments)]
 #[target_feature(enable = "sse2")]
-unsafe fn de_filter_sub_generic_sse2<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
-    let mut zero = [0; 16];
+fn de_filter_sub_generic_sse2<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
+    let mut zero = [0_u8; 16];
     let (mut a, mut d) = (_mm_setzero_si128(), _mm_setzero_si128());
 
     for (raw, out) in raw.chunks_exact(SIZE).zip(current.chunks_exact_mut(SIZE)) {
         zero[0..SIZE].copy_from_slice(raw);
 
         a = d;
-        d = _mm_loadu_si128(zero.as_ptr().cast());
+        d = bytemuck::cast(zero);
         d = _mm_add_epi8(d, a);
-        _mm_storeu_si128(zero.as_mut_ptr().cast(), d);
+        zero = bytemuck::cast(d);
 
         out.copy_from_slice(&zero[0..SIZE]);
     }
@@ -200,7 +200,7 @@ pub fn de_filter_sub_sse2<const SIZE: usize>(raw: &[u8], current: &mut [u8]) {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn if_then_else(c: __m128i, t: __m128i, e: __m128i) -> __m128i {
+fn if_then_else(c: __m128i, t: __m128i, e: __m128i) -> __m128i {
     _mm_blendv_epi8(e, t, c)
 
     // SSE 2
@@ -210,7 +210,7 @@ unsafe fn if_then_else(c: __m128i, t: __m128i, e: __m128i) -> __m128i {
 // 16 bpp RGBA SSE filtering code
 #[target_feature(enable = "sse4.1")]
 #[allow(unused_assignments)]
-unsafe fn de_filter_paeth_sse41_inner<const SIZE: usize>(
+fn de_filter_paeth_sse41_inner<const SIZE: usize>(
     prev_row: &[u8],
     raw: &[u8],
     current: &mut [u8],
@@ -239,12 +239,12 @@ unsafe fn de_filter_paeth_sse41_inner<const SIZE: usize>(
 
         // Load next upper/raw bytes as widened i16 lanes
         b = _mm_unpacklo_epi8(
-            _mm_loadu_si128(f.as_ptr().cast()),
+            bytemuck::cast(f),
             zero,
         );
 
         d = _mm_unpacklo_epi8(
-            _mm_loadu_si128(g.as_ptr().cast()),
+            bytemuck::cast(g),
             zero,
         );
 
@@ -294,10 +294,7 @@ unsafe fn de_filter_paeth_sse41_inner<const SIZE: usize>(
         d = _mm_add_epi8(d, nearest);
 
         // pack back to bytes
-        _mm_storeu_si128(
-            f.as_mut_ptr().cast(),
-            _mm_packus_epi16(d, d),
-        );
+        f = bytemuck::cast(_mm_packus_epi16(d, d));
 
         current_row.copy_from_slice(&f[..SIZE]);
     }
@@ -317,7 +314,7 @@ pub fn de_filter_paeth_sse41<const SIZE: usize>(prev_row: &[u8], raw: &[u8], cur
 
 #[cfg(target_feature = "sse2")]
 #[target_feature(enable = "sse2")]
-unsafe fn defilter_avg_sse2_inner<const SIZE: usize>(
+fn defilter_avg_sse2_inner<const SIZE: usize>(
     prev_row: &[u8], raw: &[u8], current: &mut [u8]
 ) {
     /* The Avg filter predicts each pixel as the (truncated) average of a and b.
@@ -328,7 +325,7 @@ unsafe fn defilter_avg_sse2_inner<const SIZE: usize>(
 
     let zero = _mm_setzero_si128();
 
-    let (mut x, mut y) = ([0; 16], [0; 16]);
+    let (mut x, mut y) = ([0_u8; 16], [0_u8; 16]);
 
     let (mut a, mut b);
     let mut d = zero;
@@ -343,17 +340,17 @@ unsafe fn defilter_avg_sse2_inner<const SIZE: usize>(
         y[0..SIZE].copy_from_slice(prev);
 
         //b = load3(prev.try_into().unwrap());
-        b = _mm_loadu_si128(y.as_ptr().cast());
+        b = bytemuck::cast(y);
         a = d;
         //d = load3(raw.try_into().unwrap());
-        d = _mm_loadu_si128(x.as_ptr().cast());
+        d = bytemuck::cast(x);
         /* PNG requires a truncating average, so we can't just use _mm_avg_epu8 */
         avg = _mm_avg_epu8(a, b);
         /* ...but we can fix it up by subtracting off 1 if it rounded up. */
         avg = _mm_sub_epi8(avg, _mm_and_si128(_mm_xor_si128(a, b), _mm_set1_epi8(1)));
 
         d = _mm_add_epi8(d, avg);
-        _mm_storeu_si128(x.as_mut_ptr().cast(), d);
+        x = bytemuck::cast(d);
 
         // store3(current,d)
         current_row.copy_from_slice(&x[0..SIZE]);

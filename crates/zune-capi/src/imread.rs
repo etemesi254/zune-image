@@ -1,4 +1,5 @@
 use std::ffi::{c_char, CStr};
+use std::ptr;
 
 use zune_core::bytestream::{ZByteReaderTrait, ZCursor, ZReader};
 use zune_core::result::DecodingResult;
@@ -17,7 +18,7 @@ use zune_image::errors::ImageErrors;
 use crate::enums::{ZImageColorspace, ZImageDepth, ZImageFormat};
 use crate::errno::{ZStatus, ZStatusType};
 use crate::structs::ZImageMetadata;
-use crate::utils::zil_malloc;
+use crate::utils::zil_free;
 
 const OK: i64 = 1;
 const ERROR: i64 = -1;
@@ -42,7 +43,7 @@ const STATUS_IS_NULL: i64 = -2;
 /// @param status: Image decoding status, query this before inspecting contents of buf, CANNOT be null
 ///
 /// \returns A pointer to the first element of the image pixels, the length of this array is strictly
-/// `width * height * channels * depth`
+/// `width * height * channels * depth`. Free it with `zil_free`
 ///
 /// In case the decoder cannot decode, returns `null` and the reason
 /// why it can't be decoded is given in `status` parameter
@@ -51,61 +52,22 @@ const STATUS_IS_NULL: i64 = -2;
 pub extern "C" fn zil_imread(
     file: *const c_char, width: *mut usize, height: *mut usize, depth: *mut ZImageDepth,
     channels: *mut usize, status: *mut ZStatus,
-) -> i64 {
+) -> *const c_char {
     if status.is_null() {
-        return ERROR;
+        return ptr::null();
     }
     if file.is_null() {
-        unsafe {
-            *status = ZStatus::new("In file is null".to_string(), ZStatusType::ZilMallocFailed)
-        }
-        return ERROR;
+        unsafe { *status = ZStatus::new("In file is null", ZStatusType::ZilIoErrors) };
+        return ptr::null();
     }
     // safety: The caller is supposed to uphold this
     let binding = unsafe { CStr::from_ptr(file) }.to_string_lossy();
-    let file_cstr = binding.as_ref();
 
-    match std::fs::read(file_cstr) {
-        Ok(data) => {
-            if let Some(im_metadata) = zune_image::utils::decode_info(ZCursor::new(&data)) {
-                // allocate a space big enough
-                let (w, h) = im_metadata.dimensions();
-                let colorspace = im_metadata.colorspace().num_components();
-                let im_depth = im_metadata.depth().size_of();
-
-                let new_size = w * h * colorspace * im_depth;
-
-                let output = unsafe { zil_malloc(new_size) };
-                if output.is_null() {
-                    unsafe {
-                        *status = ZStatus::new(
-                            format!("Malloc failed to allocate buffer with size of {new_size}"),
-                            ZStatusType::ZilMallocFailed,
-                        )
-                    };
-                    return ERROR;
-                }
-                zil_imdecode_into(
-                    data.as_ptr(),
-                    data.len(),
-                    output.cast(),
-                    new_size,
-                    width,
-                    height,
-                    depth,
-                    channels,
-                    status,
-                )
-            } else {
-                unsafe {
-                    *status = ZStatus::new("ZilUnknownDepth image format", ZStatusType::ZilGeneric)
-                };
-                ERROR
-            }
-        }
+    match std::fs::read(binding.as_ref()) {
+        Ok(data) => zil_imdecode(data.as_ptr(), data.len(), width, height, depth, channels, status),
         Err(e) => {
             unsafe { *status = ZStatus::new(e.to_string(), ZStatusType::ZilIoErrors) };
-            ERROR
+            ptr::null()
         }
     }
 }
@@ -132,6 +94,9 @@ pub extern "C" fn zil_imread(
 /// image channels, can be null
 ///
 /// @param status: Image decoding status, query this before inspecting contents of buf, CANNOT be null
+///
+/// \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+/// `status` is null
 #[no_mangle]
 pub extern "C" fn zil_imread_into(
     file: *const c_char, output: *mut u8, output_size: usize, width: *mut usize,
@@ -166,6 +131,13 @@ pub extern "C" fn zil_imread_into(
 /// Read image headers from a file and return common information such as width, height depth and colorspace
 ///
 /// \param file: Null terminated
+///
+/// \param metadata_storage: Where the details are written, untouched on errors, CANNOT be null
+///
+/// \param status: Tells why reading failed, CANNOT be null
+///
+/// \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+/// `status` is null
 #[no_mangle]
 pub extern "C" fn zil_read_headers_from_file(
     file: *const c_char, metadata_storage: *mut ZImageMetadata, status: *mut ZStatus,
@@ -195,8 +167,10 @@ pub extern "C" fn zil_read_headers_from_file(
 /// This reads and returns common image metadata, like width, depth,colorspace
 /// it does not attempt to return extra details of images such as exif
 ///
-/// \returns: A struct containing details and sets status to be successful In case of failure in decoding or status being null, returns a zeroed struct.
+/// \param image_metadata: Where the details are written, untouched on errors, CANNOT be null
 ///
+/// \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+/// `status` is null
 #[no_mangle]
 pub extern "C" fn zil_read_headers_from_memory(
     input: *const u8, input_size: usize, image_metadata: *mut ZImageMetadata, status: *mut ZStatus,
@@ -211,6 +185,15 @@ pub extern "C" fn zil_read_headers_from_memory(
             ZStatusType::ZilDecodeErrors,
         );
     };
+    if input.is_null() || image_metadata.is_null() {
+        unsafe {
+            *status = ZStatus::new(
+                "The input or the metadata storage is null",
+                ZStatusType::ZilDecodeErrors,
+            )
+        };
+        return ERROR;
+    }
     let contents = unsafe { std::slice::from_raw_parts(input, input_size) };
 
     match zune_image::utils::decode_info(ZCursor::new(contents)) {
@@ -246,54 +229,63 @@ pub extern "C" fn zil_read_headers_from_memory(
 /// @param height: Image height, will be filled after decoding with the decoded image height, can be null
 /// @param depth: Image depth, will be filled after decoding with the decoded image depth, can be null
 /// @param channels: Number of channels, will be filled after decoding with the decoded image channels, can be null
-/// @param status: Image status,used to inform the caller if operations were successful
+/// @param status: Image status,used to inform the caller if operations were successful, CANNOT be null
+///
+/// \returns A pointer to the first pixel, free it with `zil_free`. `null` if the image cannot be
+/// decoded, `status` then has the reason
 ///
 #[no_mangle]
 pub extern "C" fn zil_imdecode(
     input: *const u8, input_size: usize, width: *mut usize, height: *mut usize,
     depth: *mut ZImageDepth, channels: *mut usize, status: *mut ZStatus,
-) -> i64 {
+) -> *const c_char {
     if status.is_null() {
-        return STATUS_IS_NULL;
+        return ptr::null();
+    }
+    if input.is_null() {
+        unsafe { *status = ZStatus::new("Input is null", ZStatusType::ZilDecodeErrors) };
+        return ptr::null();
     }
     let contents = unsafe { std::slice::from_raw_parts(input, input_size) };
 
-    match zune_image::utils::decode_info(ZCursor::new(contents)) {
-        None => {
-            let msg = "Could not decode headers".to_string();
-            // safety: We checked above if status is null
-            unsafe { *status = ZStatus::new(msg, ZStatusType::ZilDecodeErrors) };
-            ERROR
-        }
-        Some(metadata) => {
-            let (w, h) = metadata.dimensions();
-            let im_depth = metadata.depth();
-            let colorspace = metadata.colorspace();
-            let size = w * h * im_depth.size_of() * colorspace.num_components();
+    let Some(metadata) = zune_image::utils::decode_info(ZCursor::new(contents)) else {
+        // safety: We checked above if status is null
+        unsafe {
+            *status = ZStatus::new("Could not decode headers", ZStatusType::ZilDecodeErrors)
+        };
+        return ptr::null();
+    };
+    let (w, h) = metadata.dimensions();
+    let size = w * h * metadata.depth().size_of() * metadata.colorspace().num_components();
 
-            let output = unsafe { zil_malloc(size) };
-            if output.is_null() {
-                unsafe {
-                    *status = ZStatus::new(
-                        format!("Malloc failed to allocate buffer with size of {size}"),
-                        ZStatusType::ZilMallocFailed,
-                    )
-                };
-                return ERROR;
-            }
-            zil_imdecode_into(
-                input,
-                input_size,
-                output.cast(),
-                size,
-                width,
-                height,
-                depth,
-                channels,
-                status,
+    // zeroed, since a truncated image may not write every pixel
+    let output = unsafe { libc::calloc(size.max(1), 1) };
+    if output.is_null() {
+        unsafe {
+            *status = ZStatus::new(
+                format!("Malloc failed to allocate buffer with size of {size}"),
+                ZStatusType::ZilMallocFailed,
             )
-        }
+        };
+        return ptr::null();
     }
+    let result = zil_imdecode_into(
+        input,
+        input_size,
+        output.cast(),
+        size,
+        width,
+        height,
+        depth,
+        channels,
+        status,
+    );
+    if result != OK {
+        // the caller never sees the buffer, status already has the reason
+        unsafe { zil_free(output) };
+        return ptr::null();
+    }
+    output.cast_const().cast()
 }
 
 /// Decode from a byte array in memory and write pixels to `output`
@@ -310,6 +302,8 @@ pub extern "C" fn zil_imdecode(
 /// @param channels: Number of channels, will be filled after decoding with the decoded image channels, can be null
 /// @param status: Image status,used to inform the caller if operations were successful
 ///
+/// \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+/// `status` is null
 #[no_mangle]
 pub extern "C" fn zil_imdecode_into(
     input: *const u8, input_size: usize, output: *mut u8, output_size: usize, width: *mut usize,
@@ -540,15 +534,76 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CString;
+    use std::ptr::null_mut;
+
     use zune_core::bytestream::ZCursor;
     use zune_image::codecs::qoi::QoiDecoder;
 
-    use super::imdecode_inner;
+    use super::{imdecode_inner, zil_imdecode, zil_imread};
+    use crate::enums::ZImageDepth;
+    use crate::errno::{zil_status_code, zil_status_free, zil_status_new, zil_status_ok, ZStatusType};
+    use crate::utils::zil_free;
+
+    const DICE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-images/qoi/dice.qoi");
+
+    /// Both allocating functions must return the decoded pixels
+    #[test]
+    fn imread_and_imdecode_return_the_pixels() {
+        let data = std::fs::read(DICE).unwrap();
+        let expected = QoiDecoder::new(ZCursor::new(&data)).decode().unwrap();
+        let path = CString::new(DICE).unwrap();
+
+        for from_file in [true, false] {
+            let (mut w, mut h, mut channels) = (0, 0, 0);
+            let mut depth = ZImageDepth::ZilUnknownDepth;
+            let status = unsafe { zil_status_new() };
+            let pixels = if from_file {
+                zil_imread(path.as_ptr(), &mut w, &mut h, &mut depth, &mut channels, status)
+            } else {
+                zil_imdecode(
+                    data.as_ptr(), data.len(), &mut w, &mut h, &mut depth, &mut channels, status,
+                )
+            };
+            assert!(zil_status_ok(status));
+            assert!(!pixels.is_null());
+            let size = w * h * channels * depth as usize;
+            assert_eq!(size, expected.len());
+            let slice = unsafe { std::slice::from_raw_parts(pixels.cast::<u8>(), size) };
+            assert!(slice == expected, "from_file: {from_file}");
+            unsafe { zil_free(pixels.cast_mut().cast()) };
+            zil_status_free(status);
+        }
+    }
+
+    /// Failures return null and leave the reason in the status
+    #[test]
+    fn failures_return_null() {
+        let null = null_mut();
+        let status = unsafe { zil_status_new() };
+        let missing = CString::new("/no/such/image.png").unwrap();
+        assert!(zil_imread(missing.as_ptr(), null, null, null_mut(), null, status).is_null());
+        assert!(zil_status_code(status) == ZStatusType::ZilIoErrors);
+
+        let garbage = [0_u8; 64];
+        assert!(zil_imdecode(garbage.as_ptr(), 64, null, null, null_mut(), null, status).is_null());
+        assert!(zil_status_code(status) == ZStatusType::ZilDecodeErrors);
+
+        // the headers are fine, the pixels are not: the buffer exists by then
+        let png = concat!(env!("CARGO_MANIFEST_DIR"), "/test-images/basn0g01.png");
+        let mut png = std::fs::read(png).unwrap();
+        let idat = png.windows(4).position(|x| x == b"IDAT").unwrap();
+        png[idat + 4..idat + 12].fill(0xff);
+        let pixels =
+            zil_imdecode(png.as_ptr(), png.len(), null, null, null_mut(), null, status);
+        assert!(pixels.is_null());
+        assert!(!zil_status_ok(status));
+        zil_status_free(status);
+    }
 
     #[test]
     fn imdecode_decodes_qoi() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-images/qoi/dice.qoi");
-        let data = std::fs::read(path).unwrap();
+        let data = std::fs::read(DICE).unwrap();
 
         let expected = QoiDecoder::new(ZCursor::new(&data)).decode().unwrap();
 

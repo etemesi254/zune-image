@@ -22,7 +22,7 @@ use crate::core_filters::colorspace::grayscale::scalar::convert_rgb_to_grayscale
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap
 )]
-pub(crate) unsafe fn convert_rgb_to_grayscale_u8_sse41(
+pub(crate) fn convert_rgb_to_grayscale_u8_sse41(
     r: &[u8], g: &[u8], b: &[u8], gr: &mut [u8]
 ) {
     // Code is from https://stackoverflow.com/questions/57832444/efficient-c-code-no-libs-for-image-transformation-into-custom-rgb-pixel-grey
@@ -44,9 +44,9 @@ pub(crate) unsafe fn convert_rgb_to_grayscale_u8_sse41(
         // when you load 8 of them
         //
         // @ TODO: Confirm this is correct for the above theoretical issue
-        let mut r_c = _mm_loadl_epi64(r_chunk.as_ptr().cast());
-        let mut g_c = _mm_loadl_epi64(g_chunk.as_ptr().cast());
-        let mut b_c = _mm_loadl_epi64(b_chunk.as_ptr().cast());
+        let mut r_c = bytemuck::cast([bytemuck::pod_read_unaligned::<u64>(r_chunk), 0]);
+        let mut g_c = bytemuck::cast([bytemuck::pod_read_unaligned::<u64>(g_chunk), 0]);
+        let mut b_c = bytemuck::cast([bytemuck::pod_read_unaligned::<u64>(b_chunk), 0]);
         // zero extend u8's to u16's
         r_c = _mm_cvtepu8_epi16(r_c);
         g_c = _mm_cvtepu8_epi16(g_c);
@@ -67,7 +67,7 @@ pub(crate) unsafe fn convert_rgb_to_grayscale_u8_sse41(
         // pack converting them to u8's
         g_out = _mm_packus_epi16(g_out, g_out);
         //store
-        _mm_storel_epi64(out.as_mut_ptr().cast(), g_out);
+        out.copy_from_slice(&bytemuck::bytes_of(&g_out)[..8]);
     }
 
     // remainders

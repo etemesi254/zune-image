@@ -11,7 +11,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-
 typedef enum ZImageColorspace {
   /**
    * Unknown image colorspace
@@ -156,48 +155,61 @@ typedef enum ZStatusType {
   /**
    * Everything is okay, operation succeeded
    */
-  Ok = 0,
+  ZilOk = 0,
   /**
    * The buffer passed to a function wasn't enough to
    * store the results
    */
-  NotEnoughSpaceInDest,
+  ZilNotEnoughSpaceInDest,
   /**
    * An error that doesn't fit into a specific genre
    */
-  Generic,
+  ZilGeneric,
   /**
    * An error originating from decoding
    */
-  DecodeErrors,
+  ZilDecodeErrors,
   /**
    * An error originating from Input output errors
    */
-  IoErrors,
+  ZilIoErrors,
   /**
    * Malloc failed
    */
-  MallocFailed,
+  ZilMallocFailed,
   /**
    * Status is null, indicates the passed status value is null
    * useful when we have been asked for status code but
    * passed a null status
    */
-  NullStatus,
+  ZilNullStatus,
   /**
    * Image is null
    *
    * An operation expecting a non_null image got a null image
    */
-  ImageIsNull,
+  ZilImageIsNull,
   /**
    * Image operation failed
    */
-  ImageOperationError,
+  ZilImageOperationError,
 } ZStatusType;
 
 /**
- * Represents a single image
+ * A set of channels, by role. See the [module docs](self).
+ */
+typedef struct ChannelMask ChannelMask;
+
+/**
+ * An image: still or animated, any colorspace, 8 bit, 16 bit or `f32`.
+ *
+ * Pixels are stored planar, one buffer per channel, see the
+ * [module documentation](self). Create images by decoding
+ * ([`Image::open`], [`Image::read`]), from pixels ([`Image::from_u8`],
+ * [`Image::from_fn`], [`Image::fill`]), or from channels ([`Image::new`]).
+ *
+ * Two images are equal (`==`) when their pixels are equal; metadata is not
+ * compared.
  */
 typedef struct Image Image;
 
@@ -294,7 +306,10 @@ enum ZImageFormat zil_guess_format(const uint8_t *bytes,
  * @param height: Image height, will be filled after decoding with the decoded image height, can be null
  * @param depth: Image depth, will be filled after decoding with the decoded image depth, can be null
  * @param channels: Number of channels, will be filled after decoding with the decoded image channels, can be null
- * @param status: Image status,used to inform the caller if operations were successful
+ * @param status: Image status,used to inform the caller if operations were successful, CANNOT be null
+ *
+ * \returns A pointer to the first pixel, free it with `zil_free`. `null` if the image cannot be
+ * decoded, `status` then has the reason
  *
  */
 const char *zil_imdecode(const uint8_t *input,
@@ -320,16 +335,18 @@ const char *zil_imdecode(const uint8_t *input,
  * @param channels: Number of channels, will be filled after decoding with the decoded image channels, can be null
  * @param status: Image status,used to inform the caller if operations were successful
  *
+ * \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+ * `status` is null
  */
-void zil_imdecode_into(const uint8_t *input,
-                       size_t input_size,
-                       uint8_t *output,
-                       size_t output_size,
-                       size_t *width,
-                       size_t *height,
-                       enum ZImageDepth *depth,
-                       size_t *channels,
-                       struct ZStatus *status);
+int64_t zil_imdecode_into(const uint8_t *input,
+                          size_t input_size,
+                          uint8_t *output,
+                          size_t output_size,
+                          size_t *width,
+                          size_t *height,
+                          enum ZImageDepth *depth,
+                          size_t *channels,
+                          struct ZStatus *status);
 
 /**
  *\brief Creates a new depth that can be passed to functions that require
@@ -380,29 +397,6 @@ void zil_imgproc_bilateral_filter(ZImage *image,
                                   float sigma_color,
                                   float sigma_space,
                                   struct ZStatus *status);
-
-/**
- * \brief Blend two images together based an alpha value
- * which is used to determine the `opacity` of pixels during blending
- *
- *
- * The formula for blending is
- *
- * \code
- * dest =(src_alpha) * src  + (1-src_alpha) * dest
- * \endcode
- *
- * `src_alpha` is expected to be between 0.0 and 1.0
- *
- * \param image1: Image to which another image will be overlaid
- * \param image2: Image which will be overlaid on image 1, must have same dimensions,depth and colorspace
- * \param src_alpha: Source alpha, between 0 and 1, 1-> copy src to dest, 0 leave as is
- * \param status Image operation status, query this to tell you if the operation succeded
- */
-void zil_imgproc_blend(ZImage *image1,
-                       const ZImage *image2,
-                       float src_alpha,
-                       struct ZStatus *status);
 
 /**
  * Brighten an image
@@ -493,22 +487,6 @@ void zil_imgproc_crop(ZImage *image,
 void zil_imgproc_exposure(ZImage *image, float exposure, float black_point, struct ZStatus *status);
 
 /**
- * Flip an image by reflecting pixels on its x-axis
- *
- * \code
- * old image     new image
- * ┌─────────┐   ┌──────────┐
- * │a b c d e│   │j i h g f │
- * │f g h i j│   │e d c b a │
- * └─────────┘   └──────────┘
- * \endcode
- *
- * \param image: Image to flip
- * \param status: Image execution reporter
- */
-void zil_imgproc_flip(ZImage *image, struct ZStatus *status);
-
-/**
  * Flop an image by reflecting pixels on its y-axis
  *
  * \code
@@ -523,7 +501,23 @@ void zil_imgproc_flip(ZImage *image, struct ZStatus *status);
  * \param image: Image to flop
  * \param status: Image execution reporter
  */
-void zil_imgproc_flop(ZImage *image, struct ZStatus *status);
+void zil_imgproc_flip_horizontal(ZImage *image, struct ZStatus *status);
+
+/**
+ * Flip an image by reflecting pixels on its x-axis
+ *
+ * \code
+ * old image     new image
+ * ┌─────────┐   ┌──────────┐
+ * │a b c d e│   │j i h g f │
+ * │f g h i j│   │e d c b a │
+ * └─────────┘   └──────────┘
+ * \endcode
+ *
+ * \param image: Image to flip
+ * \param status: Image execution reporter
+ */
+void zil_imgproc_flip_mirror_x_axis(ZImage *image, struct ZStatus *status);
 
 /**
  * Gamma adjust an image
@@ -669,7 +663,7 @@ void zil_imgproc_transpose(ZImage *image, struct ZStatus *status);
  * @param status: Image decoding status, query this before inspecting contents of buf, CANNOT be null
  *
  * \returns A pointer to the first element of the image pixels, the length of this array is strictly
- * `width * height * channels * depth`
+ * `width * height * channels * depth`. Free it with `zil_free`
  *
  * In case the decoder cannot decode, returns `null` and the reason
  * why it can't be decoded is given in `status` parameter
@@ -705,15 +699,18 @@ const char *zil_imread(const char *file,
  * image channels, can be null
  *
  * @param status: Image decoding status, query this before inspecting contents of buf, CANNOT be null
+ *
+ * \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+ * `status` is null
  */
-void zil_imread_into(const char *file,
-                     uint8_t *output,
-                     size_t output_size,
-                     size_t *width,
-                     size_t *height,
-                     enum ZImageDepth *depth,
-                     size_t *channels,
-                     struct ZStatus *status);
+int64_t zil_imread_into(const char *file,
+                        uint8_t *output,
+                        size_t output_size,
+                        size_t *width,
+                        size_t *height,
+                        enum ZImageDepth *depth,
+                        size_t *channels,
+                        struct ZStatus *status);
 
 /**
  * Allocate a region of memory
@@ -728,9 +725,17 @@ void *zil_malloc(size_t size);
  * Read image headers from a file and return common information such as width, height depth and colorspace
  *
  * \param file: Null terminated
+ *
+ * \param metadata_storage: Where the details are written, untouched on errors, CANNOT be null
+ *
+ * \param status: Tells why reading failed, CANNOT be null
+ *
+ * \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+ * `status` is null
  */
-struct ZImageMetadata zil_read_headers_from_file(const char *file,
-                                                 struct ZStatus *status);
+int64_t zil_read_headers_from_file(const char *file,
+                                   struct ZImageMetadata *metadata_storage,
+                                   struct ZStatus *status);
 
 /**
  * \brief  Decode image headers  of bytes already in memory
@@ -738,12 +743,15 @@ struct ZImageMetadata zil_read_headers_from_file(const char *file,
  * This reads and returns common image metadata, like width, depth,colorspace
  * it does not attempt to return extra details of images such as exif
  *
- * \returns: A struct containing details and sets status to be successful In case of failure in decoding or status being null, returns a zeroed struct.
+ * \param image_metadata: Where the details are written, untouched on errors, CANNOT be null
  *
+ * \returns `1` if everything went well, `-1` on an error (`status` has the reason), and `-2` if
+ * `status` is null
  */
-struct ZImageMetadata zil_read_headers_from_memory(const uint8_t *input,
-                                                   size_t input_size,
-                                                   struct ZStatus *status);
+int64_t zil_read_headers_from_memory(const uint8_t *input,
+                                     size_t input_size,
+                                     struct ZImageMetadata *image_metadata,
+                                     struct ZStatus *status);
 
 /**
  * Return the status code contained in the ZImStatus

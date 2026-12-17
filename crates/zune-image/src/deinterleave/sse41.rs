@@ -19,7 +19,7 @@ use crate::deinterleave::scalar::{
 };
 
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn de_interleave_three_channels_sse3_u8(
+pub fn de_interleave_three_channels_sse3_u8(
     source: &[u8], c1: &mut [u8], c2: &mut [u8], c3: &mut [u8]
 ) {
     const CHUNK_SIZE: usize = 48;
@@ -58,9 +58,9 @@ pub unsafe fn de_interleave_three_channels_sse3_u8(
     {
         // https://docs.google.com/presentation/d/1I0-SiHid1hTsv7tjLST2dYW5YF5AJVfs9l4Rg9rvz48/htmlpresent
 
-        let chunk0 = _mm_loadu_si128(source_chunk.as_ptr().cast());
-        let chunk1 = _mm_loadu_si128(source_chunk[16..].as_ptr().cast());
-        let chunk2 = _mm_loadu_si128(source_chunk[32..].as_ptr().cast());
+        let chunk0 = bytemuck::pod_read_unaligned(&source_chunk[..16]);
+        let chunk1 = bytemuck::pod_read_unaligned(&source_chunk[16..32]);
+        let chunk2 = bytemuck::pod_read_unaligned(&source_chunk[32..48]);
 
         let red = _mm_or_si128(
             _mm_or_si128(
@@ -85,9 +85,9 @@ pub unsafe fn de_interleave_three_channels_sse3_u8(
             _mm_shuffle_epi8(chunk2, ssse3_blue_indeces_2)
         );
 
-        _mm_storeu_si128(a.as_mut_ptr().cast(), red);
-        _mm_storeu_si128(b.as_mut_ptr().cast(), green);
-        _mm_storeu_si128(c.as_mut_ptr().cast(), blue);
+        a.copy_from_slice(bytemuck::bytes_of(&red));
+        b.copy_from_slice(bytemuck::bytes_of(&green));
+        c.copy_from_slice(bytemuck::bytes_of(&blue));
     }
     if source.len() % CHUNK_SIZE != 0 {
         // do the remainder
@@ -106,7 +106,7 @@ pub unsafe fn de_interleave_three_channels_sse3_u8(
 #[allow(clippy::zero_prefixed_literal)]
 #[target_feature(enable = "sse4.1")]
 #[rustfmt::skip]
-pub unsafe fn de_interleave_four_channels_sse41(
+pub fn de_interleave_four_channels_sse41(
     source: &[u8], c1: &mut [u8], c2: &mut [u8], c3: &mut [u8], c4: &mut [u8],
 )
 {
@@ -131,10 +131,10 @@ pub unsafe fn de_interleave_four_channels_sse41(
         //
 
 
-        let t1 = _mm_loadu_si128(source_chunk[00..].as_ptr().cast());
-        let t2 = _mm_loadu_si128(source_chunk[16..].as_ptr().cast());
-        let t3 = _mm_loadu_si128(source_chunk[32..].as_ptr().cast());
-        let t4 = _mm_loadu_si128(source_chunk[48..].as_ptr().cast());
+        let t1 = bytemuck::pod_read_unaligned(&source_chunk[0..16]);
+        let t2 = bytemuck::pod_read_unaligned(&source_chunk[16..32]);
+        let t3 = bytemuck::pod_read_unaligned(&source_chunk[32..48]);
+        let t4 = bytemuck::pod_read_unaligned(&source_chunk[48..64]);
 
         // convert data into
         // rrrr,gggg,bbbb,aaaa
@@ -161,10 +161,10 @@ pub unsafe fn de_interleave_four_channels_sse41(
         let bbbb = _mm_unpacklo_epi64(p3, p4);
         let aaaa = _mm_unpackhi_epi64(p3, p4);
 
-        _mm_storeu_si128(rr.as_mut_ptr().cast(), rrrr);
-        _mm_storeu_si128(gg.as_mut_ptr().cast(), gggg);
-        _mm_storeu_si128(bb.as_mut_ptr().cast(), bbbb);
-        _mm_storeu_si128(aa.as_mut_ptr().cast(), aaaa);
+        rr.copy_from_slice(bytemuck::bytes_of(&rrrr));
+        gg.copy_from_slice(bytemuck::bytes_of(&gggg));
+        bb.copy_from_slice(bytemuck::bytes_of(&bbbb));
+        aa.copy_from_slice(bytemuck::bytes_of(&aaaa));
     }
     if source.len() % CHUNK_SIZE != 0
     {
