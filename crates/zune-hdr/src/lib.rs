@@ -36,7 +36,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
-#![macro_use]
+
 extern crate alloc;
 extern crate core;
 pub extern crate zune_core;

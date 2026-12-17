@@ -24,8 +24,8 @@
 //!
 //!
 #![no_std]
-#![macro_use]
 #![forbid(unsafe_code)]
+
 extern crate alloc;
 
 pub use decoder::*;
