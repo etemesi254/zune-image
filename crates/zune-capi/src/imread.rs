@@ -12,6 +12,7 @@ use zune_image::codecs::png::PngDecoder;
 use zune_image::codecs::ppm::PPMDecoder;
 use zune_image::codecs::psd::PSDDecoder;
 use zune_image::codecs::qoi::QoiDecoder;
+use zune_image::codecs::tga::TgaDecoder;
 use zune_image::codecs::tiff::TiffDecoder;
 use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
@@ -532,6 +533,10 @@ where
                 // the page and the size that reading the headers reported
                 let mut decoder = TiffDecoder::new(data);
                 DecodeInto::decode_into(&mut decoder, output)?;
+            }
+            ImageFormat::TGA => {
+                let mut decoder = TgaDecoder::new(data);
+                decoder.decode_into(output)?;
             }
             _ => {}
         }

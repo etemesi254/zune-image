@@ -36,7 +36,9 @@ pub enum ZImageFormat {
     /// Graphics Interchange Format
     ZilGIF,
     /// Tag Image File Format
-    ZilTIFF
+    ZilTIFF,
+    /// Truevision TGA
+    ZilTGA
 }
 
 impl ZImageFormat {
@@ -54,6 +56,7 @@ impl ZImageFormat {
             ZImageFormat::ZilBMP => ImageFormat::BMP,
             ZImageFormat::ZilGIF => ImageFormat::GIF,
             ZImageFormat::ZilTIFF => ImageFormat::TIFF,
+            ZImageFormat::ZilTGA => ImageFormat::TGA,
             _ => ImageFormat::Unknown
         }
     }
@@ -72,6 +75,7 @@ impl From<ImageFormat> for ZImageFormat {
             ImageFormat::BMP => ZImageFormat::ZilBMP,
             ImageFormat::GIF => ZImageFormat::ZilGIF,
             ImageFormat::TIFF => ZImageFormat::ZilTIFF,
+            ImageFormat::TGA => ZImageFormat::ZilTGA,
             _ => ZImageFormat::ZilUnknownFormat
         }
     }
