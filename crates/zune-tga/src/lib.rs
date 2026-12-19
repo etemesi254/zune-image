@@ -18,10 +18,16 @@
 //! Output is always 8 bits per sample: `Luma`, `LumaA`, `RGB` or `RGBA`.
 //! 15 and 16 bit colours come out as `RGB`; their attribute bit is ignored,
 //! as most writers leave it unset even when they declare it as alpha.
+//! A TGA 2.0 extension area marking alpha as premultiplied is reported by
+//! [`TgaDecoder::is_premultiplied`].
+//!
+//! Outside strict mode, data that ends early leaves the missing rows black,
+//! and colour map indices outside the colour map decode to black.
 //!
 //! # Encoding
 //! Uncompressed `Luma`, `LumaA`, `RGB` and `RGBA` images with 8 bit samples,
-//! stored top-down and followed by a TGA 2.0 footer.
+//! stored top-down and followed by a TGA 2.0 footer. Premultiplied alpha,
+//! set with [`TgaEncoder::set_premultiplied`], adds an extension area.
 //!
 //! # Detecting
 //! TGA has no magic bytes at the start of the file. [`probe_tga`] checks

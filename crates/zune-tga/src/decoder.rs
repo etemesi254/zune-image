@@ -12,15 +12,31 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use zune_core::bit_depth::BitDepth;
-use zune_core::bytestream::{ZByteReaderTrait, ZReader};
+use zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZReader, ZSeekFrom};
 use zune_core::colorspace::ColorSpace;
-use zune_core::log::trace;
+use zune_core::log::{trace, warn};
 use zune_core::options::DecoderOptions;
 
 use crate::errors::TgaDecodeErrors;
 
 /// Size of the fixed header at the start of every TGA file
 pub const TGA_HEADER_SIZE: usize = 18;
+
+/// The signature ending a TGA 2.0 file, after the extension and developer
+/// area offsets
+pub(crate) const TGA_SIGNATURE: &[u8; 18] = b"TRUEVISION-XFILE.\0";
+
+/// Size of the TGA 2.0 footer: two offsets, then the signature
+pub(crate) const TGA_FOOTER_SIZE: usize = 8 + TGA_SIGNATURE.len();
+
+/// Size of the TGA 2.0 extension area
+pub(crate) const TGA_EXTENSION_SIZE: usize = 495;
+
+/// Offset of the attributes type in the extension area
+pub(crate) const TGA_ATTRIBUTES_TYPE: usize = 494;
+
+/// The attributes type marking alpha as premultiplied
+pub(crate) const TGA_PREMULTIPLIED: u8 = 4;
 
 /// How the samples of one stored pixel are laid out
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -173,10 +189,12 @@ fn expand_555(low: u8, high: u8, out: &mut [u8]) {
 /// Convert stored pixels of `layout` to output samples
 ///
 /// `palette` holds the colour map, already converted, `first` the index of
-/// its first entry. Neither is used outside [`Layout::Indexed`].
+/// its first entry. Neither is used outside [`Layout::Indexed`]. Outside
+/// `strict` mode, indices outside the colour map decode to black.
+#[allow(clippy::too_many_arguments)]
 fn convert_pixels(
     layout: Layout, source: &[u8], out: &mut [u8], palette: &[u8], first: usize, components: usize,
-    index_bytes: usize
+    index_bytes: usize, strict: bool
 ) -> Result<(), TgaDecodeErrors> {
     match layout {
         Layout::Gray | Layout::GrayAlpha => out.copy_from_slice(source),
@@ -204,9 +222,12 @@ fn convert_pixels(
                 let entry = index
                     .checked_sub(first)
                     .map(|entry| entry * components)
-                    .and_then(|start| palette.get(start..start + components))
-                    .ok_or(TgaDecodeErrors::IndexOutOfRange(index))?;
-                color.copy_from_slice(entry);
+                    .and_then(|start| palette.get(start..start + components));
+                match entry {
+                    Some(entry) => color.copy_from_slice(entry),
+                    None if strict => return Err(TgaDecodeErrors::IndexOutOfRange(index)),
+                    None => color.fill(0)
+                }
             }
         }
     }
@@ -270,11 +291,13 @@ impl RunState {
 /// assert_eq!(decoder.decode().unwrap(), [0, 0, 255]);
 /// ```
 pub struct TgaDecoder<T: ZByteReaderTrait> {
-    stream:  ZReader<T>,
-    options: DecoderOptions,
-    header:  Option<Header>,
+    stream:        ZReader<T>,
+    options:       DecoderOptions,
+    header:        Option<Header>,
     /// The colour map converted to output samples
-    palette: Vec<u8>
+    palette:       Vec<u8>,
+    /// Whether the extension area marks alpha as premultiplied
+    premultiplied: bool
 }
 
 impl<T: ZByteReaderTrait> TgaDecoder<T> {
@@ -289,7 +312,8 @@ impl<T: ZByteReaderTrait> TgaDecoder<T> {
             stream: ZReader::new(data),
             options,
             header: None,
-            palette: Vec::new()
+            palette: Vec::new(),
+            premultiplied: false
         }
     }
 
@@ -334,11 +358,53 @@ impl<T: ZByteReaderTrait> TgaDecoder<T> {
                 let components = header.colorspace().num_components();
                 let layout = color_layout(header.color_map_depth).unwrap_or(Layout::Bgr);
                 self.palette = vec![0; header.color_map_length * components];
-                convert_pixels(layout, &stored, &mut self.palette, &[], 0, components, 1)?;
+                convert_pixels(
+                    layout,
+                    &stored,
+                    &mut self.palette,
+                    &[],
+                    0,
+                    components,
+                    1,
+                    true
+                )?;
             }
+        }
+        if header.colorspace().has_alpha() {
+            let pixels = self.stream.position()?;
+            // the footer is optional, so a file without one is not an error
+            self.premultiplied = self.read_attributes_type().ok() == Some(TGA_PREMULTIPLIED);
+            self.stream.seek(ZSeekFrom::Start(pixels))?;
         }
         self.header = Some(header);
         Ok(())
+    }
+
+    /// The attributes type from the TGA 2.0 extension area, moving the stream
+    fn read_attributes_type(&mut self) -> Result<u8, ZByteIoError> {
+        self.stream
+            .seek(ZSeekFrom::End(-(TGA_FOOTER_SIZE as i64)))?;
+        let footer = self.stream.read_fixed_bytes_or_error::<TGA_FOOTER_SIZE>()?;
+        if &footer[8..] != TGA_SIGNATURE {
+            return Err(ZByteIoError::Generic("no TGA 2.0 footer"));
+        }
+        let extension = u32::from_le_bytes([footer[0], footer[1], footer[2], footer[3]]);
+        if extension == 0 {
+            return Err(ZByteIoError::Generic("no extension area"));
+        }
+        self.stream.seek(ZSeekFrom::Start(u64::from(extension)))?;
+        let size = self.stream.read_fixed_bytes_or_error::<2>()?;
+        if usize::from(u16::from_le_bytes(size)) < TGA_EXTENSION_SIZE {
+            return Err(ZByteIoError::Generic("extension area is too small"));
+        }
+        self.stream.skip(TGA_ATTRIBUTES_TYPE - 2)?;
+        self.stream.read_u8_err()
+    }
+
+    /// Whether the alpha channel is premultiplied, as the TGA 2.0 extension
+    /// area says, once the headers are decoded
+    pub const fn is_premultiplied(&self) -> bool {
+        self.premultiplied
     }
 
     /// Width and height, once the headers are decoded
@@ -385,7 +451,8 @@ impl<T: ZByteReaderTrait> TgaDecoder<T> {
     /// Decode the image into `sink`, top row first
     ///
     /// `sink` must hold at least [`output_buffer_size`](Self::output_buffer_size)
-    /// bytes.
+    /// bytes. Outside strict mode, data that ends early leaves the missing
+    /// rows black, and indices outside the colour map decode to black.
     pub fn decode_into(&mut self, sink: &mut [u8]) -> Result<(), TgaDecodeErrors> {
         self.decode_headers()?;
         let header = self.header.unwrap();
@@ -401,15 +468,29 @@ impl<T: ZByteReaderTrait> TgaDecoder<T> {
         let out_stride = header.width * components;
         let mut row = vec![0; header.width * pixel_bytes];
         let mut runs = RunState::default();
+        let strict = self.options.strict_mode();
+        let out_row = |y: usize| if header.top_down { y } else { header.height - 1 - y };
 
         for y in 0..header.height {
-            if header.rle {
-                runs.fill(&mut self.stream, &mut row, pixel_bytes)?;
+            let read = if header.rle {
+                runs.fill(&mut self.stream, &mut row, pixel_bytes)
             } else {
-                self.stream.read_exact_bytes(&mut row)?;
+                self.stream.read_exact_bytes(&mut row).map_err(Into::into)
+            };
+            if let Err(error) = read {
+                if strict {
+                    return Err(error);
+                }
+                warn!(
+                    "TGA data ends after {y} of {} rows: {error:?}",
+                    header.height
+                );
+                for y in y..header.height {
+                    sink[out_row(y) * out_stride..][..out_stride].fill(0);
+                }
+                return Ok(());
             }
-            let out_y = if header.top_down { y } else { header.height - 1 - y };
-            let out = &mut sink[out_y * out_stride..][..out_stride];
+            let out = &mut sink[out_row(y) * out_stride..][..out_stride];
             convert_pixels(
                 header.layout,
                 &row,
@@ -417,7 +498,8 @@ impl<T: ZByteReaderTrait> TgaDecoder<T> {
                 &self.palette,
                 header.color_map_first,
                 components,
-                pixel_bytes
+                pixel_bytes,
+                strict
             )?;
             if header.right_to_left {
                 reverse_pixels(out, components);

@@ -21,7 +21,7 @@ pub use zune_tga::*;
 use crate::codecs::{create_options_for_encoder, ImageFormat};
 use crate::errors::{ImageErrors, ImgEncodeErrors};
 use crate::image::Image;
-use crate::metadata::ImageMetadata;
+use crate::metadata::{AlphaState, ImageMetadata};
 use crate::prelude::*;
 use crate::traits::{DecodeInto, DecoderTrait, EncoderTrait};
 
@@ -39,6 +39,7 @@ where
 
         image.metadata.format = Some(ImageFormat::TGA);
         image.metadata.source_bits = self.source_bits();
+        image.metadata.set_alpha(alpha_state(self));
 
         Ok(image)
     }
@@ -67,10 +68,20 @@ where
             width,
             height,
             source_bits: self.source_bits(),
+            alpha: alpha_state(self),
             ..Default::default()
         };
 
         Ok(Some(metadata))
+    }
+}
+
+/// The alpha state the decoder found, once the headers are decoded
+fn alpha_state<T: ZByteReaderTrait>(decoder: &TgaDecoder<T>) -> AlphaState {
+    if decoder.is_premultiplied() {
+        AlphaState::PreMultiplied
+    } else {
+        AlphaState::NonPreMultiplied
     }
 }
 
@@ -107,7 +118,9 @@ impl EncoderTrait for TgaEncoder {
 
         let data = &image.to_u8()[0];
 
-        let bytes_written = zune_tga::TgaEncoder::new(data, options)
+        let mut encoder = zune_tga::TgaEncoder::new(data, options);
+        encoder.set_premultiplied(image.metadata.is_premultiplied_alpha());
+        let bytes_written = encoder
             .encode(sink)
             .map_err(<TgaEncodeErrors as Into<ImgEncodeErrors>>::into)?;
 
@@ -173,5 +186,27 @@ where
 
         // set once the headers are decoded
         Ok(self.output_buffer_size().unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+
+    use crate::codecs::ImageFormat;
+    use crate::image::Image;
+    use crate::metadata::AlphaState;
+
+    #[test]
+    fn premultiplied_alpha_survives_a_round_trip() {
+        for alpha in [AlphaState::NonPreMultiplied, AlphaState::PreMultiplied] {
+            let mut image = Image::from_u8(&[10, 20, 30, 40], 1, 1, ColorSpace::RGBA);
+            image.metadata.set_alpha(alpha);
+            let data = image.write_to_vec(ImageFormat::TGA).unwrap();
+            let again = Image::read(ZCursor::new(data), DecoderOptions::default()).unwrap();
+            assert_eq!(again.metadata().alpha(), alpha);
+        }
     }
 }
