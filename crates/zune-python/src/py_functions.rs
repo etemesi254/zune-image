@@ -106,11 +106,12 @@ fn decode_result(
 /// - Qoi: Always supported
 /// - HDR: Always supported
 /// - JXL: Always supported,output is in f32 between, Library for decoding is  https://github.com/tirr-c/jxl-oxide
-/// - WEBP, HEIC and JPEG 2000: Supported, decoded through `Image.open` (first frame only)
+/// - WEBP, HEIC and JPEG 2000: Supported, decoded through `Image.open`
 ///
 /// # Animated images
 /// - Animated PNG (APNG): The decoder will only decode the first frame
 /// - Animated JXL : The decoder will only decoded the first frame
+/// - Animated WebP: The decoder will only decode the first frame
 ///
 /// To fully decode animated images,  `Image.open()` + `image.to_numpy()` which will return a 4D array of
 ///    `[frames,height,width,image_channels]`
