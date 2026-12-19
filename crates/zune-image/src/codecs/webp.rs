@@ -4,8 +4,9 @@
 //!
 //! An animated WebP decodes to an image with one frame per animation frame,
 //! each fully composited, with its delay in milliseconds. An image with more
-//! than one frame is encoded as an animation: every frame covers the whole
-//! canvas, with its delay rounded to milliseconds and the loop count from
+//! than one frame is encoded as an animation: every frame after the first
+//! covers only the area that changed, with its delay rounded to milliseconds
+//! and the loop count from
 //! [`ImageMetadata::loop_count`](crate::metadata::ImageMetadata::loop_count)
 //! (forever when it is `None`).
 #![cfg(feature = "webp")]
@@ -237,7 +238,8 @@ fn encode_error(e: image_webp::EncodingError) -> ImageErrors {
 ///
 /// `image-webp` encodes still images only, so each frame is encoded on its
 /// own and its `VP8L` chunk is moved into an `ANMF` chunk of the extended
-/// container.
+/// container. A frame after the first holds only the area that changed
+/// since the frame before it.
 fn encode_animation(
     image: &Image, frames: &[Vec<u8>], width: u32, height: u32, color_type: ColorType,
     exif: Option<Vec<u8>>
@@ -250,8 +252,11 @@ fn encode_animation(
     // the RIFF header, its size filled in at the end
     let mut body = b"RIFF\0\0\0\0WEBP".to_vec();
 
+    let channels = image.colorspace().num_components();
+    let has_alpha = image.colorspace().has_alpha();
+
     let mut flags = 1 << 1; // animation
-    if matches!(color_type, ColorType::Rgba8 | ColorType::La8) {
+    if has_alpha {
         flags |= 1 << 4;
     }
     if exif.is_some() {
@@ -268,26 +273,46 @@ fn encode_animation(
     anim.extend_from_slice(&(loop_count.min(u32::from(u16::MAX)) as u16).to_le_bytes());
     write_chunk(&mut body, b"ANIM", &anim);
 
+    let canvas = Area {
+        x:      0,
+        y:      0,
+        width:  width as usize,
+        height: height as usize
+    };
+    let mut previous: Option<&[u8]> = None;
     for (frame, data) in image.frames_ref().iter().zip(frames) {
-        let mut still = Vec::new();
-        WebPEncoder::new(&mut still)
-            .encode(data, width, height, color_type)
-            .map_err(encode_error)?;
-        // without metadata the encoder writes RIFF, its size and WEBP, then
-        // the VP8L chunk alone
-        let image_chunk = &still[12..];
+        let area = previous.map_or(canvas, |p| changed_area(p, data, canvas.width, channels));
+        let pixels = area.crop(data, canvas.width, channels);
+        let mut image_chunk = encode_still(&pixels, area, color_type)?;
+        let mut blend = false;
 
-        // at offset 0, 0, then the frame size, duration and flags
-        let mut anmf = vec![0; 6];
-        anmf.extend_from_slice(&w[..3]);
-        anmf.extend_from_slice(&h[..3]);
+        // where the frame before shows through, transparent pixels may
+        // compress better than the pixels themselves
+        if let Some(blended) = previous.filter(|_| has_alpha).and_then(|p| {
+            transparent_where_unchanged(&pixels, &area.crop(p, canvas.width, channels), channels)
+        }) {
+            let blended_chunk = encode_still(&blended, area, color_type)?;
+            if blended_chunk.len() < image_chunk.len() {
+                (image_chunk, blend) = (blended_chunk, true);
+            }
+        }
+
+        // offsets are stored halved, sizes minus one
+        let mut anmf = Vec::with_capacity(16 + image_chunk.len());
+        anmf.extend_from_slice(&(area.x as u32 / 2).to_le_bytes()[..3]);
+        anmf.extend_from_slice(&(area.y as u32 / 2).to_le_bytes()[..3]);
+        anmf.extend_from_slice(&(area.width as u32 - 1).to_le_bytes()[..3]);
+        anmf.extend_from_slice(&(area.height as u32 - 1).to_le_bytes()[..3]);
         anmf.extend_from_slice(
             &webp_duration(frame.numerator, frame.denominator).to_le_bytes()[..3]
         );
-        // don't blend with the frame before, keep it in place
-        anmf.push(1 << 1);
-        anmf.extend_from_slice(image_chunk);
+        // keep the frame in place for the next one; bit 1 set means replace
+        // the area instead of blending onto it
+        anmf.push(if blend { 0 } else { 1 << 1 });
+        anmf.extend_from_slice(&image_chunk);
         write_chunk(&mut body, b"ANMF", &anmf);
+
+        previous = Some(data);
     }
 
     if let Some(exif) = exif {
@@ -302,6 +327,105 @@ fn encode_animation(
     })?;
     body[4..8].copy_from_slice(&riff_size.to_le_bytes());
     Ok(body)
+}
+
+/// A rectangle of the canvas, in pixels
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Area {
+    x:      usize,
+    y:      usize,
+    width:  usize,
+    height: usize
+}
+
+impl Area {
+    /// The pixels of this area in `data`, an image `stride` pixels wide
+    fn crop(self, data: &[u8], stride: usize, channels: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.width * self.height * channels);
+        for row in data
+            .chunks_exact(stride * channels)
+            .skip(self.y)
+            .take(self.height)
+        {
+            out.extend_from_slice(&row[self.x * channels..(self.x + self.width) * channels]);
+        }
+        out
+    }
+}
+
+/// The smallest area holding every pixel that differs between `previous`
+/// and `current`, both `width` pixels wide, its corner moved to even
+/// coordinates since WebP stores frame offsets halved
+///
+/// When nothing changed this is the top left pixel, as a frame can't be
+/// empty.
+fn changed_area(previous: &[u8], current: &[u8], width: usize, channels: usize) -> Area {
+    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+    let rows = previous
+        .chunks_exact(width * channels)
+        .zip(current.chunks_exact(width * channels));
+    for (y, (a, b)) in rows.enumerate() {
+        if a == b {
+            continue;
+        }
+        let changed = |(x, (p, c)): &(usize, (&[u8], &[u8]))| (p != c).then_some(*x);
+        let mut pixels = a
+            .chunks_exact(channels)
+            .zip(b.chunks_exact(channels))
+            .enumerate();
+        let first = pixels.find_map(|p| changed(&p)).unwrap_or(0);
+        let last = pixels.rev().find_map(|p| changed(&p)).unwrap_or(first);
+        (left, right) = (left.min(first), right.max(last + 1));
+        (top, bottom) = (top.min(y), y + 1);
+    }
+    if top == usize::MAX {
+        return Area {
+            x:      0,
+            y:      0,
+            width:  1,
+            height: 1
+        };
+    }
+    let (x, y) = (left & !1, top & !1);
+    Area {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y
+    }
+}
+
+/// `current` with every pixel equal to the one in `previous` made fully
+/// transparent, so that blending it onto `previous` gives `current` again
+///
+/// `None` when a changed pixel is not fully opaque, as blending would mix it
+/// with the pixel below.
+fn transparent_where_unchanged(
+    current: &[u8], previous: &[u8], channels: usize
+) -> Option<Vec<u8>> {
+    let mut out = current.to_vec();
+    for (pixel, below) in out
+        .chunks_exact_mut(channels)
+        .zip(previous.chunks_exact(channels))
+    {
+        if pixel == below {
+            pixel.fill(0);
+        } else if pixel[channels - 1] != u8::MAX {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// `pixels` of `area` encoded as lossless WebP, as the bare `VP8L` chunk
+fn encode_still(pixels: &[u8], area: Area, color_type: ColorType) -> Result<Vec<u8>, ImageErrors> {
+    let mut still = Vec::new();
+    WebPEncoder::new(&mut still)
+        .encode(pixels, area.width as u32, area.height as u32, color_type)
+        .map_err(encode_error)?;
+    // without metadata the encoder writes RIFF, its size and WEBP, then the
+    // VP8L chunk alone
+    Ok(still.split_off(12))
 }
 
 /// Append a RIFF chunk of type `fourcc` holding `data`, padded to an even size
@@ -350,7 +474,12 @@ where
 mod tests {
     use std::io::Cursor;
 
-    use super::{webp_duration, ZuneWebpDecoder, ZuneWebpImageEncoder};
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::colorspace::ColorSpace;
+
+    use super::{changed_area, webp_duration, Area, ZuneWebpDecoder, ZuneWebpImageEncoder};
+    use crate::frame::Frame;
+    use crate::image::Image;
     use crate::traits::{DecoderTrait, EncoderTrait};
 
     #[test]
@@ -403,6 +532,56 @@ mod tests {
             assert_eq!((a.numerator, a.denominator), (b.numerator, b.denominator));
             assert_eq!(a.flatten::<u8>(), b.flatten::<u8>());
         }
+    }
+
+    #[test]
+    fn opaque_changes_are_blended_onto_the_frame_before() {
+        // a gradient, then the same with a diagonal of opaque white pixels
+        let first: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [(i % 64 * 4) as u8, (i / 64 * 4) as u8, 128, 200])
+            .collect();
+        let mut second = first.clone();
+        for i in 0..64 {
+            second[(i * 64 + i) * 4..][..4].copy_from_slice(&[255; 4]);
+        }
+        let frames = [&first, &second].map(|f| Frame::from_u8(f, ColorSpace::RGBA, 100, 1000));
+        let mut image =
+            Image::new_frames(frames.to_vec(), BitDepth::Eight, 64, 64, ColorSpace::RGBA);
+        image.metadata.loop_count = Some(0);
+
+        let mut encoded = Vec::new();
+        ZuneWebpImageEncoder::new()
+            .encode(&image, &mut encoded)
+            .unwrap();
+        let decoded = ZuneWebpDecoder::new(Cursor::new(&encoded))
+            .unwrap()
+            .decode()
+            .unwrap();
+
+        let anmf: Vec<usize> = (0..encoded.len() - 4)
+            .filter(|&i| &encoded[i..i + 4] == b"ANMF")
+            .collect();
+        // the flags follow the chunk header and five 24-bit fields
+        assert_eq!(encoded[anmf[1] + 8 + 15], 0, "the second frame is blended");
+        assert_eq!(decoded.frames_len(), 2);
+        assert_eq!(decoded.frames_ref()[0].flatten::<u8>(), first);
+        assert_eq!(decoded.frames_ref()[1].flatten::<u8>(), second);
+    }
+
+    #[test]
+    fn the_changed_area_starts_at_even_coordinates() {
+        let previous = vec![0_u8; 8 * 6];
+        let mut current = previous.clone();
+        current[3 * 8 + 3] = 1;
+        current[4 * 8 + 5] = 1;
+        let area = |x, y, width, height| Area {
+            x,
+            y,
+            width,
+            height
+        };
+        assert_eq!(changed_area(&previous, &current, 8, 1), area(2, 2, 4, 3));
+        assert_eq!(changed_area(&previous, &previous, 8, 1), area(0, 0, 1, 1));
     }
 
     #[test]
