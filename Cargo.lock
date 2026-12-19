@@ -2650,6 +2650,7 @@ dependencies = [
  "zune-ppm",
  "zune-psd",
  "zune-qoi",
+ "zune-tga",
  "zune-tiff",
 ]
 
@@ -2760,6 +2761,13 @@ dependencies = [
  "zune-jpeg 0.5.17",
  "zune-png",
  "zune-psd",
+]
+
+[[package]]
+name = "zune-tga"
+version = "0.5.0"
+dependencies = [
+ "zune-core 0.5.5",
 ]
 
 [[package]]

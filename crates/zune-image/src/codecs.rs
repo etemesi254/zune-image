@@ -62,6 +62,7 @@ pub mod png;
 pub mod ppm;
 pub mod psd;
 pub mod qoi;
+pub mod tga;
 pub mod tiff;
 
 pub mod heic;
@@ -282,6 +283,23 @@ fn custom_format_for_path(path: &Path) -> Option<ImageFormat> {
             matches!(format, ImageFormat::Custom(name) if name.eq_ignore_ascii_case(extension))
         })
 }
+/// The built-in format a file of a format without a signature is in, by its
+/// extension
+#[cfg(feature = "std")]
+#[allow(unreachable_code)]
+fn signatureless_format_for_path(path: &Path) -> Option<ImageFormat> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "tga" | "icb" | "vda" | "vst" => {
+            #[cfg(feature = "tga")]
+            {
+                return Some(ImageFormat::TGA);
+            }
+            None
+        }
+        _ => None,
+    }
+}
 pub(crate) fn create_options_for_encoder(
     options: Option<EncoderOptions>, image: &Image,
 ) -> EncoderOptions {
@@ -330,6 +348,8 @@ pub enum ImageFormat {
     GIF,
     /// Tag Image File Format, including BigTIFF
     TIFF,
+    /// Truevision TGA (Targa)
+    TGA,
     /// Custom register hooked decoders,
     ///
     /// To use this see the example on [crate::codecs::register_decoder]
@@ -418,6 +438,7 @@ impl ImageFormat {
             ImageFormat::WEBP => cfg!(feature = "webp"),
             ImageFormat::GIF => cfg!(feature = "gif"),
             ImageFormat::TIFF => cfg!(feature = "tiff"),
+            ImageFormat::TGA => cfg!(feature = "tga"),
             _ => false,
         }
     }
@@ -522,6 +543,13 @@ impl ImageFormat {
                 #[cfg(feature = "tiff")]
                 {
                     let mut encoder = codecs::tiff::TiffEncoder::new_with_options(encoder_options);
+                    return encoder.encode(image, sink);
+                }
+            }
+            ImageFormat::TGA => {
+                #[cfg(feature = "tga")]
+                {
+                    let mut encoder = codecs::tga::TgaEncoder::new_with_options(encoder_options);
                     return encoder.encode(image, sink);
                 }
             }
@@ -640,6 +668,13 @@ impl ImageFormat {
                 #[cfg(feature = "tiff")]
                 {
                     return Some(ImageFormat::TIFF);
+                }
+                None
+            }
+            "tga" | "icb" | "vda" | "vst" => {
+                #[cfg(feature = "tga")]
+                {
+                    return Some(ImageFormat::TGA);
                 }
                 None
             }
@@ -950,7 +985,9 @@ impl Image {
         match Self::read(reader, options) {
             // unrecognised contents: try a registered custom format named after the extension
             Err(ImageErrors::ImageDecoderNotImplemented(ImageFormat::Unknown)) => {
-                let Some(format) = custom_format_for_path(path) else {
+                let format = custom_format_for_path(path)
+                    .or_else(|| signatureless_format_for_path(path));
+                let Some(format) = format else {
                     return Err(ImageErrors::ImageDecoderNotImplemented(
                         ImageFormat::Unknown,
                     ));
@@ -1167,6 +1204,14 @@ where
             return Some((ImageFormat::JPEG_2000, reader.consume()));
         }
     }
+    #[cfg(feature = "tga")]
+    {
+        // TGA has no signature, so its header is checked after everything else
+        let reference = reader.peek_at(0, zune_tga::TGA_HEADER_SIZE).ok()?;
+        if zune_tga::probe_tga(reference) {
+            return Some((ImageFormat::TGA, reader.consume()));
+        }
+    }
 
     None
 }
@@ -1281,6 +1326,12 @@ fn builtin_decoder(format: ImageFormat) -> Option<DecoderFactory> {
         #[cfg(feature = "gif")]
         ImageFormat::GIF => |data, opts| {
             Ok(Box::new(codecs::gif::GifDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "tga")]
+        ImageFormat::TGA => |data, opts| {
+            Ok(Box::new(codecs::tga::TgaDecoder::new_with_options(
                 data, opts,
             )))
         },
