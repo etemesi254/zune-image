@@ -20,7 +20,11 @@ use zune_core::result::DecodingResult;
 
 /// An instance of a PPM decoder
 ///
-/// The decoder can currently decode P5 and P6 formats
+/// The decoder can decode P1 to P7 (PBM, PGM, PPM and PAM, as text and binary)
+/// and PFM.
+///
+/// Samples always use the full range of their type: a file's maximum value
+/// becomes 255 or 65535, and PBM images have black at 0 and white at 255.
 pub struct PPMDecoder<T>
 where
     T: ZByteReaderTrait
@@ -31,7 +35,22 @@ where
     reader:          ZReader<T>,
     colorspace:      ColorSpace,
     bit_depth:       BitDepth,
+    /// The value of white in the file, 0 for PFM
+    max_value:       u16,
+    raster:          Raster,
     options:         DecoderOptions
+}
+
+/// How the samples of a file are stored
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Raster {
+    Binary,
+    /// Numbers in ASCII
+    Text,
+    /// ASCII zeros and ones, 1 for black
+    TextBits,
+    /// 8 pixels in a byte, 1 for black
+    PackedBits
 }
 
 /// Decoding errors that may occur
@@ -124,6 +143,8 @@ where
             reader,
             colorspace: ColorSpace::Unknown,
             bit_depth: BitDepth::Eight,
+            max_value: 0,
+            raster: Raster::Binary,
             options
         }
     }
@@ -149,8 +170,8 @@ where
             return Err(PPMDecodeErrors::InvalidHeader(msg));
         }
 
-        if version == b'5' || version == b'6' {
-            self.decode_p5_and_p6_header(version)?;
+        if (b'1'..=b'6').contains(&version) {
+            self.decode_p1_to_p6_header(version)?;
         } else if version == b'7' {
             self.decode_p7_header()?;
         } else if version == b'f' {
@@ -159,7 +180,7 @@ where
             self.decode_pf_header(ColorSpace::RGB)?;
         } else {
             let msg = format!(
-                "Unsupported PPM version `{}`, supported versions are 5,6 and 7",
+                "Unsupported PPM version `{}`, supported versions are 1 to 7, f and F",
                 version as char
             );
 
@@ -296,19 +317,7 @@ where
                 }
                 b"MAXVAL " => {
                     let max_value = self.get_integer()?;
-
-                    if max_value > usize::from(u16::MAX) {
-                        let msg = format!("MAX value {max_value} greater than 65535");
-
-                        return Err(PPMDecodeErrors::Generic(msg));
-                    }
-
-                    if max_value > 255 {
-                        // 16 bit
-                        self.bit_depth = BitDepth::Sixteen;
-                    } else {
-                        self.bit_depth = BitDepth::Eight;
-                    }
+                    self.set_max_value(max_value)?;
                     seen_max_val = true;
                 }
                 b"TUPLTYPE " => {
@@ -317,14 +326,20 @@ where
                     let new_value = &byte_header[..value_size];
 
                     // Order matters here.
-                    // we want to match RGB_ALPHA before matching RGB
+                    // we want to match RGB_ALPHA before matching RGB.
+                    // BLACKANDWHITE is grayscale with a maximum of 1, unlike in
+                    // PBM 1 is white
                     if new_value.starts_with(b"RGB_ALPHA") {
                         self.colorspace = ColorSpace::RGBA;
                     } else if new_value.starts_with(b"RGB") {
                         self.colorspace = ColorSpace::RGB;
-                    } else if new_value.starts_with(b"GRAYSCALE_ALPHA") {
+                    } else if new_value.starts_with(b"GRAYSCALE_ALPHA")
+                        || new_value.starts_with(b"BLACKANDWHITE_ALPHA")
+                    {
                         self.colorspace = ColorSpace::LumaA;
-                    } else if new_value.starts_with(b"GRAYSCALE") {
+                    } else if new_value.starts_with(b"GRAYSCALE")
+                        || new_value.starts_with(b"BLACKANDWHITE")
+                    {
                         self.colorspace = ColorSpace::Luma;
                     } else {
                         let msg = format!(
@@ -359,12 +374,31 @@ where
 
         Ok(())
     }
-    /// Decode header types from P5 and P6 format
-    fn decode_p5_and_p6_header(&mut self, version: u8) -> Result<(), PPMDecodeErrors> {
+    /// Store the value of white and the depth it needs
+    fn set_max_value(&mut self, max_value: usize) -> Result<(), PPMDecodeErrors> {
+        self.max_value = match u16::try_from(max_value) {
+            Ok(0) | Err(_) => {
+                let msg = format!("MAX value {max_value} is not between 1 and 65535");
+
+                return Err(PPMDecodeErrors::Generic(msg));
+            }
+            Ok(value) => value
+        };
+        self.bit_depth = if self.max_value > 255 { BitDepth::Sixteen } else { BitDepth::Eight };
+        Ok(())
+    }
+    /// Decode the headers of PBM, PGM and PPM files
+    fn decode_p1_to_p6_header(&mut self, version: u8) -> Result<(), PPMDecodeErrors> {
         let colorspace = match version {
-            b'5' => ColorSpace::Luma,
-            b'6' => ColorSpace::RGB,
+            b'1' | b'2' | b'4' | b'5' => ColorSpace::Luma,
+            b'3' | b'6' => ColorSpace::RGB,
             _ => unreachable!()
+        };
+        self.raster = match version {
+            b'1' => Raster::TextBits,
+            b'2' | b'3' => Raster::Text,
+            b'4' => Raster::PackedBits,
+            _ => Raster::Binary
         };
         trace!("Colorspace: {colorspace:?}");
 
@@ -399,22 +433,16 @@ where
 
         trace!("Width: {}, height: {}", self.width, self.height);
 
-        skip_spaces(&mut self.reader)?;
-        // read max value
-        let max_value = self.get_integer()?;
+        if matches!(self.raster, Raster::TextBits | Raster::PackedBits) {
+            // these have no max value
+            self.set_max_value(1)?;
+        } else {
+            skip_spaces(&mut self.reader)?;
+            let max_value = self.get_integer()?;
+            self.set_max_value(max_value)?;
+        }
         // skip the single whitespace before the raster
         skip_header_end(&mut self.reader)?;
-
-        if max_value > usize::from(u16::MAX) {
-            let msg = format!("MAX value {max_value} greater than 65535");
-
-            return Err(PPMDecodeErrors::Generic(msg));
-        }
-
-        if max_value > 255 {
-            // 16 bit
-            self.bit_depth = BitDepth::Sixteen;
-        }
 
         trace!("Bit Depth: {:?}", self.bit_depth);
         self.decoded_headers = true;
@@ -457,6 +485,17 @@ where
             None
         }
     }
+    /// Return the value that stands for white in the file, or none if headers
+    /// are not decoded or it is a PFM file.
+    ///
+    /// [`decode`](Self::decode) scales it to 255 or 65535.
+    pub const fn max_value(&self) -> Option<u16> {
+        if self.decoded_headers && self.max_value != 0 {
+            Some(self.max_value)
+        } else {
+            None
+        }
+    }
     /// Return the image colorspace or none if
     /// headers aren't decoded
     ///
@@ -479,12 +518,12 @@ where
     ///
     ///  # Example
     /// ```
-    /// use std::io::Cursor;
     /// use zune_core::bit_depth::BitDepth;
+    /// use zune_core::bytestream::ZCursor;
     /// use zune_ppm::PPMDecoder;
     /// // a simple ppm header
     /// let data = b"P6 34 32 255";
-    /// let mut decoder = PPMDecoder::new(Cursor::new(data));
+    /// let mut decoder = PPMDecoder::new(ZCursor::new(data));
     ///
     /// decoder.decode_headers().unwrap();
     ///
@@ -502,6 +541,9 @@ where
     ///
     /// DecodingResult is an enum that can have either `Vec<u8>` or `Vec<u16>`,
     /// and that depends on image bit depth.
+    ///
+    /// Samples are scaled to the full range of the type, whatever the maximum
+    /// value of the file is.
     ///
     /// # Returns
     /// - `Ok(DecodingResult)`: This is a simple enum that can hold either
@@ -546,9 +588,28 @@ where
         match self.bit_depth.bit_type() {
             BitType::U8 => {
                 let mut data = vec![0; size];
-                // get the bytes
-                //data.copy_from_slice(self.reader.get(size).unwrap());
-                self.reader.read_exact_bytes(&mut data)?;
+                match self.raster {
+                    Raster::Binary => self.reader.read_exact_bytes(&mut data)?,
+                    Raster::PackedBits => self.read_packed_bits(&mut data)?,
+                    Raster::TextBits => {
+                        for datum in &mut data {
+                            // 1 is black
+                            *datum = 1 - self.read_text_bit()?;
+                        }
+                    }
+                    Raster::Text => {
+                        for datum in &mut data {
+                            *datum = self.read_text_value()?.min(255) as u8;
+                        }
+                    }
+                }
+                if self.max_value != 255 {
+                    let table: [u8; 256] =
+                        core::array::from_fn(|v| scale(v as u16, self.max_value, 255) as u8);
+                    for datum in &mut data {
+                        *datum = table[usize::from(*datum)];
+                    }
+                }
 
                 Ok(DecodingResult::U8(data))
             }
@@ -564,7 +625,15 @@ where
                 let mut data = vec![0; size / 2];
 
                 for datum in &mut data {
-                    *datum = self.reader.get_u16_be_err()?;
+                    *datum = match self.raster {
+                        Raster::Text => self.read_text_value()?,
+                        _ => self.reader.get_u16_be_err()?
+                    };
+                }
+                if self.max_value != u16::MAX {
+                    for datum in &mut data {
+                        *datum = scale(*datum, self.max_value, u16::MAX);
+                    }
                 }
 
                 Ok(DecodingResult::U16(data))
@@ -622,6 +691,76 @@ where
             _ => unreachable!()
         }
     }
+
+    /// Read rows of bits, each starts in a new byte, to 0 and 1 for white
+    fn read_packed_bits(&mut self, data: &mut [u8]) -> Result<(), PPMDecodeErrors> {
+        let mut row_bytes = vec![0; self.width.div_ceil(8)];
+        for row in data.chunks_exact_mut(self.width) {
+            self.reader.read_exact_bytes(&mut row_bytes)?;
+
+            for (pixels, byte) in row.chunks_mut(8).zip(&row_bytes) {
+                for (i, pixel) in pixels.iter_mut().enumerate() {
+                    *pixel = 1 - (byte >> (7 - i) & 1);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The first byte that is not whitespace or in a comment
+    fn next_text_byte(&mut self) -> Result<u8, PPMDecodeErrors> {
+        loop {
+            let byte = self.reader.read_u8_err()?;
+            if byte == b'#' {
+                self.skip_comment();
+            } else if !byte.is_ascii_whitespace() {
+                return Ok(byte);
+            }
+        }
+    }
+
+    fn skip_comment(&mut self) {
+        // the end of the file also ends it
+        while self.reader.read_u8_err().is_ok_and(|byte| byte != b'\n') {}
+    }
+
+    /// Read a 0 or 1. They don't need whitespace between them
+    fn read_text_bit(&mut self) -> Result<u8, PPMDecodeErrors> {
+        match self.next_text_byte()? {
+            byte @ b'0'..=b'1' => Ok(byte - b'0'),
+            _ => Err(PPMDecodeErrors::GenericStatic(
+                "Expected 0 or 1 in a text PBM"
+            ))
+        }
+    }
+
+    /// Read a decimal number, larger ones than fit become 65535
+    fn read_text_value(&mut self) -> Result<u16, PPMDecodeErrors> {
+        let mut byte = self.next_text_byte()?;
+        if !byte.is_ascii_digit() {
+            return Err(PPMDecodeErrors::GenericStatic(
+                "Expected a number in a text PGM or PPM"
+            ));
+        }
+        let mut value = 0_u16;
+        while byte.is_ascii_digit() {
+            value = value.saturating_mul(10).saturating_add(u16::from(byte - b'0'));
+            // nothing has to follow the last number
+            byte = self.reader.read_u8_err().unwrap_or(b' ');
+        }
+        if byte == b'#' {
+            self.skip_comment();
+        }
+        Ok(value)
+    }
+}
+
+/// Scale a sample so that `max_value` becomes `to`, rounded to nearest. Samples
+/// above `max_value`, which are invalid, become `to` as well
+fn scale(value: u16, max_value: u16, to: u16) -> u16 {
+    let max = u32::from(max_value);
+    // at most 65535 * 65535 + 32767, which fits
+    ((u32::from(value.min(max_value)) * u32::from(to) + max / 2) / max) as u16
 }
 
 /// Skip all whitespace characters and comments

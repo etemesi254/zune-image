@@ -14,7 +14,7 @@
 //!
 //!|Format | Decoder | Encoder |
 //!|-------|--------|--------|
-//!|P1-P3 | No     | No      |
+//!| P1-P4 | Yes    | No      |
 //!| P5   | Yes    | Yes     |
 //!| P6   | Yes    | Yes     |
 //!| P7   | Yes    | Yes     |

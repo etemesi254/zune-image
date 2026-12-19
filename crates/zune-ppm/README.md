@@ -8,11 +8,14 @@ hence can parse those formats.
 
 | Format | Decoder | Encoder |
 |--------|---------|---------|
-| P1-P3  | No      | No      |
+| P1-P4  | Yes     | No      |
 | P5     | Yes     | Yes     |
 | P6     | Yes     | Yes     |
 | P7     | Yes     | Yes     |
 | [PFM]  | Yes     | No      |
+
+P1 to P4 are PBM, and PGM and PPM as text. Samples always use the full range of `u8` or `u16`, whatever the maximum
+value of a file is.
 
 ## Usage
 A simple decoding looks like
