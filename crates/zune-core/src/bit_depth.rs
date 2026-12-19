@@ -102,7 +102,25 @@ impl core::cmp::Ord for BitType {
     }
 }
 impl BitDepth {
-    /// Get the max value supported by the bit depth
+    /// The value that stands for white, or for opaque in an alpha channel: 255,
+    /// 65535, or 1 for floats. 0 if the depth is unknown.
+    ///
+    /// Samples always use the full range, so this doesn't depend on how many
+    /// bits a file had. Floats have no upper limit, values above 1 are brighter
+    /// than white.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::bit_depth::BitDepth;
+    /// assert_eq!(BitDepth::Eight.white_level(), 255.0);
+    /// assert_eq!(BitDepth::Float32.white_level(), 1.0);
+    /// ```
+    pub const fn white_level(self) -> f32 {
+        self.max_value() as f32
+    }
+
+    /// Get the max value supported by the bit depth. See also
+    /// [`white_level`](Self::white_level), which is better for calculations.
     ///
     /// During conversion from one bit depth to another
     ///
