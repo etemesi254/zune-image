@@ -7,7 +7,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use png::{BitDepth, ColorType, FilterType};
+use png::{BitDepth, ColorType, Filter};
+use zune_core::bytestream::ZCursor;
 
 fuzz_target!(|data: (u8, u8, u8, u8, u8, Vec<u8>)| {
     if let Some((raw, encoded)) = encode_png(data.0, data.1, data.2, data.3, data.4, &data.5)
@@ -27,7 +28,17 @@ fn encode_png(
     {
         return None;
     };
-    let filter = FilterType::from_u8(filter)?;
+    let filter = match filter
+    {
+        0 => Filter::NoFilter,
+        1 => Filter::Sub,
+        2 => Filter::Up,
+        3 => Filter::Avg,
+        4 => Filter::Paeth,
+        5 => Filter::Adaptive,
+        6 => Filter::MinEntropy,
+        _ => return None
+    };
     if bit_depth < 8
     {
         return None;
@@ -41,19 +52,17 @@ fn encode_png(
     // compression
     let compression = match compression
     {
-        0 => png::Compression::Default,
-        1 => png::Compression::Fast,
-        2 => png::Compression::Best,
-        3 => png::Compression::Huffman,
-        4 => png::Compression::Rle,
+        0 => png::Compression::NoCompression,
+        1 => png::Compression::Fastest,
+        2 => png::Compression::Fast,
+        3 => png::Compression::Balanced,
+        4 => png::Compression::High,
         _ => return None
     };
 
     // infer the rest of the parameters
     let bytes_per_row = raw_row_length_from_width(bit_depth, color_type, width);
-    // not the faintest clue why this -1 is needed but it is needed for bit depths other than 8
-    // because otherwise the encoder will reject the input:
-    // https://github.com/image-rs/image-png/blob/28035fd57312c29b38db5988fe84135de2d50e5d/src/encoder.rs#L657
+    // the length includes the filter byte at the start of each row
     let bytes_per_row = bytes_per_row - 1;
     let height = data.len() / bytes_per_row;
     let total_bytes = bytes_per_row * height;
@@ -80,7 +89,7 @@ fn encode_png(
 
 fn decode_png(data: &[u8]) -> Vec<u8>
 {
-    zune_png::PngDecoder::new(data)
+    zune_png::PngDecoder::new(ZCursor::new(data))
         .decode_raw()
         .expect("Failed to decode valid input data!")
 }
