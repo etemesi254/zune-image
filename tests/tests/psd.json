@@ -1,8 +1,8 @@
 [
   {
     "name": "cmyk_image.psd",
-    "hash": 48789193055402294301548331661043836048,
-    "comment": "CYMK image file, not confirmed, waiting for CYMK->RGB conversion"
+    "hash": 228560858521364598495099517458937468576,
+    "comment": "CMYK image file, same as psd-tools"
   },
   {
     "name": "grayscale_image.psd",
