@@ -1,0 +1,19 @@
+[package]
+name = "zune-tga"
+version = "0.5.0"
+rust-version = "1.87.0"
+edition = "2021"
+description = "Truevision TGA decoder and encoder part of the zune-image family"
+repository = "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-tga"
+keywords = ["tga", "targa", "decoder", "encoder", "image"]
+categories = ["multimedia::images", "multimedia::encoding"]
+license = "MIT OR Apache-2.0 OR Zlib"
+exclude = ["fuzz/*"]
+
+[features]
+log = ["zune-core/log"]
+std = ["zune-core/std"]
+default = ["std", "log"]
+
+[dependencies]
+zune-core = { path = "../zune-core", version = "^0.5.1" }
