@@ -55,6 +55,8 @@ extern "C" {
     pub type FormatoptionsArg;
     #[wasm_bindgen(typescript_type = "GifOptions")]
     pub type GifoptionsArg;
+    #[wasm_bindgen(typescript_type = "TiffOptions")]
+    pub type TiffoptionsArg;
     #[wasm_bindgen(typescript_type = "JpegOptions")]
     pub type JpegoptionsArg;
     #[wasm_bindgen(typescript_type = "JxlOptions")]
@@ -1085,10 +1087,10 @@ impl Zune {
         Err(err("heif output is not supported"))
     }
 
-    /// Not available in zune
-    pub fn tiff(&self, options: Option<JsValue>) -> Result<Zune, JsError> {
-        let _ = options;
-        Err(err("tiff output is not supported"))
+    /// Output TIFF, compressed with Deflate: `effort` 0-9 (default 4)
+    pub fn tiff(&self, options: Option<TiffoptionsArg>) -> Result<Zune, JsError> {
+        let options = optional(options);
+        self.format("tiff", options)
     }
 
     /// Output raw pixels, interleaved, frames stacked vertically: `depth`

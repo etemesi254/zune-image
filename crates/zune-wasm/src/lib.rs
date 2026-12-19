@@ -76,6 +76,7 @@ pub fn formats() -> JsValue {
         ImageFormat::JPEG,
         ImageFormat::PNG,
         ImageFormat::GIF,
+        ImageFormat::TIFF,
         ImageFormat::WEBP,
         ImageFormat::JPEG_XL,
         ImageFormat::HEIC,

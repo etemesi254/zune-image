@@ -343,6 +343,7 @@ pub fn format_name(format: ImageFormat) -> &'static str {
         ImageFormat::JPEG => "jpeg",
         ImageFormat::PNG => "png",
         ImageFormat::GIF => "gif",
+        ImageFormat::TIFF => "tiff",
         ImageFormat::WEBP => "webp",
         ImageFormat::JPEG_XL => "jxl",
         ImageFormat::HEIC => "heif",
@@ -362,6 +363,7 @@ fn media_type(format: ImageFormat) -> Option<&'static str> {
         ImageFormat::JPEG => "image/jpeg",
         ImageFormat::PNG => "image/png",
         ImageFormat::GIF => "image/gif",
+        ImageFormat::TIFF => "image/tiff",
         ImageFormat::WEBP => "image/webp",
         ImageFormat::JPEG_XL => "image/jxl",
         ImageFormat::HEIC => "image/heif",
@@ -508,7 +510,7 @@ impl Input {
         first.pages = 1;
         let image = first.decode()?;
         let (w, h) = image.dimensions();
-        let max = f64::from(image.depth().max_value());
+        let max = f64::from(image.depth().white_level());
         let colorspace = image.colorspace();
 
         let samples =

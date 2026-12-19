@@ -36,6 +36,7 @@ impl OutFormat {
             "png" => ImageFormat::PNG,
             "webp" => ImageFormat::WEBP,
             "gif" => ImageFormat::GIF,
+            "tiff" | "tif" => ImageFormat::TIFF,
             "jxl" => ImageFormat::JPEG_XL,
             "qoi" => ImageFormat::QOI,
             "ppm" => ImageFormat::PPM,
@@ -43,7 +44,7 @@ impl OutFormat {
             "hdr" => ImageFormat::HDR,
             "farbfeld" => ImageFormat::Farbfeld,
             "raw" => return Ok(OutFormat::Raw),
-            "avif" | "heif" | "heic" | "tiff" | "tif" | "jp2" | "svg" | "pdf" | "dz" | "v" => {
+            "avif" | "heif" | "heic" | "jp2" | "svg" | "pdf" | "dz" | "v" => {
                 return Err(format!(
                     "Unsupported output format {name:?}: zune has no encoder for it"
                 ))
@@ -228,6 +229,9 @@ pub fn encode(
                     options = options
                         .set_effort(clamp_u8(o.effort.unwrap_or(7.0), 1.0, 10.0))
                         .set_gif_dither(o.dither.unwrap_or(1.0) > 0.0);
+                }
+                ImageFormat::TIFF => {
+                    options = options.set_effort(clamp_u8(o.effort.unwrap_or(4.0), 0.0, 9.0));
                 }
                 ImageFormat::WEBP => {
                     options = options

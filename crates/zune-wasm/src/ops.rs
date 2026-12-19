@@ -204,7 +204,7 @@ impl Op {
                 threshold,
                 amount,
             } => {
-                let max = f32::from(image.depth().max_value());
+                let max = image.depth().white_level();
                 let threshold = (threshold / 100.0 * max).clamp(0.0, f32::from(u16::MAX)) as u16;
                 let amount = (amount * 100.0).clamp(0.0, 255.0) as u8;
                 Sharpen::new(*sigma, threshold, amount).execute(image)
@@ -238,7 +238,7 @@ impl Op {
                 if hi - lo < 1e-6 {
                     return Ok(());
                 }
-                let max = f32::from(image.depth().max_value());
+                let max = image.depth().white_level();
                 StretchContrast::new(lo * max, hi * max).execute(image)
             }
             Op::Convolve { kernel, scale } => {
@@ -251,7 +251,7 @@ impl Op {
                 if *greyscale {
                     to_grey(image)?;
                 }
-                let max = f32::from(image.depth().max_value());
+                let max = image.depth().white_level();
                 Threshold::new(threshold / 255.0 * max, ThresholdMethod::Binary).execute(image)
             }
             Op::Linear { a, b } => {

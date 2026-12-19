@@ -249,7 +249,7 @@ Each row names the zune-imageprocs operation behind the method.
 | `composite(images)` | `Composite` | all of sharp's `blend` modes, `gravity`, `top`/`left`, `tile`; `create` and `raw` inputs |
 | `toBuffer(options)` | the zune encoders | resolves with bytes, or `{ data, info }` with `resolveWithObject` |
 | `toUint8Array()`, `toBufferSync()` | | `{ data, info }`; `toBufferSync` without a promise |
-| `toFormat`, `jpeg`, `png`, `webp`, `gif`, `jxl`, `raw` | the zune encoders | see [formats](#formats) |
+| `toFormat`, `jpeg`, `png`, `webp`, `gif`, `tiff`, `jxl`, `raw` | the zune encoders | see [formats](#formats) |
 | `keepMetadata`, `withMetadata`, `keepExif`, `keepIccProfile` | | metadata is stripped unless kept |
 | `formats()`, `versions()` | | what the build reads and writes |
 | `concurrency()` | | the number of threads operations run on: 1, or the pool size with [threads](#threads) |
@@ -257,20 +257,21 @@ Each row names the zune-imageprocs operation behind the method.
 
 Methods that zune has no operation for throw an error that says so:
 `unflatten`, `clahe`, `boolean`, `bandbool`, `joinChannel`, `avif`, `heif`,
-`tiff`, `toFile`.
+`toFile`.
 
 ### Formats
 
-| Format | Read | Write | Write options |
-|---|---|---|---|
-| JPEG | ✅ | ✅ | `quality` (80), `progressive` |
-| PNG, APNG | ✅ | ✅, animated | `compressionLevel` (6) |
-| GIF | ✅ | ✅, animated | `effort` (7), `dither` (1, 0 turns it off), `loop`, `delay` |
-| WebP | ✅ | lossless only | `effort` |
-| JPEG XL | ✅ | lossless only | `effort` |
-| HEIF/HEIC, JPEG 2000, BMP, PSD | ✅ | ✗ | |
-| QOI, PPM, Farbfeld, Radiance HDR | ✅ | ✅ | |
-| raw pixels | ✅ | ✅ | `depth`: `uchar`, `ushort`, `float` |
+| Format                           | Read          | Write         | Write options                                               |
+|----------------------------------|---------------|---------------|-------------------------------------------------------------|
+| JPEG                             | ✅             | ✅             | `quality` (80), `progressive`                               |
+| PNG, APNG                        | ✅             | ✅, animated   | `compressionLevel` (6)                                      |
+| GIF                              | ✅             | ✅, animated   | `effort` (7), `dither` (1, 0 turns it off), `loop`, `delay` |
+| TIFF                             | ✅, first page | ✅, lossless   | `effort` (4)                                                |
+| WebP                             | ✅             | lossless only | `effort`                                                    |
+| JPEG XL                          | ✅             | lossless only | `effort`                                                    |
+| HEIF/HEIC, JPEG 2000, BMP, PSD   | ✅             | ✗             |                                                             |
+| QOI, PPM, Farbfeld, Radiance HDR | ✅             | ✅             |                                                             |
+| raw pixels                       | ✅             | ✅             | `depth`: `uchar`, `ushort`, `float`                         |
 
 When no format is chosen, the output format is the input's if zune can write
 it, raw for raw input, and PNG otherwise. Output is 8-bit unless
@@ -300,7 +301,7 @@ The API follows sharp; the image processing is zune's. That means:
   Other values throw an error.
 - **Not available:** `unflatten`, `clahe`, `boolean`, `bandbool`,
   `joinChannel`, smart crops, ICC colour conversion (profiles are kept or
-  stripped, never applied), AVIF/HEIF/TIFF output, `create.noise` and text
+  stripped, never applied), AVIF/HEIF output, `create.noise` and text
   input.
 - **Threads:** `concurrency()` reports the thread count but cannot change it:
   the pool size is set once, by `initThreadPool` in a [threads](#threads)
