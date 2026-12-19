@@ -15,11 +15,11 @@ use zune_core::bytestream::{ZByteWriterTrait, ZWriter};
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::EncoderOptions;
 
-use crate::decoder::TGA_HEADER_SIZE;
+use crate::decoder::{
+    TGA_ATTRIBUTES_TYPE, TGA_EXTENSION_SIZE, TGA_FOOTER_SIZE, TGA_HEADER_SIZE, TGA_PREMULTIPLIED,
+    TGA_SIGNATURE
+};
 use crate::errors::TgaEncodeErrors;
-
-/// The TGA 2.0 footer: no extension area, no developer area, then the signature
-const FOOTER: &[u8; 26] = b"\0\0\0\0\0\0\0\0TRUEVISION-XFILE.\0";
 
 /// Colorspaces the encoder accepts
 pub const SUPPORTED_COLORSPACES: [ColorSpace; 4] = [
@@ -46,14 +46,31 @@ pub const SUPPORTED_COLORSPACES: [ColorSpace; 4] = [
 /// TgaEncoder::new(&pixels, options).encode(&mut file).unwrap();
 /// ```
 pub struct TgaEncoder<'a> {
-    data:    &'a [u8],
-    options: EncoderOptions
+    data:          &'a [u8],
+    options:       EncoderOptions,
+    premultiplied: bool
 }
 
 impl<'a> TgaEncoder<'a> {
     /// Create an encoder for `data`, described by `options`
     pub const fn new(data: &'a [u8], options: EncoderOptions) -> TgaEncoder<'a> {
-        TgaEncoder { data, options }
+        TgaEncoder {
+            data,
+            options,
+            premultiplied: false
+        }
+    }
+
+    /// Mark the alpha channel as premultiplied, in a TGA 2.0 extension area
+    ///
+    /// Ignored for images without alpha.
+    pub fn set_premultiplied(&mut self, premultiplied: bool) {
+        self.premultiplied = premultiplied;
+    }
+
+    /// Whether the file gets an extension area
+    fn has_extension(&self) -> bool {
+        self.premultiplied && self.options.colorspace().has_alpha()
     }
 
     /// The header for this image, checking it can be stored
@@ -98,7 +115,8 @@ impl<'a> TgaEncoder<'a> {
 
     /// Bytes the encoded file takes
     pub fn max_size(&self) -> usize {
-        TGA_HEADER_SIZE + self.data.len() + FOOTER.len()
+        let extension = if self.has_extension() { TGA_EXTENSION_SIZE } else { 0 };
+        TGA_HEADER_SIZE + self.data.len() + extension + TGA_FOOTER_SIZE
     }
 
     /// Encode the image into `sink`, returning the bytes written
@@ -123,7 +141,21 @@ impl<'a> TgaEncoder<'a> {
                 stream.write_all(&row)?;
             }
         }
-        stream.write_all(FOOTER)?;
+        // the footer holds the extension area offset, then the developer area offset
+        let mut offsets = [0; 8];
+        if self.has_extension() {
+            let offset = u32::try_from(stream.bytes_written()).map_err(|_| {
+                TgaEncodeErrors::UnsupportedDimensions(self.options.width(), self.options.height())
+            })?;
+            offsets[..4].copy_from_slice(&offset.to_le_bytes());
+
+            let mut extension = [0; TGA_EXTENSION_SIZE];
+            extension[..2].copy_from_slice(&(TGA_EXTENSION_SIZE as u16).to_le_bytes());
+            extension[TGA_ATTRIBUTES_TYPE] = TGA_PREMULTIPLIED;
+            stream.write_all(&extension)?;
+        }
+        stream.write_all(&offsets)?;
+        stream.write_all(TGA_SIGNATURE)?;
         Ok(stream.bytes_written())
     }
 }

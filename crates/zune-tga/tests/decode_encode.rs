@@ -23,6 +23,12 @@ fn decode(file: &[u8]) -> (Vec<u8>, ColorSpace) {
     (pixels, decoder.colorspace().unwrap())
 }
 
+/// Decode `file` in strict mode
+fn decode_strict(file: &[u8]) -> Result<Vec<u8>, zune_tga::TgaDecodeErrors> {
+    let options = DecoderOptions::default().set_strict_mode(true);
+    TgaDecoder::new_with_options(ZCursor::new(file), options).decode()
+}
+
 #[test]
 fn encoded_images_decode_to_their_pixels() {
     for colorspace in zune_tga::SUPPORTED_COLORSPACES {
@@ -76,9 +82,10 @@ fn colour_map_starts_at_its_first_index() {
     file.extend([11, 10]);
     assert_eq!(decode(&file), (vec![0, 0, 255, 255, 0, 0], ColorSpace::RGB));
 
-    // index 9 is below the first entry
+    // index 9 is below the first entry: black, or an error in strict mode
     *file.last_mut().unwrap() = 9;
-    assert!(TgaDecoder::new(ZCursor::new(&file)).decode().is_err());
+    assert_eq!(decode(&file).0, [0, 0, 255, 0, 0, 0]);
+    assert!(decode_strict(&file).is_err());
 }
 
 #[test]
@@ -113,10 +120,35 @@ fn colour_map_fields_without_a_colour_map_are_ignored() {
 }
 
 #[test]
-fn truncated_data_is_an_error() {
+fn truncated_data_keeps_the_rows_read() {
+    // bottom-up, so the one complete row is the bottom one
     let mut file = header(2, 24, 2, 2, 0);
     file.extend([1; 11]);
-    assert!(TgaDecoder::new(ZCursor::new(&file)).decode().is_err());
+    assert_eq!(decode(&file).0, [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
+    assert!(decode_strict(&file).is_err());
+
+    // a run cut short
+    let mut file = header(11, 8, 2, 2, 0x20);
+    file.extend([0x81, 5, 0x83]);
+    assert_eq!(decode(&file).0, [5, 5, 0, 0]);
+    assert!(decode_strict(&file).is_err());
+}
+
+#[test]
+fn premultiplied_alpha_survives_a_round_trip() {
+    let pixels = [10, 20, 30, 40];
+    for premultiplied in [false, true] {
+        let options = EncoderOptions::new(1, 1, ColorSpace::RGBA, BitDepth::Eight);
+        let mut encoder = TgaEncoder::new(&pixels, options);
+        encoder.set_premultiplied(premultiplied);
+        let mut file = vec![];
+        assert_eq!(encoder.encode(&mut file).unwrap(), file.len());
+        assert_eq!(file.len(), encoder.max_size());
+
+        let mut decoder = TgaDecoder::new(ZCursor::new(&file));
+        assert_eq!(decoder.decode().unwrap(), pixels);
+        assert_eq!(decoder.is_premultiplied(), premultiplied);
+    }
 }
 
 #[test]
