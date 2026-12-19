@@ -62,6 +62,7 @@ pub mod png;
 pub mod ppm;
 pub mod psd;
 pub mod qoi;
+pub mod c64;
 pub mod tiff;
 
 pub mod heic;
@@ -282,6 +283,23 @@ fn custom_format_for_path(path: &Path) -> Option<ImageFormat> {
             matches!(format, ImageFormat::Custom(name) if name.eq_ignore_ascii_case(extension))
         })
 }
+/// The built-in format a file of a format without a signature is in, by its
+/// extension
+#[cfg(feature = "std")]
+#[allow(unreachable_code)]
+fn signatureless_format_for_path(path: &Path) -> Option<ImageFormat> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "koa" | "kla" | "gig" | "ocp" | "mpi" | "mpic" | "aas" | "art" | "hpi" | "dd" | "ddp" => {
+            #[cfg(feature = "c64")]
+            {
+                return Some(ImageFormat::C64);
+            }
+            None
+        }
+        _ => None,
+    }
+}
 pub(crate) fn create_options_for_encoder(
     options: Option<EncoderOptions>, image: &Image,
 ) -> EncoderOptions {
@@ -330,6 +348,8 @@ pub enum ImageFormat {
     GIF,
     /// Tag Image File Format, including BigTIFF
     TIFF,
+    /// Commodore 64 pictures: Koala Painter, Art Studio, Doodle
+    C64,
     /// Custom register hooked decoders,
     ///
     /// To use this see the example on [crate::codecs::register_decoder]
@@ -950,7 +970,9 @@ impl Image {
         match Self::read(reader, options) {
             // unrecognised contents: try a registered custom format named after the extension
             Err(ImageErrors::ImageDecoderNotImplemented(ImageFormat::Unknown)) => {
-                let Some(format) = custom_format_for_path(path) else {
+                let format = custom_format_for_path(path)
+                    .or_else(|| signatureless_format_for_path(path));
+                let Some(format) = format else {
                     return Err(ImageErrors::ImageDecoderNotImplemented(
                         ImageFormat::Unknown,
                     ));
@@ -1281,6 +1303,12 @@ fn builtin_decoder(format: ImageFormat) -> Option<DecoderFactory> {
         #[cfg(feature = "gif")]
         ImageFormat::GIF => |data, opts| {
             Ok(Box::new(codecs::gif::GifDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "c64")]
+        ImageFormat::C64 => |data, opts| {
+            Ok(Box::new(codecs::c64::C64Decoder::new_with_options(
                 data, opts,
             )))
         },

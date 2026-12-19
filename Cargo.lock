@@ -2563,6 +2563,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zune-c64"
+version = "0.5.0"
+dependencies = [
+ "zune-core 0.5.5",
+]
+
+[[package]]
 name = "zune-capi"
 version = "0.5.0"
 dependencies = [
@@ -2639,6 +2646,7 @@ dependencies = [
  "spin",
  "ureq",
  "zune-bmp",
+ "zune-c64",
  "zune-core 0.5.5",
  "zune-farbfeld",
  "zune-gif",

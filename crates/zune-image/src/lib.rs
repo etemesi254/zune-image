@@ -126,7 +126,7 @@
 //! # Features
 //!
 //! Every format is a Cargo feature (`jpeg`, `png`, `webp`, `jpeg-xl`, `qoi`, `ppm`,
-//! `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000`), all enabled by default
+//! `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000`, `tiff`, `c64`), all enabled by default
 //! through `all`. Other features: `metadata` (EXIF), `threads`, `simd`, `uhdr`
 //! (Ultra HDR gain maps), `serde-support`, `log` and `web` (opening URLs). The
 //! [README](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-image)

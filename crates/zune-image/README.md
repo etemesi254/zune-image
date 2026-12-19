@@ -81,6 +81,7 @@ fn main() -> Result<(), ImageErrors> {
 | PNG, APNG               | [zune-png]       | [zune-png]                   | `png`       |
 | GIF, animated GIF       | [zune-gif]       | [zune-gif]                   | `gif`       |
 | TIFF, BigTIFF           | [zune-tiff]      | [zune-tiff]                  | `tiff`      |
+| C64 Koala Painter, Advanced Art Studio, Art Studio, Doodle | [zune-c64] | - | `c64` |
 | WebP                    | [image-webp]     | [image-webp], lossless only  | `webp`      |
 | JPEG XL                 | [jxl-oxide]      | [zune-jpegxl], lossless only | `jpeg-xl`   |
 | QOI                     | [zune-qoi]       | [zune-qoi]                   | `qoi`       |
@@ -104,6 +105,10 @@ file name ([`ImageFormat::guess_format`]), and you can check at runtime what is
 compiled in with [`ImageFormat::has_decoder`] and [`ImageFormat::has_encoder`].
 
 JPEG compressed TIFFs need both the `tiff` and the `jpeg` feature.
+
+C64 pictures have no signature: `Image::open` recognises them by their extension
+(`koa`, `kla`, `gig`, `ocp`, `mpi`, `mpic`, `aas`, `art`, `hpi`, `dd`, `ddp`), and
+`Image::read` does not recognise them at all.
 
 Your own decoders can be plugged in with [`register_decoder`], for new formats
 or in place of a built-in one; see [Custom decoders](#custom-decoders).
@@ -462,7 +467,7 @@ zune-image = { version = "0.5", default-features = false, features = ["jpeg", "p
 | Feature                                                                                              | What it adds                                                                            |
 |------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
 | `std`                                                                                                | The standard library: opening and saving files, `std::io` readers, runtime SIMD detection; see [Without the standard library](#without-the-standard-library) |
-| `jpeg`, `png`, `gif`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000`, `tiff` | The format (see [Formats](#formats))                                             |
+| `jpeg`, `png`, `gif`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000`, `tiff`, `c64` | The format (see [Formats](#formats))                                             |
 | `common_formats`                                                                                     | `jpeg`, `png`, `gif`, `webp` and `bmp`                                                  |
 | `extra_formats`                                                                                      | All the other formats                                                                   |
 | `image_formats`                                                                                      | All formats                                                                             |
@@ -522,6 +527,7 @@ Licensed under any of MIT, Apache 2.0 or Zlib, at your option.
 [zune-png]: https://crates.io/crates/zune-png
 [zune-gif]: https://crates.io/crates/zune-gif
 [zune-tiff]: https://crates.io/crates/zune-tiff
+[zune-c64]: https://crates.io/crates/zune-c64
 [zune-qoi]: https://crates.io/crates/zune-qoi
 [zune-ppm]: https://crates.io/crates/zune-ppm
 [zune-farbfeld]: https://crates.io/crates/zune-farbfeld
