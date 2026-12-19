@@ -418,7 +418,7 @@ where
                 for channel in 0..self.channel_count {
                     let mut i = channel;
 
-                    while i < pixel_count {
+                    while i < required_len {
                         out[i] = self.stream.read_u8_err()?;
                         i += self.channel_count;
                     }
@@ -430,11 +430,11 @@ where
 
                 for channel in 0..self.channel_count {
                     let i = channel * 2;
-                    let chunks = out[i..].chunks_exact_mut(self.channel_count * 2);
+                    let chunks = out.chunks_exact_mut(self.channel_count * 2);
 
                     for chunk in chunks.take(channel_pixels) {
                         let value = self.stream.get_u16_be_err()?;
-                        chunk[..2].copy_from_slice(&value.to_ne_bytes());
+                        chunk[i..i + 2].copy_from_slice(&value.to_ne_bytes());
                     }
                 }
             }
@@ -442,8 +442,8 @@ where
             _ => return Err(PSDDecodeErrors::Generic("Not implemented or Unknown")),
         }
 
-        // Remove white matte
-        if self.channel_count >= 4 {
+        // Remove white matte. The fourth channel of CMYK images is not alpha
+        if self.channel_count >= 4 && self.color_type == Some(ColorModes::RGB) {
             match self.depth {
                 BitDepth::Eight => {
                     for pixel in out.chunks_exact_mut(4) {
@@ -461,12 +461,12 @@ where
 
                 BitDepth::Sixteen => {
                     for pixel in out.chunks_exact_mut(8) {
-                        let a = u16::from_be_bytes(pixel[6..8].try_into().unwrap());
+                        let a = u16::from_ne_bytes(pixel[6..8].try_into().unwrap());
 
                         if a != 0 && a != 65535 {
-                            let r = u16::from_be_bytes(pixel[0..2].try_into().unwrap());
-                            let g = u16::from_be_bytes(pixel[2..4].try_into().unwrap());
-                            let b = u16::from_be_bytes(pixel[4..6].try_into().unwrap());
+                            let r = u16::from_ne_bytes(pixel[0..2].try_into().unwrap());
+                            let g = u16::from_ne_bytes(pixel[2..4].try_into().unwrap());
+                            let b = u16::from_ne_bytes(pixel[4..6].try_into().unwrap());
 
                             let af = a as f32 / 65535.0;
                             let ra = 1.0 / af;
@@ -510,8 +510,7 @@ where
     ///
     /// - Pixel data is interleaved by channel (e.g. RGBA RGBA ...)
     /// - For 16-bit images:
-    ///   - Input bytes are interpreted as **big-endian**
-    ///   - Values are converted into native `u16`
+    ///   - Values are converted from big-endian into native `u16`
     ///
     /// # Notes
     ///
@@ -552,8 +551,9 @@ where
             let new_array: Vec<u16> = raw
                 .chunks_exact(2)
                 .map(|chunk| {
+                    // decode_into has converted them
                     let value: [u8; 2] = chunk.try_into().unwrap();
-                    u16::from_be_bytes(value)
+                    u16::from_ne_bytes(value)
                 })
                 .collect();
 
