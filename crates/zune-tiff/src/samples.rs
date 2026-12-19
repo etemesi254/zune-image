@@ -232,15 +232,19 @@ impl<'a> RowReader<'a> {
         if self.predictor == Predictor::Horizontal {
             undo_horizontal(out, samples, self.storage);
             // differences are modulo the size of the sample
-            let mask = max_value(self.bits[0]) as u32;
+            let mask = max_value(self.bits[0]);
             match self.storage {
                 1 => out.iter_mut().for_each(|v| *v &= mask as u8),
                 2 => out.chunks_exact_mut(2).for_each(|v| {
                     let masked = u16::from_ne_bytes([v[0], v[1]]) & mask as u16;
                     v.copy_from_slice(&masked.to_ne_bytes());
                 }),
-                _ => out.chunks_exact_mut(4).for_each(|v| {
-                    let masked = u32::from_ne_bytes([v[0], v[1], v[2], v[3]]) & mask;
+                4 => out.chunks_exact_mut(4).for_each(|v| {
+                    let masked = u32::from_ne_bytes([v[0], v[1], v[2], v[3]]) & mask as u32;
+                    v.copy_from_slice(&masked.to_ne_bytes());
+                }),
+                _ => out.chunks_exact_mut(8).for_each(|v| {
+                    let masked = u64::from_ne_bytes(v.try_into().unwrap()) & mask;
                     v.copy_from_slice(&masked.to_ne_bytes());
                 }),
             }
@@ -276,17 +280,18 @@ impl<'a> RowReader<'a> {
             }
             return;
         }
-        let mut buffer = 0_u64;
+        // up to 7 bits are left over when a sample of up to 64 starts, 71 in all
+        let mut buffer = 0_u128;
         let mut available = 0;
         let mut input = row.iter();
         let bits = self.bits.iter().cycle();
         for (o, &bits) in out.chunks_exact_mut(self.storage).zip(bits) {
             while available < u32::from(bits) {
-                buffer = buffer << 8 | u64::from(*input.next().unwrap_or(&0));
+                buffer = buffer << 8 | u128::from(*input.next().unwrap_or(&0));
                 available += 8;
             }
             available -= u32::from(bits);
-            let value = (buffer >> available) & max_value(bits);
+            let value = (buffer >> available) as u64 & max_value(bits);
             match o.len() {
                 1 => o[0] = value as u8,
                 2 => o.copy_from_slice(&(value as u16).to_ne_bytes()),
