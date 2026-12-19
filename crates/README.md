@@ -10,6 +10,7 @@ This directory contains the crates for libraries distributed within `zune-image`
 | zune-farbfeld | Farbfeld image decoder and encoder                                 |
 | zune-gif      | GIF decoding and encoding, including animated GIFs                 |
 | zune-tiff     | TIFF and BigTIFF decoding and encoding                             |
+| zune-c64      | Commodore 64 picture decoding (Koala Painter, Art Studio, Doodle)  |
 | zune-hdr      | HDR image decoder and encoder                                      |
 | zune-image    | Main image library, ties together most crates inside here          |
 | zune-inflate  | Deflate decoding and encoding                                      |

@@ -105,6 +105,7 @@ fn main() -> Result<(), ImageErrors> {
 | PNG, APNG               | zune-png         | zune-png                      | Yes       | Yes           |
 | GIF                     | zune-gif         | zune-gif                      | Yes       | Yes           |
 | TIFF, BigTIFF           | zune-tiff        | zune-tiff                     | -         | Yes           |
+| C64 (Koala, Art Studio, Doodle) [^3] | zune-c64 | -                  | -         | Yes           |
 | WebP                    | [image-webp]     | [image-webp] (lossless only)  | -         | -             |
 | JPEG XL                 | [jxl-oxide]      | zune-jpegxl (lossless only)   | Yes       | Yes [^2]      |
 | HEIC / HEIF             | zune-heic        | -                             | -         | Yes           |
@@ -127,6 +128,7 @@ written to memory, and every format marked `Yes` above is available; see
 
 [^1]: For the `zune-` crates in the row. Crates from other projects are marked `-`.
 [^2]: The encoder loses its threading support.
+[^3]: These files have no signature: only `Image::open` in zune-image recognises them, by their extension. zune-bin, the C API, Python and WebAssembly sniff the contents and cannot read them.
 
 ## Custom decoders
 
@@ -201,6 +203,7 @@ one. Registering a built-in format such as `ImageFormat::PNG` replaces its decod
 | [zune-png](crates/zune-png)              | PNG and APNG decoder and encoder                                           |
 | [zune-gif](crates/zune-gif)              | GIF decoder and encoder, with animation                                    |
 | [zune-tiff](crates/zune-tiff)            | TIFF and BigTIFF decoder and encoder                                       |
+| [zune-c64](crates/zune-c64)              | Commodore 64 picture decoder (Koala Painter, Art Studio, Doodle)           |
 | [zune-heic](crates/zune-heic)            | HEIC / HEIF decoder, with its own HEVC decoder                             |
 | [zune-jpegxl](crates/zune-jpegxl)        | Lossless JPEG XL encoder                                                   |
 | [zune-qoi](crates/zune-qoi)              | QOI decoder and encoder                                                    |
