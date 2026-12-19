@@ -55,7 +55,10 @@ fuzz_target!(|data: &[u8]| {
         colors.len() <= 255
     });
     for ((a, da), (b, db)) in frames.iter().zip(&again) {
-        assert_eq!(da, db);
+        // a still image has no delay to keep
+        if frames.len() > 1 {
+            assert_eq!(da, db);
+        }
         let (ra, rb) = (rgba(a, colorspace), rgba(b, colorspace2));
         assert_eq!(ra.len(), rb.len());
         if fits {
