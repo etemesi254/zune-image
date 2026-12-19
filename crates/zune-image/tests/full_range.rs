@@ -105,6 +105,14 @@ fn portable_maps() {
 }
 
 #[test]
+fn targa() {
+    // a top-down 2x1 true-colour image of 16 bit pixels, black and white
+    let header = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0, 16, 0x20];
+    let data = [&header[..], &[0x00, 0x00, 0xff, 0x7f]].concat();
+    check("16 bit tga", data, Eight, Some(5), EXACT);
+}
+
+#[test]
 fn saved_images() {
     for (format, depth, bits) in [
         (ImageFormat::JPEG, Eight, Some(8)),
@@ -114,6 +122,7 @@ fn saved_images() {
         (ImageFormat::PNG, Eight, Some(8)),
         (ImageFormat::PPM, Eight, Some(8)),
         (ImageFormat::TIFF, Eight, Some(8)),
+        (ImageFormat::TGA, Eight, Some(8)),
         (ImageFormat::Farbfeld, Sixteen, Some(16)),
         (ImageFormat::HDR, Float32, None),
         (ImageFormat::JPEG_XL, Float32, Some(8)),
