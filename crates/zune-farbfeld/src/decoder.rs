@@ -104,8 +104,9 @@ where
     }
     /// Decode data writing it into the buffer as native endian
     ///
-    /// It is an error if the sink buffer is smaller than
-    /// [`output_buffer_size()`](Self::output_buffer_size)
+    /// It is an error if the sink buffer has less than `width * height * 4`
+    /// samples, half of [`output_buffer_size()`](Self::output_buffer_size),
+    /// which is in bytes
     ///
     /// # Arguments
     /// - `sink`: The output buffer which we will fill with bytes
@@ -121,9 +122,11 @@ where
         if !self.decoded_headers {
             self.decode_headers()?;
         }
+        // samples have two bytes
         let expected_len = self
             .output_buffer_size()
-            .ok_or(FarbFeldErrors::Generic("Overflowed int"))?;
+            .ok_or(FarbFeldErrors::Generic("Overflowed int"))?
+            / 2;
 
         if sink.len() < expected_len {
             return Err(FarbFeldErrors::Generic("Too small output buffer size"));
