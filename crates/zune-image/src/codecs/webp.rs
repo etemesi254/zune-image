@@ -3,8 +3,11 @@
 //! Lossy and lossless WebP images are decoded; the encoder writes lossless WebP.
 //!
 //! An animated WebP decodes to an image with one frame per animation frame,
-//! each fully composited, with its delay in milliseconds. The encoder writes
-//! the first frame only.
+//! each fully composited, with its delay in milliseconds. An image with more
+//! than one frame is encoded as an animation: every frame covers the whole
+//! canvas, with its delay rounded to milliseconds and the loop count from
+//! [`ImageMetadata::loop_count`](crate::metadata::ImageMetadata::loop_count)
+//! (forever when it is `None`).
 #![cfg(feature = "webp")]
 
 use crate::prelude::*;
@@ -146,10 +149,8 @@ impl EncoderTrait for ZuneWebpImageEncoder {
         trace!("Starting webp encoder");
         // First make options
         let options = create_options_for_encoder(None, image);
-        let data = &image.to_u8()[0];
-        let mut output = Vec::with_capacity(data.len());
-
-        let mut encoder = WebPEncoder::new(&mut output);
+        #[allow(unused_mut)]
+        let mut exif_data = None;
 
         #[cfg(feature = "metadata")]
         {
@@ -166,7 +167,7 @@ impl EncoderTrait for ZuneWebpImageEncoder {
                     }
                     let result = writer.write(&mut inner_buff, false);
                     if result.is_ok() {
-                        encoder.set_exif_metadata(inner_buff.into_inner())
+                        exif_data = Some(inner_buff.into_inner());
                     } else {
                         warn!("Writing exif failed {:?}", result);
                     }
@@ -188,14 +189,22 @@ impl EncoderTrait for ZuneWebpImageEncoder {
                 ))
             }
         };
-        encoder
-            .encode(
-                data,
-                options.width() as u32,
-                options.height() as u32,
-                color_type
-            )
-            .map_err(|e| ImageErrors::EncodeErrors(ImgEncodeErrors::Generic(e.to_string())))?;
+        let (width, height) = (options.width() as u32, options.height() as u32);
+        let frames = image.to_u8();
+
+        let output = if frames.len() > 1 {
+            encode_animation(image, &frames, width, height, color_type, exif_data)?
+        } else {
+            let mut output = Vec::with_capacity(frames[0].len());
+            let mut encoder = WebPEncoder::new(&mut output);
+            if let Some(exif) = exif_data {
+                encoder.set_exif_metadata(exif);
+            }
+            encoder
+                .encode(&frames[0], width, height, color_type)
+                .map_err(encode_error)?;
+            output
+        };
 
         sink.write_all_bytes(output.as_ref())?;
         Ok(output.len())
@@ -217,6 +226,102 @@ impl EncoderTrait for ZuneWebpImageEncoder {
     fn default_depth(&self, depth: BitDepth) -> BitDepth {
         BitDepth::Eight
     }
+}
+
+/// An `image-webp` encoding error as an [`ImageErrors`]
+fn encode_error(e: image_webp::EncodingError) -> ImageErrors {
+    ImageErrors::EncodeErrors(ImgEncodeErrors::Generic(e.to_string()))
+}
+
+/// Encode `frames` as an animated, lossless WebP of `width` x `height`
+///
+/// `image-webp` encodes still images only, so each frame is encoded on its
+/// own and its `VP8L` chunk is moved into an `ANMF` chunk of the extended
+/// container.
+fn encode_animation(
+    image: &Image, frames: &[Vec<u8>], width: u32, height: u32, color_type: ColorType,
+    exif: Option<Vec<u8>>
+) -> Result<Vec<u8>, ImageErrors> {
+    // canvas and frame sizes are stored minus one; the encoder options
+    // already reject a size of 0
+    let size_minus_one = |n: u32| (n - 1).to_le_bytes();
+    let (w, h) = (size_minus_one(width), size_minus_one(height));
+
+    // the RIFF header, its size filled in at the end
+    let mut body = b"RIFF\0\0\0\0WEBP".to_vec();
+
+    let mut flags = 1 << 1; // animation
+    if matches!(color_type, ColorType::Rgba8 | ColorType::La8) {
+        flags |= 1 << 4;
+    }
+    if exif.is_some() {
+        flags |= 1 << 3;
+    }
+    let mut vp8x = vec![flags, 0, 0, 0];
+    vp8x.extend_from_slice(&w[..3]);
+    vp8x.extend_from_slice(&h[..3]);
+    write_chunk(&mut body, b"VP8X", &vp8x);
+
+    // a transparent background, then the loop count, 0 meaning forever
+    let loop_count = image.metadata.loop_count().unwrap_or(0);
+    let mut anim = vec![0; 4];
+    anim.extend_from_slice(&(loop_count.min(u32::from(u16::MAX)) as u16).to_le_bytes());
+    write_chunk(&mut body, b"ANIM", &anim);
+
+    for (frame, data) in image.frames_ref().iter().zip(frames) {
+        let mut still = Vec::new();
+        WebPEncoder::new(&mut still)
+            .encode(data, width, height, color_type)
+            .map_err(encode_error)?;
+        // without metadata the encoder writes RIFF, its size and WEBP, then
+        // the VP8L chunk alone
+        let image_chunk = &still[12..];
+
+        // at offset 0, 0, then the frame size, duration and flags
+        let mut anmf = vec![0; 6];
+        anmf.extend_from_slice(&w[..3]);
+        anmf.extend_from_slice(&h[..3]);
+        anmf.extend_from_slice(
+            &webp_duration(frame.numerator, frame.denominator).to_le_bytes()[..3]
+        );
+        // don't blend with the frame before, keep it in place
+        anmf.push(1 << 1);
+        anmf.extend_from_slice(image_chunk);
+        write_chunk(&mut body, b"ANMF", &anmf);
+    }
+
+    if let Some(exif) = exif {
+        write_chunk(&mut body, b"EXIF", &exif);
+    }
+
+    // the size counts everything after itself
+    let riff_size = u32::try_from(body.len() - 8).map_err(|_| {
+        ImageErrors::EncodeErrors(ImgEncodeErrors::Generic(
+            "Animated WebP is larger than the 4 GiB a RIFF file can hold".into()
+        ))
+    })?;
+    body[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    Ok(body)
+}
+
+/// Append a RIFF chunk of type `fourcc` holding `data`, padded to an even size
+fn write_chunk(out: &mut Vec<u8>, fourcc: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(fourcc);
+    // a size cut off here makes the whole file too large, which is rejected
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+/// A frame delay of `numerator / denominator` seconds in the milliseconds WebP
+/// stores, rounded and capped at 24 bits. A denominator of 0 is treated as
+/// 1000.
+fn webp_duration(numerator: usize, denominator: usize) -> u32 {
+    let denominator = if denominator == 0 { 1000 } else { denominator } as u128;
+    let milliseconds = (numerator as u128 * 1000 + denominator / 2) / denominator;
+    milliseconds.min(0xFF_FFFF) as u32
 }
 
 impl<T> DecodeInto for ZuneWebpDecoder<T>
@@ -245,8 +350,8 @@ where
 mod tests {
     use std::io::Cursor;
 
-    use super::ZuneWebpDecoder;
-    use crate::traits::DecoderTrait;
+    use super::{webp_duration, ZuneWebpDecoder, ZuneWebpImageEncoder};
+    use crate::traits::{DecoderTrait, EncoderTrait};
 
     #[test]
     fn all_frames_of_an_animation_are_decoded() {
@@ -272,6 +377,40 @@ mod tests {
             }
         }
         assert!(decoder.decode().unwrap() == image);
+    }
+
+    #[test]
+    fn an_animation_survives_a_round_trip() {
+        let data: &[u8] = include_bytes!("../../../../test-images/webp/anim_5f.webp");
+        let image = ZuneWebpDecoder::new(Cursor::new(data))
+            .unwrap()
+            .decode()
+            .unwrap();
+
+        let mut encoded = Vec::new();
+        ZuneWebpImageEncoder::new()
+            .encode(&image, &mut encoded)
+            .unwrap();
+        let decoded = ZuneWebpDecoder::new(Cursor::new(encoded))
+            .unwrap()
+            .decode()
+            .unwrap();
+
+        assert_eq!(decoded.dimensions(), image.dimensions());
+        assert_eq!(decoded.metadata().loop_count(), Some(3));
+        assert_eq!(decoded.frames_len(), image.frames_len());
+        for (a, b) in image.frames_ref().iter().zip(decoded.frames_ref()) {
+            assert_eq!((a.numerator, a.denominator), (b.numerator, b.denominator));
+            assert_eq!(a.flatten::<u8>(), b.flatten::<u8>());
+        }
+    }
+
+    #[test]
+    fn delays_are_rounded_to_milliseconds() {
+        assert_eq!(webp_duration(1, 30), 33);
+        assert_eq!(webp_duration(7, 100), 70);
+        assert_eq!(webp_duration(5, 0), 5);
+        assert_eq!(webp_duration(usize::MAX, 1), 0xFF_FFFF);
     }
 
     #[test]
