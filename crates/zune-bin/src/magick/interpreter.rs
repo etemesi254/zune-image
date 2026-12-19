@@ -646,7 +646,7 @@ impl Interpreter {
 
 const FORMAT_PREFIXES: &[&str] = &[
     "png", "jpg", "jpeg", "jxl", "qoi", "ppm", "pgm", "pbm", "pam", "pfm", "bmp", "hdr", "ff",
-    "farbfeld", "psd", "gif", "heic", "heif", "webp",
+    "farbfeld", "psd", "gif", "heic", "heif", "webp", "tif", "tiff",
 ];
 
 fn is_format_prefix(prefix: &str) -> bool {
@@ -1193,7 +1193,7 @@ fn parse_color_matrix(arg: &str) -> Res<ColorMatrix> {
 fn operator(
     image: &mut Image, name: &str, plus: bool, arg: &str, args: &[String], settings: &Settings,
 ) -> Res {
-    let max_value = f64::from(image.depth().max_value());
+    let max_value = f64::from(image.depth().white_level());
     let max_value = if image.depth().bit_type() == BitType::F32 { 1.0 } else { max_value };
 
     match name {

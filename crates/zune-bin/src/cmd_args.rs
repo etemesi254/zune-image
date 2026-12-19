@@ -66,6 +66,7 @@ impl ValueEnum for CmdImageFormats {
             Self::Format(ImageFormat::QOI),
             Self::Format(ImageFormat::WEBP),
             Self::Format(ImageFormat::GIF),
+            Self::Format(ImageFormat::TIFF),
         ]
     }
 
@@ -81,6 +82,7 @@ impl ValueEnum for CmdImageFormats {
                 ImageFormat::HDR => Some(PossibleValue::new("hdr")),
                 ImageFormat::WEBP => Some(PossibleValue::new("webp")),
                 ImageFormat::GIF => Some(PossibleValue::new("gif")),
+                ImageFormat::TIFF => Some(PossibleValue::new("tiff").alias("tif")),
                 _ => None,
             },
         }

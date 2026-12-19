@@ -82,6 +82,7 @@ format of an output comes from its extension.
 | JPEG         |  ✓   |   ✓   | `.jpg`, `.jpeg`                        |
 | PNG          |  ✓   |   ✓   | `.png`                                 |
 | GIF          |  ✓   |   ✓   | `.gif`                                 |
+| TIFF         |  ✓   |   ✓   | `.tif`, `.tiff`                        |
 | WebP         |  ✓   |   ✓   | `.webp`                                |
 | JPEG XL      |  ✓   |   ✓   | `.jxl`                                 |
 | QOI          |  ✓   |   ✓   | `.qoi`                                 |
@@ -200,7 +201,7 @@ Images combined this way must have the same depth and colorspace.
 
 - The output format comes from the file extension (see [Formats](#formats)).
 - `-o -` writes to standard output; give the format with `--output-format`
-  (`jpeg`, `png`, `gif`, `webp`, `jxl`, `qoi`, `ppm`, `farbfeld` or `hdr`).
+  (`jpeg`, `png`, `gif`, `tiff`, `webp`, `jxl`, `qoi`, `ppm`, `farbfeld` or `hdr`).
 - `-o` can be given more than once to write the same result in several formats.
 - Each output holds one image: if several images are still on the stack, combine
   them first (for example with `--append`).

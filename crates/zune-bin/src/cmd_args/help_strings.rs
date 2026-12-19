@@ -251,7 +251,7 @@ Higher values result in smaller file sizes but take longer to encode.
 
 PNG reads it like a zlib level: 0 stores the data uncompressed, 1-2 are the
 fastest, 3 is fast, 4-6 balance speed and size (4 is the default) and 7 and
-above compress hardest. JPEG XL and GIF also use it.
+above compress hardest. JPEG XL, GIF and TIFF also use it.
 
 USAGE EXAMPLES:
   --effort 9";
