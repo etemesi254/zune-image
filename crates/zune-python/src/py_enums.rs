@@ -53,6 +53,7 @@ pub enum ImageFormat {
     HEIC,
     JPEG_2000,
     GIF,
+    TIFF,
     Unknown
 }
 
@@ -72,6 +73,7 @@ impl ImageFormat {
             ImageFormat::HEIC => ZImageFormat::HEIC,
             ImageFormat::JPEG_2000 => ZImageFormat::JPEG_2000,
             ImageFormat::GIF => ZImageFormat::GIF,
+            ImageFormat::TIFF => ZImageFormat::TIFF,
             ImageFormat::Unknown => ZImageFormat::Unknown
         }
     }
@@ -109,6 +111,7 @@ impl From<ZImageFormat> for ImageFormat {
             ZImageFormat::HEIC => ImageFormat::HEIC,
             ZImageFormat::JPEG_2000 => ImageFormat::JPEG_2000,
             ZImageFormat::GIF => ImageFormat::GIF,
+            ZImageFormat::TIFF => ImageFormat::TIFF,
             _ => ImageFormat::Unknown
         }
     }
