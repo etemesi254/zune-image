@@ -326,9 +326,7 @@ pub fn finish_ctu(
         // Section 7.3.8.1: end_of_sub_stream_one_bit
         let eoss_bit = ctx.cabac.decode_terminate();
         if eoss_bit == 0 {
-            // debug assert for tracing makes it easier to step into function
-            // the return looses the context
-            debug_assert!(false, "ERROR: end_of_sub_stream_one_bit was 0!");
+            // corrupt streams reach this, so it is an error, not an assertion
             return Err(NalError::Generic(
                 "end_of_sub_stream_one_bit was 0!".to_string()
             ));
