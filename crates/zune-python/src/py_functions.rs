@@ -106,7 +106,7 @@ fn decode_result(
 /// - Qoi: Always supported
 /// - HDR: Always supported
 /// - JXL: Always supported,output is in f32 between, Library for decoding is  https://github.com/tirr-c/jxl-oxide
-/// - WEBP, HEIC and JPEG 2000: Supported, decoded through `Image.open` (first frame only)
+/// - WEBP, HEIC, JPEG 2000 and TIFF: Supported, decoded through `Image.open` (first frame only)
 ///
 /// # Animated images
 /// - Animated PNG (APNG): The decoder will only decode the first frame
@@ -379,7 +379,7 @@ pub fn imread(py: Python<'_>, file: String) -> PyResult<Bound<'_, PyAny>> {
                         Ok(arr.into_any())
                     }
                 }
-                ImageFormat::WEBP | ImageFormat::HEIC | ImageFormat::JPEG_2000 => {
+                ImageFormat::WEBP | ImageFormat::HEIC | ImageFormat::JPEG_2000 | ImageFormat::TIFF => {
                     // no direct path to numpy: decode the image, keep the first frame
                     let image = crate::py_image::decode_image(&bytes)?;
                     let arr = image.to_numpy(py)?;
