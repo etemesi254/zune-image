@@ -507,6 +507,21 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 remaining.fill(128);
                             }
                         }
+                        if let McuDecodeOutput::Scanlines(scanlines) = output {
+                            if has_delayed_rows {
+                                let mut stripe_written = 0;
+                                self.flush_delayed_rows(
+                                    scanlines.pixels,
+                                    scanlines.stride,
+                                    width,
+                                    padded_width,
+                                    &mut stripe_written,
+                                    upsampler_scratch_space
+                                )?;
+                                scanlines.rows_written = stripe_written / scanlines.stride;
+                            }
+                            scanlines.source_complete = true;
+                        }
                         return Ok(());
                     }
                     break 'sos;
@@ -628,13 +643,15 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 let pull_stripe = output.requested_output_stripe().is_some();
                 let past_end = stream.consumed_past_end();
                 let eof_is_error = self.scan_eof_is_error();
+                let growing_pull_stripe =
+                    pull_stripe && (eof_is_error || !self.scanline_input_complete());
                 let overread_rejected =
-                    stream.overread_by() > 0 && (eof_is_error || pull_stripe);
+                    stream.overread_by() > 0 && (eof_is_error || growing_pull_stripe);
                 let rollback_row = match &terminate_result {
                     Err(error) => !error.is_recoverable_eof() || eof_is_error,
                     Ok(_) if past_end => eof_is_error,
                     Ok(terminate) => overread_rejected
-                        || (pull_stripe && matches!(terminate, McuContinuation::Terminate(_)))
+                        || (growing_pull_stripe && matches!(terminate, McuContinuation::Terminate(_)))
                 };
                 if rollback_row {
                     for (index, range) in backed_up.into_iter().enumerate() {
@@ -694,7 +711,34 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 McuDecodeOutput::RawPlanes(raw_planes) => {
                                     self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
                                 }
-                                McuDecodeOutput::Scanlines(_) => return Err(e),
+                                McuDecodeOutput::Scanlines(scanlines) => {
+                                    let mut stripe_written = 0;
+                                    if !stream.consumed_past_end() {
+                                        self.post_process(
+                                            scanlines.pixels,
+                                            scanlines.stride,
+                                            i,
+                                            mcu_height,
+                                            width,
+                                            padded_width,
+                                            &mut stripe_written,
+                                            upsampler_scratch_space,
+                                        )?;
+                                        has_delayed_rows = i + 1 < mcu_height;
+                                    }
+                                    if has_delayed_rows {
+                                        self.flush_delayed_rows(
+                                            scanlines.pixels,
+                                            scanlines.stride,
+                                            width,
+                                            padded_width,
+                                            &mut stripe_written,
+                                            upsampler_scratch_space,
+                                        )?;
+                                    }
+                                    scanlines.rows_written = stripe_written / scanlines.stride;
+                                    scanlines.source_complete = true;
+                                }
                                 McuDecodeOutput::Scaled(_) => {},
                             }
                         } else {
@@ -749,18 +793,38 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 remaining.fill(128);
                             }
                         }
+                        if let McuDecodeOutput::Scanlines(scanlines) = output {
+                            if has_delayed_rows {
+                                let mut stripe_written = 0;
+                                self.flush_delayed_rows(
+                                    scanlines.pixels,
+                                    scanlines.stride,
+                                    width,
+                                    padded_width,
+                                    &mut stripe_written,
+                                    upsampler_scratch_space
+                                )?;
+                                scanlines.rows_written = stripe_written / scanlines.stride;
+                            }
+                            scanlines.source_complete = true;
+                        }
                         return Ok(());
                     }
                     break 'sos;
                 }
 
-                // Neither a pull request nor the stable packed prefix may
+                // Neither a growing pull request nor the stable packed prefix may
                 // publish a row assembled after exhausting growing input.
                 if overread_rejected {
                     return Err(DecodeErrors::ExhaustedData);
                 }
-                if pull_stripe {
+                if growing_pull_stripe {
                     if let McuContinuation::Terminate(reason) = &terminate {
+                        if matches!(output, McuDecodeOutput::Scanlines(_))
+                            && !self.options.strict_mode()
+                        {
+                            return Err(DecodeErrors::ExhaustedData);
+                        }
                         return Err(reason.raw_error());
                     }
                 }
@@ -852,6 +916,19 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 &mut stripe_written,
                                 upsampler_scratch_space,
                             )?;
+                            if matches!(terminate, McuContinuation::Terminate(_)) {
+                                if i + 1 < mcu_height {
+                                    self.flush_delayed_rows(
+                                        scanlines.pixels,
+                                        scanlines.stride,
+                                        width,
+                                        padded_width,
+                                        &mut stripe_written,
+                                        upsampler_scratch_space
+                                    )?;
+                                }
+                                scanlines.source_complete = true;
+                            }
                             scanlines.rows_written = stripe_written / scanlines.stride;
                         }
                     }
@@ -1416,6 +1493,29 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
     }
 
+    #[cold]
+    fn neutralize_remaining_mcu_columns<const SAMPLED: bool>(
+        &mut self, z_scans: &[usize], start_col: usize
+    ) -> Result<(), DecodeErrors> {
+        for &component in z_scans {
+            let component = &mut self.components[component];
+            if !component.needed {
+                continue;
+            }
+            let h_step = if SAMPLED { component.horizontal_sample } else { 1 };
+            let first = start_col
+                .checked_mul(h_step)
+                .and_then(|column| column.checked_mul(8))
+                .ok_or(DecodeErrors::FormatStatic("Missing MCU position overflow"))?;
+            for row in component.raw_coeff.chunks_exact_mut(component.width_stride) {
+                row.get_mut(first..)
+                    .ok_or(DecodeErrors::FormatStatic("Invalid missing MCU geometry"))?
+                    .fill(128);
+            }
+        }
+        Ok(())
+    }
+
     // Inline-never ensures we do get this function optimize on its own, into two different
     // versions, without the optimizer tripping up over the complexity that comes with the
     // constant folding. And constant folding is quite important for performance here as
@@ -1540,18 +1640,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             for j in start_col..scan_du_width {
                 stream.begin_mcu();
                 if !self.dnl_image && stream.remaining_mcus_are_neutral() {
-                    for &component in z_scans {
-                        let component = &mut self.components[component];
-                        let first = j
-                            .checked_mul(component.horizontal_sample)
-                            .and_then(|column| column.checked_mul(8))
-                            .ok_or(DecodeErrors::FormatStatic("Missing MCU position overflow"))?;
-                        for row in component.raw_coeff.chunks_exact_mut(component.width_stride) {
-                            row.get_mut(first..)
-                                .ok_or(DecodeErrors::FormatStatic("Invalid missing MCU geometry"))?
-                                .fill(128);
-                        }
-                    }
+                    self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
                     break;
                 }
                 for blk in fast_blocks {
@@ -1612,6 +1701,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     Err(err)
                                 } else {
                                     error!("{}", err);
+                                    self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
                                     Ok(McuContinuation::Terminate(
                                         TerminationReason::CorruptEntropy
                                     ))
@@ -1712,18 +1802,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 && context.scaled.is_none()
                 && stream.remaining_mcus_are_neutral()
             {
-                for &component in z_scans {
-                    let component = &mut self.components[component];
-                    if !component.needed {
-                        continue;
-                    }
-                    let first = j.checked_mul(component.horizontal_sample)
-                        .and_then(|column| column.checked_mul(8))
-                        .ok_or(DecodeErrors::FormatStatic("Missing MCU position overflow"))?;
-                    for row in component.raw_coeff.chunks_exact_mut(component.width_stride) {
-                        row.get_mut(first..).ok_or(DecodeErrors::FormatStatic("Invalid missing MCU geometry"))?.fill(128);
-                    }
-                }
+                self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
                 break;
             }
             // iterate over components
@@ -1839,6 +1918,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                 Err(err)
                             } else {
                                 error!("{}", err);
+                                if !PROGRESSIVE && context.scaled.is_none() {
+                                    self.neutralize_remaining_mcu_columns::<SAMPLED>(z_scans, j)?;
+                                }
                                 Ok(McuContinuation::Terminate(
                                     TerminationReason::CorruptEntropy,
                                 ))
