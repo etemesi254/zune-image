@@ -17,6 +17,9 @@ libheif = ["dep:libheif-rs"]
 libheif-rs = { version = "2.6", default-features = false, features = ["v1_17"], optional = true }
 
 [dev-dependencies]
+# TIFF benchmarks
+zune-tiff = { path = "../crates/zune-tiff" }
+tiff = "0.11.3"
 # GIF benchmarks
 zune-gif = { path = "../crates/zune-gif" }
 gif = "0.14"
@@ -78,6 +81,10 @@ harness = false
 
 [[bench]]
 name = "decode_png"
+harness = false
+
+[[bench]]
+name = "tiff"
 harness = false
 
 [[bench]]
