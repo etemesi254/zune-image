@@ -1,0 +1,32 @@
+name: Fuzz C64
+
+on:
+  push:
+    branches: [ "main","dev" ]
+    paths:
+      - 'crates/zune-c64/**'
+  schedule:
+    - cron: '0 0 * * *'
+  pull_request:
+    branches: [ "main" ,"dev" ]
+    paths:
+      - 'crates/zune-c64/**'
+
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install
+        run: cargo install cargo-fuzz
+
+      - name: C64 Fuzz testing.
+        run: cargo +nightly fuzz run --fuzz-dir crates/zune-c64/fuzz decode_buffer test-images/c64/ -j2 -- -timeout=10s -max_total_time=60
