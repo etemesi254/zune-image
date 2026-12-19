@@ -270,7 +270,7 @@ Methods that zune has no operation for throw an error that says so:
 | WebP                             | ✅             | lossless only | `effort`                                                    |
 | JPEG XL                          | ✅             | lossless only | `effort`                                                    |
 | HEIF/HEIC, JPEG 2000, BMP, PSD   | ✅             | ✗             |                                                             |
-| QOI, PPM, Farbfeld, Radiance HDR | ✅             | ✅             |                                                             |
+| QOI, PPM, Farbfeld, HDR, TGA     | ✅             | ✅             |                                                             |
 | raw pixels                       | ✅             | ✅             | `depth`: `uchar`, `ushort`, `float`                         |
 
 When no format is chosen, the output format is the input's if zune can write
