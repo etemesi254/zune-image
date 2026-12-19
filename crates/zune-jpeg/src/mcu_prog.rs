@@ -35,6 +35,44 @@ fn progressive_input_available<B: BitStream>(stream: &B) -> bool {
     usize::from(stream.bits_left()) >= stream.overread_by().saturating_mul(8)
 }
 
+fn progressive_coefficient_count(
+    mcu_width: usize, mcu_height: usize, horizontal_sample: usize, vertical_sample: usize
+) -> Result<usize, DecodeErrors> {
+    let len = mcu_width
+        .checked_mul(vertical_sample)
+        .and_then(|len| len.checked_mul(horizontal_sample))
+        .and_then(|len| len.checked_mul(mcu_height))
+        .and_then(|len| len.checked_mul(DCT_BLOCK))
+        .ok_or(DecodeErrors::FormatStatic(
+            "Progressive coefficient buffer size overflow"
+        ))?;
+    // Vec's byte extent, including alignment, must fit in isize as well as usize.
+    core::alloc::Layout::array::<i16>(len)
+        .map_err(|_| DecodeErrors::FormatStatic("Progressive coefficient buffer size overflow"))?;
+    Ok(len)
+}
+
+fn prepare_progressive_coefficients(
+    buffer: &mut Vec<i16>, mcu_width: usize, mcu_height: usize, horizontal_sample: usize,
+    vertical_sample: usize, reinitialize: bool
+) -> Result<(), DecodeErrors> {
+    let len =
+        progressive_coefficient_count(mcu_width, mcu_height, horizontal_sample, vertical_sample)?;
+    if buffer.len() != len {
+        // Reserve before clearing so failure preserves the previous coefficients.
+        buffer
+            .try_reserve_exact(len.saturating_sub(buffer.len()))
+            .map_err(|_| {
+                DecodeErrors::FormatStatic("Could not allocate progressive coefficient buffer")
+            })?;
+        buffer.clear();
+        buffer.resize(len, 0);
+    } else if reinitialize {
+        buffer.fill(0);
+    }
+    Ok(())
+}
+
 /// Libjpeg's progressive block smoothing, applied only to the IDCT workspace.
 /// Estimated coefficients must never enter the scan buffers used by refinement
 /// or retry. Precision is in zigzag order; quantization is in natural order.
@@ -253,7 +291,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     ) -> Result<(), DecodeErrors> {
         setup_component_params(self)?;
         let mut mcu_height;
-        let mut mcu_width;
+        let mcu_width;
 
         if self.input_colorspace == ColorSpace::Luma && self.is_interleaved {
             warn!("Grayscale image with down-sampled component, resetting component details");
@@ -285,12 +323,14 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             //
             // set coeff to be 2 to ensure that we increment two rows
             // for every mcu processed also
-            mcu_height *= self.v_max;
-            mcu_height /= self.h_max;
+            mcu_height = mcu_height
+                .checked_mul(self.v_max)
+                .map(|height| height / self.h_max)
+                .ok_or(DecodeErrors::FormatStatic(
+                    "Progressive coefficient buffer size overflow"
+                ))?;
             self.coeff = 2;
         }
-
-        mcu_width *= 64;
 
         if self.progressive_scan_checkpoint().is_none() {
             self.progressive_completed_scans = 0;
@@ -302,14 +342,16 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 component.progressive_dc_seen = false;
             }
         }
+        let reinitialize = self.progressive_completed_scans == 0;
         for (i, comp) in self.components.iter().enumerate() {
-            let len = mcu_width * comp.vertical_sample * comp.horizontal_sample * mcu_height;
-            if block[i].len() != len {
-                block[i].clear();
-                block[i].resize(len, 0);
-            } else if self.progressive_completed_scans == 0 {
-                block[i].fill(0);
-            }
+            prepare_progressive_coefficients(
+                &mut block[i],
+                mcu_width,
+                mcu_height,
+                comp.horizontal_sample,
+                comp.vertical_sample,
+                reinitialize
+            )?;
         }
 
         let mut stream = B::new_progressive(self.succ_low, self.spec_start, self.spec_end);
@@ -481,6 +523,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             }
 
             if fine_resume.is_none() {
+                scan_block[idx]
+                    .try_reserve_exact(block[idx].len().saturating_sub(scan_block[idx].len()))
+                    .map_err(|_| {
+                        DecodeErrors::FormatStatic("Could not allocate progressive scan buffer")
+                    })?;
                 scan_block[idx].clear();
                 scan_block[idx].extend_from_slice(&block[idx]);
             } else if scan_block[idx].len() != block[idx].len() {
@@ -2702,5 +2749,51 @@ mod tests {
         ]);
         let mut decoder = JpegDecoder::new(data);
         decoder.decode().unwrap();
+    }
+
+    #[test]
+    fn progressive_coefficient_count_checks_overflow_and_isize_limit() {
+        assert_eq!(
+            super::progressive_coefficient_count(2, 3, 2, 4).unwrap(),
+            2 * 3 * 2 * 4 * super::DCT_BLOCK
+        );
+        assert!(super::progressive_coefficient_count(usize::MAX, 2, 1, 1).is_err());
+
+        let max_mcus = (isize::MAX as usize) / (super::DCT_BLOCK * core::mem::size_of::<i16>());
+        assert_eq!(
+            super::progressive_coefficient_count(max_mcus, 1, 1, 1).unwrap(),
+            max_mcus * super::DCT_BLOCK
+        );
+        let mut buffer = vec![7; super::DCT_BLOCK];
+        let capacity = buffer.capacity();
+        assert!(super::prepare_progressive_coefficients(
+            &mut buffer,
+            max_mcus + 1,
+            1,
+            1,
+            1,
+            true
+        )
+        .is_err());
+        assert_eq!(buffer, [7; super::DCT_BLOCK]);
+        assert_eq!(buffer.capacity(), capacity);
+    }
+
+    #[test]
+    fn progressive_coefficients_preserve_retries_and_reinitialize_fresh_decode() {
+        let mut buffer = vec![7; super::DCT_BLOCK];
+        let capacity = buffer.capacity();
+        super::prepare_progressive_coefficients(&mut buffer, 1, 1, 1, 1, false).unwrap();
+        assert_eq!(buffer, [7; super::DCT_BLOCK]);
+        assert_eq!(buffer.capacity(), capacity);
+
+        super::prepare_progressive_coefficients(&mut buffer, 1, 1, 1, 1, true).unwrap();
+        assert_eq!(buffer, [0; super::DCT_BLOCK]);
+        assert_eq!(buffer.capacity(), capacity);
+
+        buffer.fill(7);
+        super::prepare_progressive_coefficients(&mut buffer, 2, 1, 1, 1, false).unwrap();
+        assert_eq!(buffer, [0; 2 * super::DCT_BLOCK]);
+        assert!(buffer.capacity() >= 2 * super::DCT_BLOCK);
     }
 }
