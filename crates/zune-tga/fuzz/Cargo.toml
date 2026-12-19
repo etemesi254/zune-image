@@ -1,0 +1,26 @@
+[package]
+name = "zune-tga-fuzz"
+version = "0.0.0"
+rust-version = "1.87.0"
+authors = ["Automatically generated"]
+publish = false
+edition = "2018"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.zune-tga]
+path = ".."
+
+# Prevent this from interfering with workspaces
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "decode_buffer"
+path = "fuzz_targets/decode_buffer.rs"
+test = false
+doc = false
