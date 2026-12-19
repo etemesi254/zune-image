@@ -426,7 +426,7 @@ export interface TiffOptions { effort?: number; force?: boolean }
 export interface GifOptions { effort?: number; dither?: number; loop?: number; delay?: number | number[]; colours?: number; colors?: number; reuse?: boolean; progressive?: boolean; force?: boolean }
 export interface JxlOptions { quality?: number; distance?: number; lossless?: boolean; effort?: number; loop?: number; delay?: number | number[]; force?: boolean }
 export interface RawOutputOptions { depth?: "uchar" | "ushort" | "float" }
-export type FormatName = "jpeg" | "jpg" | "png" | "webp" | "gif" | "tiff" | "jxl" | "qoi" | "ppm" | "bmp" | "hdr" | "farbfeld" | "raw";
+export type FormatName = "jpeg" | "jpg" | "png" | "webp" | "gif" | "tiff" | "tga" | "jxl" | "qoi" | "ppm" | "bmp" | "hdr" | "farbfeld" | "raw";
 export type FormatOptions = JpegOptions & PngOptions & WebpOptions & GifOptions & TiffOptions & JxlOptions & RawOutputOptions;
 
 export interface OutputInfo {
