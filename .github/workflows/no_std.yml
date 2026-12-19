@@ -44,6 +44,8 @@ jobs:
       - run: cargo build -p zune-isobmff    --target ${{ matrix.target }} --no-default-features
       - run: cargo build -p zune-heic       --target ${{ matrix.target }} --no-default-features
       - run: cargo build -p zune-gif        --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-tiff       --target ${{ matrix.target }} --no-default-features
+      - run: cargo build -p zune-tiff       --target ${{ matrix.target }} --no-default-features --features jpeg
       - run: cargo build -p zune-hdr        --target ${{ matrix.target }} --no-default-features
       - run: cargo build -p zune-jpegxl     --target ${{ matrix.target }} --no-default-features
       - run: cargo build -p zune-image      --target ${{ matrix.target }} --no-default-features
