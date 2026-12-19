@@ -23,6 +23,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 pub use jxl_oxide;
+use jxl_oxide::image::BitDepth as JxlBitDepth;
 use jxl_oxide::{JxlImage, PixelFormat, RenderResult};
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::bytestream::ZByteWriterTrait;
@@ -295,6 +296,10 @@ impl DecoderTrait for JxlDecoder {
         let (width, height) = self.dimensions().unwrap();
 
         let icc = self.inner.rendered_icc();
+        let source_bits = match self.inner.image_header().metadata.bit_depth {
+            JxlBitDepth::IntegerSample { bits_per_sample } => u8::try_from(bits_per_sample).ok(),
+            JxlBitDepth::FloatSample { .. } => None
+        };
         let metadata = ImageMetadata {
             format: Some(ImageFormat::JPEG_XL),
             colorspace: color,
@@ -302,6 +307,7 @@ impl DecoderTrait for JxlDecoder {
             width: width,
             height: height,
             icc_chunk: Some(icc),
+            source_bits,
             ..Default::default()
         };
 

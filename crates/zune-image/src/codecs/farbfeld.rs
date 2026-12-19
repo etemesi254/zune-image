@@ -36,6 +36,7 @@ where
         let mut image = Image::from_u16(&pixels, width, height, colorspace);
 
         image.metadata.format = Some(ImageFormat::Farbfeld);
+        image.metadata.source_bits = Some(16);
 
         Ok(image)
     }
@@ -69,6 +70,7 @@ where
             depth: depth,
             width: width,
             height: height,
+            source_bits: Some(16),
             ..Default::default()
         };
 

@@ -94,6 +94,12 @@ impl EncoderTrait for PPMEncoder {
     }
 }
 
+/// Bits needed for the samples of a file, e.g. 10 for a maximum of 1023
+fn source_bits<T: ZByteReaderTrait>(decoder: &PPMDecoder<T>) -> Option<u8> {
+    let max_value = decoder.max_value()?;
+    Some((u16::BITS - max_value.leading_zeros()) as u8)
+}
+
 impl<T> DecoderTrait for PPMDecoder<T>
 where
     T: ZByteReaderTrait
@@ -114,6 +120,7 @@ where
 
         // set metadata details
         image.metadata.format = Some(ImageFormat::PPM);
+        image.metadata.source_bits = source_bits(self);
 
         Ok(image)
     }
@@ -143,6 +150,7 @@ where
             depth: depth,
             width: width,
             height: height,
+            source_bits: source_bits(self),
             ..Default::default()
         };
 

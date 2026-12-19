@@ -81,6 +81,8 @@ pub struct ImageMetadata {
     pub(crate) gain_map_image: Option<GainMapImage>,
     /// How many times an animation plays, 0 for forever
     pub(crate) loop_count: Option<u32>,
+    /// Bits a sample had in the file
+    pub(crate) source_bits: Option<u8>,
 }
 
 impl Default for ImageMetadata {
@@ -103,6 +105,7 @@ impl Default for ImageMetadata {
             max_cll: None,
             gain_map_image: None,
             loop_count: None,
+            source_bits: None,
         }
     }
 }
@@ -121,6 +124,22 @@ impl ImageMetadata {
     /// [`loop_count`](Self::loop_count).
     pub fn set_loop_count(&mut self, loop_count: Option<u32>) {
         self.loop_count = loop_count;
+    }
+
+    /// How many bits the samples had in the file the image was read from, such
+    /// as 10 or 12. `None` if they were floats or the decoder doesn't know.
+    ///
+    /// Samples always use the full range of [`depth`](Self::depth), whatever
+    /// this is, and operations don't change it. It is a hint for choosing the
+    /// precision to save an image with.
+    pub const fn source_bits(&self) -> Option<u8> {
+        self.source_bits
+    }
+
+    /// Set how many bits the samples had. See
+    /// [`source_bits`](Self::source_bits).
+    pub fn set_source_bits(&mut self, source_bits: Option<u8>) {
+        self.source_bits = source_bits;
     }
 
     /// Return the exif metadata of an image or none if it
@@ -201,7 +220,7 @@ impl ImageMetadata {
         self.depth
     }
     /// Set the image bit depth
-    pub fn set_depth(&mut self, depth: BitDepth) {
+    pub (crate) fn set_depth(&mut self, depth: BitDepth) {
         self.depth = depth;
     }
     /// Set the default gamma for this image

@@ -1,12 +1,16 @@
 //! WebP decoding and encoding support, via [image-webp](image_webp)
 //!
 //! Lossy and lossless WebP images are decoded; the encoder writes lossless WebP.
+//!
+//! An animated WebP decodes to an image with one frame per animation frame,
+//! each fully composited, with its delay in milliseconds. The encoder writes
+//! the first frame only.
 #![cfg(feature = "webp")]
 
 use crate::prelude::*;
 use std::io::{BufRead, Seek, Write};
 
-use image_webp::{ColorType, DecodingError, WebPEncoder};
+use image_webp::{ColorType, DecodingError, LoopCount, WebPEncoder};
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait};
 use zune_core::colorspace::ColorSpace;
@@ -14,6 +18,7 @@ use zune_core::log::{trace, warn};
 
 use crate::codecs::{create_options_for_encoder, ImageFormat};
 use crate::errors::{ImageErrors, ImgEncodeErrors};
+use crate::frame::Frame;
 use crate::image::Image;
 use crate::metadata::{AlphaState, ImageMetadata};
 use crate::traits::{DecodeInto, DecoderTrait, EncoderTrait};
@@ -35,19 +40,46 @@ impl<T: BufRead + Seek> ZuneWebpDecoder<T> {
 }
 impl<T: BufRead + Seek> DecoderTrait for ZuneWebpDecoder<T> {
     fn decode(&mut self) -> Result<Image, ImageErrors> {
-        let (w, h) = self.dimensions().expect("Failed to determine dimensions");
+        let metadata = self.read_headers()?.unwrap();
+        let (w, h) = metadata.dimensions();
+        let colorspace = metadata.colorspace();
         let mut raw_pixels = vec![
             0_u8;
             self.inner
                 .output_buffer_size()
                 .expect("Max output size greater than usize max")
         ];
-        self.inner
-            .read_image(&mut raw_pixels)
-            .map_err(|e| ImageErrors::ImageDecodeErrors(e.to_string()))?;
 
-        let mut img = Image::from_u8(&raw_pixels, w, h, self.out_colorspace());
-        img.metadata.format = Some(ImageFormat::WEBP);
+        let mut img = if self.inner.is_animated() {
+            let mut frames = Vec::new();
+            for number in 0..self.inner.num_frames() {
+                // every frame is the whole canvas
+                match self.inner.read_frame(&mut raw_pixels) {
+                    Ok(milliseconds) => frames.push(Frame::from_u8(
+                        &raw_pixels,
+                        colorspace,
+                        milliseconds as usize,
+                        1000
+                    )),
+                    Err(e) if frames.is_empty() => {
+                        return Err(ImageErrors::ImageDecodeErrors(e.to_string()))
+                    }
+                    Err(e) => {
+                        warn!("Frame {} is damaged, keeping the ones before it: {}", number, e);
+                        break;
+                    }
+                }
+            }
+            // so that the image can be decoded again
+            self.inner.reset_animation();
+            Image::new_frames(frames, BitDepth::Eight, w, h, colorspace)
+        } else {
+            self.inner
+                .read_image(&mut raw_pixels)
+                .map_err(|e| ImageErrors::ImageDecodeErrors(e.to_string()))?;
+            Image::from_u8(&raw_pixels, w, h, colorspace)
+        };
+        img.metadata = metadata;
 
         Ok(img)
     }
@@ -78,6 +110,11 @@ impl<T: BufRead + Seek> DecoderTrait for ZuneWebpDecoder<T> {
             colorspace: self.out_colorspace(),
             depth: BitDepth::Eight,
             format: Some(ImageFormat::WEBP),
+            source_bits: Some(8),
+            loop_count: self.inner.is_animated().then(|| match self.inner.loop_count() {
+                LoopCount::Forever => 0,
+                LoopCount::Times(times) => u32::from(times.get())
+            }),
             ..ImageMetadata::default()
         }))
     }
@@ -201,5 +238,52 @@ where
             .inner
             .output_buffer_size()
             .expect("Max output size greater than usize max"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::ZuneWebpDecoder;
+    use crate::traits::DecoderTrait;
+
+    #[test]
+    fn all_frames_of_an_animation_are_decoded() {
+        let data: &[u8] = include_bytes!("../../../../test-images/webp/anim_5f.webp");
+        let mut decoder = ZuneWebpDecoder::new(Cursor::new(data)).unwrap();
+        let image = decoder.decode().unwrap();
+
+        assert_eq!(image.dimensions(), (48, 32));
+        assert_eq!(image.metadata().loop_count(), Some(3));
+        assert_eq!(image.frames_len(), 5);
+        for (i, frame) in image.frames_ref().iter().enumerate() {
+            assert_eq!((frame.numerator, frame.denominator), (40 * (i + 1), 1000));
+            // a rectangle that moves 8 pixels to the right
+            let pixels = frame.flatten::<u8>();
+            for (at, pixel) in pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (at % 48, at / 48);
+                if (i * 8..=i * 8 + 9).contains(&x) && (4..=20).contains(&y) {
+                    let i = i as u8;
+                    assert_eq!(pixel, [250 - 40 * i, 30 * i, 90, 255 - 40 * i], "{x}, {y}");
+                } else {
+                    assert_eq!(pixel[3], 0, "{x}, {y}");
+                }
+            }
+        }
+        assert!(decoder.decode().unwrap() == image);
+    }
+
+    #[test]
+    fn a_damaged_animation_keeps_the_frames_before() {
+        let data: &[u8] = include_bytes!("../../../../test-images/webp/anim_5f.webp");
+        let mut data = data.to_vec();
+        // the signature of the lossless data of the fourth frame
+        let at: Vec<usize> = (0..data.len() - 4)
+            .filter(|&i| &data[i..i + 4] == b"VP8L")
+            .collect();
+        data[at[3] + 8] = 0;
+        let image = ZuneWebpDecoder::new(Cursor::new(data)).unwrap().decode().unwrap();
+        assert_eq!(image.frames_len(), 3);
     }
 }

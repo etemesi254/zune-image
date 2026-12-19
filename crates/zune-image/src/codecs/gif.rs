@@ -101,6 +101,7 @@ where
             width,
             height,
             loop_count: self.num_plays(),
+            source_bits: Some(8),
             ..Default::default()
         }))
     }

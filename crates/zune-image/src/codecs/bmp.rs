@@ -32,7 +32,9 @@ where
         let (width, height) = self.dimensions().unwrap();
         let colorspace = self.colorspace().unwrap();
 
-        Ok(Image::from_u8(&pixels, width, height, colorspace))
+        let mut image = Image::from_u8(&pixels, width, height, colorspace);
+        image.metadata.source_bits = Some(8);
+        Ok(image)
     }
 
     fn dimensions(&self) -> Option<(usize, usize)> {
@@ -60,6 +62,7 @@ where
             width: width,
             height: height,
             icc_chunk: self.icc_profile().cloned(),
+            source_bits: Some(8),
             ..Default::default()
         };
 

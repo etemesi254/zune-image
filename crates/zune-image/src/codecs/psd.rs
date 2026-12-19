@@ -43,6 +43,7 @@ where
         };
         // set metadata details
         image.metadata.format = Some(ImageFormat::PSD);
+        image.metadata.source_bits = Some(depth.bit_size() as u8);
 
         Ok(image)
     }
@@ -76,6 +77,7 @@ where
             depth: depth,
             width: width,
             height: height,
+            source_bits: Some(depth.bit_size() as u8),
             ..Default::default()
         };
 

@@ -62,6 +62,7 @@ pub mod png;
 pub mod ppm;
 pub mod psd;
 pub mod qoi;
+pub mod tiff;
 
 pub mod heic;
 pub mod webp;
@@ -327,6 +328,8 @@ pub enum ImageFormat {
     JPEG_2000,
     /// Graphics Interchange Format, including animated GIFs
     GIF,
+    /// Tag Image File Format, including BigTIFF
+    TIFF,
     /// Custom register hooked decoders,
     ///
     /// To use this see the example on [crate::codecs::register_decoder]
@@ -414,6 +417,7 @@ impl ImageFormat {
             ImageFormat::HDR => cfg!(feature = "hdr"),
             ImageFormat::WEBP => cfg!(feature = "webp"),
             ImageFormat::GIF => cfg!(feature = "gif"),
+            ImageFormat::TIFF => cfg!(feature = "tiff"),
             _ => false,
         }
     }
@@ -511,6 +515,13 @@ impl ImageFormat {
                 #[cfg(feature = "gif")]
                 {
                     let mut encoder = codecs::gif::GifEncoder::new_with_options(encoder_options);
+                    return encoder.encode(image, sink);
+                }
+            }
+            ImageFormat::TIFF => {
+                #[cfg(feature = "tiff")]
+                {
+                    let mut encoder = codecs::tiff::TiffEncoder::new_with_options(encoder_options);
                     return encoder.encode(image, sink);
                 }
             }
@@ -622,6 +633,13 @@ impl ImageFormat {
                 #[cfg(feature = "gif")]
                 {
                     return Some(ImageFormat::GIF);
+                }
+                None
+            }
+            "tif" | "tiff" => {
+                #[cfg(feature = "tiff")]
+                {
+                    return Some(ImageFormat::TIFF);
                 }
                 None
             }
@@ -1077,6 +1095,10 @@ where
         // the best identifier would be 0xFF,0xd8 0xff but nop, some images exist
         // which do not have that
         (&[0xff, 0xd8], ImageFormat::JPEG),
+        (b"P1", ImageFormat::PPM),
+        (b"P2", ImageFormat::PPM),
+        (b"P3", ImageFormat::PPM),
+        (b"P4", ImageFormat::PPM),
         (b"P5", ImageFormat::PPM),
         (b"P6", ImageFormat::PPM),
         (b"P7", ImageFormat::PPM),
@@ -1087,6 +1109,11 @@ where
         (b"qoif", ImageFormat::QOI),
         (b"GIF87a", ImageFormat::GIF),
         (b"GIF89a", ImageFormat::GIF),
+        // TIFF in both byte orders, then BigTIFF
+        (b"II*\0", ImageFormat::TIFF),
+        (b"MM\0*", ImageFormat::TIFF),
+        (b"II+\0", ImageFormat::TIFF),
+        (b"MM\0+", ImageFormat::TIFF),
         (b"#?RADIANCE\n", ImageFormat::HDR),
         (b"#?RGBE\n", ImageFormat::HDR),
         (
@@ -1254,6 +1281,12 @@ fn builtin_decoder(format: ImageFormat) -> Option<DecoderFactory> {
         #[cfg(feature = "gif")]
         ImageFormat::GIF => |data, opts| {
             Ok(Box::new(codecs::gif::GifDecoder::new_with_options(
+                data, opts,
+            )))
+        },
+        #[cfg(feature = "tiff")]
+        ImageFormat::TIFF => |data, opts| {
+            Ok(Box::new(codecs::tiff::TiffDecoder::new_with_options(
                 data, opts,
             )))
         },

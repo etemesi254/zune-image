@@ -129,6 +129,7 @@ where
             color_standard: info.cicp_info.as_ref().map(|c| c.color_primaries),
             default_gamma: self.info().unwrap().gamma,
             loop_count: self.num_plays(),
+            source_bits: self.significant_bits(),
             ..Default::default()
         };
         #[cfg(feature = "metadata")]

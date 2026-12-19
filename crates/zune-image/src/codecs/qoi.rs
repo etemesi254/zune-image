@@ -41,6 +41,7 @@ where
 
         // set metadata details
         image.metadata.format = Some(ImageFormat::QOI);
+        image.metadata.source_bits = Some(8);
 
         Ok(image)
     }
@@ -74,6 +75,7 @@ where
             depth: depth,
             width: width,
             height: height,
+            source_bits: Some(8),
             ..Default::default()
         };
 

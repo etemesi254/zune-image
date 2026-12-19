@@ -22,7 +22,7 @@ impl Serialize for ImageMetadata {
     where
         S: Serializer
     {
-        const STRUCT_FIELDS: usize = 9 + cfg!(feature = "metadata") as usize;
+        const STRUCT_FIELDS: usize = 10 + cfg!(feature = "metadata") as usize;
         let mut state = serializer.serialize_struct("Metadata", STRUCT_FIELDS)?;
 
         state.serialize_field("width", &self.width)?;
@@ -34,6 +34,7 @@ impl Serialize for ImageMetadata {
         state.serialize_field("gamma_value", &self.default_gamma)?;
         (state).serialize_field("is_linear", &self.is_linear)?;
         state.serialize_field("loop_count", &self.loop_count)?;
+        state.serialize_field("source_bits", &self.source_bits)?;
 
         #[cfg(feature = "metadata")]
         {

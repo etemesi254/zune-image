@@ -20,6 +20,7 @@ std = [
     "zune-jpeg?/std",
     "zune-png?/std",
     "zune-gif?/std",
+    "zune-tiff?/std",
     "zune-qoi?/std",
     "zune-jpegxl?/std",
     "zune-hdr?/std",
@@ -32,9 +33,10 @@ std = [
 # Single based image decoders and encoders
 log = ["zune-core/log"]
 ppm = ["zune-ppm"]
-jpeg = ["zune-jpeg", "jpeg-encoder"]
+jpeg = ["zune-jpeg", "jpeg-encoder", "zune-tiff?/jpeg"]
 png = ["zune-png", ]
 gif = ["zune-gif"]
+tiff = ["zune-tiff"]
 psd = ["zune-psd"]
 farbfeld = ["zune-farbfeld"]
 qoi = ["zune-qoi"]
@@ -53,9 +55,9 @@ serde-support = ["zune-core/serde", "serde", "std"]
 # Common image formats (criteria is browser support)
 common_formats = ["jpeg", "png", "gif", "webp", "bmp"]
 # Extra formats, not commonly present but usually available in some capacity or the other
-extra_formats = ["jpeg-xl", "hdr", "farbfeld", "qoi", "ppm", "heic", "jpeg_2000", "psd"]
+extra_formats = ["jpeg-xl", "hdr", "farbfeld", "qoi", "ppm", "heic", "jpeg_2000", "psd", "tiff"]
 # Formats that work without std
-no_std_formats = ["jpeg", "png", "gif", "bmp", "hdr", "farbfeld", "qoi", "ppm", "heic", "psd"]
+no_std_formats = ["jpeg", "png", "gif", "bmp", "hdr", "farbfeld", "qoi", "ppm", "heic", "psd", "tiff"]
 # All image formats
 image_formats = ["common_formats", "extra_formats"]
 # External crates that help us handle metadata
@@ -93,6 +95,7 @@ zune-bmp = { path = "../zune-bmp", version = "^0.5.2", optional = true }
 zune-heic = { path = "../zune-heic", version = "0.5.0", optional = true, default-features = false }
 zune-png = { path = "../zune-png", version = "0.5.2", optional = true, default-features = false, features = ["sse"] }
 zune-gif = { path = "../zune-gif", version = "^0.5.0", optional = true, default-features = false }
+zune-tiff = { path = "../zune-tiff", version = "^0.5.0", optional = true, default-features = false }
 
 # Channel conversions in a safe way
 bytemuck = { version = "1.25.0", default-features = false, features = ["extern_crate_alloc"] }
@@ -104,7 +107,7 @@ serde = { version = "^1.0", optional = true }
 jpeg-encoder = { version = "0.7.0", optional = true, default-features = false }
 jxl-oxide = { version = "0.12.5", optional = true }
 hayro-jpeg2000 = { version = "0.5.0", optional = true }
-image-webp = { version = "0.2.4", optional = true }
+image-webp = { version = "0.2.5", optional = true }
 
 # metadata
 kamadak-exif = { version = "0.6.1", optional = true }
@@ -116,8 +119,8 @@ num-traits = { version = "0.2.19", default-features = false, features = ["libm"]
 # locks for the decoder registry without std
 spin = { version = "0.10", default-features = false, features = ["rwlock"] }
 # uhdr support
-gainforge = { version = "0.5", optional = true, features = ["uhdr"] }
-moxcms = { version = "0.8", optional = true }
+gainforge = { version = "0.5.2", optional = true, features = ["uhdr"] }
+moxcms = { version = "0.9.2", optional = true }
 [dev-dependencies]
 num-complex = "0.4.6" # Runs generate-fractals
 nanorand = { version = "0.8.0", default-features = false, features = ["wyrand", "entropy"] } # testing purposes.

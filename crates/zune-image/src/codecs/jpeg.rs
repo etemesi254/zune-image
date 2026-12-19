@@ -125,6 +125,7 @@ impl<T: ZByteReaderTrait> DecoderTrait for zune_jpeg::JpegDecoder<T> {
             depth: BitDepth::Eight,
             width,
             height,
+            source_bits: self.info().map(|info| info.pixel_density),
             ..Default::default()
         };
         #[cfg(feature = "metadata")]
