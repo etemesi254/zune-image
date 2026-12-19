@@ -1,0 +1,32 @@
+name: Fuzz TGA
+
+on:
+  push:
+    branches: [ "main","dev" ]
+    paths:
+      - 'crates/zune-tga/**'
+  schedule:
+    - cron: '0 0 * * *'
+  pull_request:
+    branches: [ "main" ,"dev" ]
+    paths:
+      - 'crates/zune-tga/**'
+
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install
+        run: cargo install cargo-fuzz
+
+      - name: TGA Fuzz testing.
+        run: cargo +nightly fuzz run --fuzz-dir crates/zune-tga/fuzz decode_buffer test-images/tga/ -j2 -- -timeout=10s -max_total_time=60
