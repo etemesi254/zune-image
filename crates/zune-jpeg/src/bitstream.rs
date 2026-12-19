@@ -84,6 +84,7 @@ macro_rules! decode_huff {
             }
 
             if code_length == 17{
+                $stream.corrupt_data = true;
                 if $stream.strict || !$stream.baseline {
                     return Err(DecodeErrors::FormatStatic("Bad Huffman Code Corrupt JPEG"));
                 }
@@ -134,7 +135,8 @@ pub(crate) struct HuffmanBitstreamState {
     pub(crate) seen_eoi:                bool,
     pub(crate) eob_run:                 i32,
     pub(crate) insufficient_data:       bool,
-    pub(crate) skip_mcu:                bool
+    pub(crate) skip_mcu:                bool,
+    pub(crate) corrupt_data:            bool
 }
 
 /// Type-erased bitstream state snapshot stored in `ScanCheckpoint`.
@@ -165,6 +167,12 @@ pub(crate) trait BitStream {
     fn remaining_mcus_are_neutral(&self) -> bool {
         false
     }
+
+    fn has_corrupt_data(&self) -> bool {
+        false
+    }
+
+    fn clear_huffman_code_warning(&mut self) {}
 
     /// Create a new Bitstream for progressive decoding
     fn new_progressive(al: u8, spec_start: u8, spec_end: u8) -> Self;
@@ -375,7 +383,8 @@ pub(crate) struct BitStreamHuffman {
     insufficient_data:   bool,
     // Keep decoding the partial MCU; only the next MCU becomes neutral.
     skip_mcu:            bool,
-    warned_bad_code:     bool
+    warned_bad_code:     bool,
+    corrupt_data:        bool
 }
 
 impl BitStreamHuffman {
@@ -784,9 +793,11 @@ impl BitStreamHuffman {
                 length += 1;
             }
             if length == 17 {
+                self.corrupt_data = true;
                 if self.strict {
                     return Err(DecodeErrors::FormatStatic("Bad Huffman Code Corrupt JPEG"));
                 }
+                warn!("Bad Huffman code in progressive JPEG entropy");
                 symbol = 0;
             }
         }
@@ -911,6 +922,7 @@ impl BitStream for BitStreamHuffman {
             insufficient_data:   false,
             skip_mcu:            false,
             warned_bad_code:     false,
+            corrupt_data:        false
         }
     }
 
@@ -940,6 +952,7 @@ impl BitStream for BitStreamHuffman {
             insufficient_data:   false,
             skip_mcu:            false,
             warned_bad_code:     false,
+            corrupt_data:        false
         }
     }
 
@@ -956,6 +969,14 @@ impl BitStream for BitStreamHuffman {
             && self.insufficient_data
             && !self.strict
             && (self.seen_eoi || matches!(self.marker, Some(Marker::EOI)))
+    }
+
+    fn has_corrupt_data(&self) -> bool {
+        self.corrupt_data || self.marker_padding_consumed
+    }
+
+    fn clear_huffman_code_warning(&mut self) {
+        self.corrupt_data = false;
     }
 
     #[inline(always)]
@@ -1031,7 +1052,8 @@ impl BitStream for BitStreamHuffman {
             seen_eoi:                self.seen_eoi,
             eob_run:                 self.eob_run,
             insufficient_data:       self.insufficient_data,
-            skip_mcu:                self.skip_mcu
+            skip_mcu:                self.skip_mcu,
+            corrupt_data:            self.corrupt_data
         }
     }
 
@@ -1051,6 +1073,7 @@ impl BitStream for BitStreamHuffman {
         self.eob_run = state.eob_run;
         self.insufficient_data = state.insufficient_data;
         self.skip_mcu = state.skip_mcu;
+        self.corrupt_data = state.corrupt_data;
     }
 
     #[inline(always)]
@@ -1818,6 +1841,7 @@ impl BitStream for BitStreamHuffman {
         self.eob_run = 0;
         // the zeros went with the buffer
         self.zeros_past_end = 0;
+        self.corrupt_data = false;
     }
 }
 
