@@ -12,8 +12,10 @@ use zune_image::codecs::png::PngDecoder;
 use zune_image::codecs::ppm::PPMDecoder;
 use zune_image::codecs::psd::PSDDecoder;
 use zune_image::codecs::qoi::QoiDecoder;
+use zune_image::codecs::tiff::TiffDecoder;
 use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
+use zune_image::traits::DecodeInto;
 
 use crate::enums::{ZImageColorspace, ZImageDepth, ZImageFormat};
 use crate::errno::{ZStatus, ZStatusType};
@@ -525,6 +527,11 @@ where
                 // the first frame
                 let mut decoder = GifDecoder::new(data);
                 decoder.decode_into(output)?;
+            }
+            ImageFormat::TIFF => {
+                // the page and the size that reading the headers reported
+                let mut decoder = TiffDecoder::new(data);
+                DecodeInto::decode_into(&mut decoder, output)?;
             }
             _ => {}
         }

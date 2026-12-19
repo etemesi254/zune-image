@@ -146,6 +146,10 @@ typedef enum ZImageFormat {
    * Graphics Interchange Format
    */
   ZilGIF,
+  /**
+   * Tag Image File Format
+   */
+  ZilTIFF,
 } ZImageFormat;
 
 /**

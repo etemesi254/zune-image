@@ -34,7 +34,9 @@ pub enum ZImageFormat {
     /// Windows Bitmap Files
     ZilBMP,
     /// Graphics Interchange Format
-    ZilGIF
+    ZilGIF,
+    /// Tag Image File Format
+    ZilTIFF
 }
 
 impl ZImageFormat {
@@ -51,6 +53,7 @@ impl ZImageFormat {
             ZImageFormat::ZilHDR => ImageFormat::HDR,
             ZImageFormat::ZilBMP => ImageFormat::BMP,
             ZImageFormat::ZilGIF => ImageFormat::GIF,
+            ZImageFormat::ZilTIFF => ImageFormat::TIFF,
             _ => ImageFormat::Unknown
         }
     }
@@ -68,6 +71,7 @@ impl From<ImageFormat> for ZImageFormat {
             ImageFormat::HDR => ZImageFormat::ZilHDR,
             ImageFormat::BMP => ZImageFormat::ZilBMP,
             ImageFormat::GIF => ZImageFormat::ZilGIF,
+            ImageFormat::TIFF => ZImageFormat::ZilTIFF,
             _ => ZImageFormat::ZilUnknownFormat
         }
     }
