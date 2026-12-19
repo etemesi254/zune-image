@@ -1,6 +1,8 @@
 //! JPEG 2000 decoding support, via [hayro-jpeg2000](hayro_jpeg2000)
 //!
 //! Both JP2 files and raw codestreams are read. There is no encoder.
+//!
+//! Images of up to 8 bits become 8 bit ones, others 16 bit, using the full range.
 #![cfg(feature = "jpeg_2000")]
 
 use crate::prelude::*;
@@ -92,31 +94,39 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
         self.width = actual_decoder.width() as usize;
         self.height = actual_decoder.height() as usize;
 
-        let mut channels = vec![
-            Channel::new_with_length::<u8>(self.width * self.height);
-            bytes.components().len()
-        ];
-        // round and store
-        for (output_channel, input_channel) in channels.iter_mut().zip(bytes.components()) {
-            if input_channel.bit_depth() != 8 {
-                return Err(ImageErrors::ImageDecodeErrors(format!(
-                    "Unsupported bit depth {}",
-                    input_channel.bit_depth()
-                )));
-            }
-            let output_alias = output_channel.reinterpret_as_mut::<u8>()?;
-            for (output_pix, input_pix) in output_alias.iter_mut().zip(input_channel.samples()) {
-                // normal round
-                *output_pix = (input_pix + 0.5) as u8
+        let components = bytes.components();
+        let source_bits = components.iter().map(|c| c.bit_depth()).max().unwrap_or(8);
+        let depth = if source_bits > 8 { BitDepth::Sixteen } else { BitDepth::Eight };
+        let length = self.width * self.height * depth.size_of();
+        let mut channels = vec![Channel::new_with_bit_type(length, depth.bit_type()); components.len()];
+
+        for (output_channel, input_channel) in channels.iter_mut().zip(components) {
+            // scale to the full range
+            let max_value = 2.0_f32.powi(i32::from(input_channel.bit_depth())) - 1.0;
+            let scale = depth.white_level() / max_value;
+            let samples = input_channel.samples();
+            // the conversion to integers clamps
+            if depth == BitDepth::Sixteen {
+                let output = output_channel.reinterpret_as_mut::<u16>()?;
+                for (output_pix, input_pix) in output.iter_mut().zip(samples) {
+                    *output_pix = (input_pix * scale + 0.5) as u16;
+                }
+            } else {
+                let output = output_channel.reinterpret_as_mut::<u8>()?;
+                for (output_pix, input_pix) in output.iter_mut().zip(samples) {
+                    *output_pix = (input_pix * scale + 0.5) as u8;
+                }
             }
         }
         let mut img = Image::new_frames(
             vec![Frame::new(channels)],
-            BitDepth::Eight,
+            depth,
             self.width,
             self.height,
             color,
         );
+
+        img.metadata_mut().set_source_bits(Some(source_bits));
 
         #[cfg(feature = "metadata")]
         {
