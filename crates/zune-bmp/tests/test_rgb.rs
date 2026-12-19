@@ -31,3 +31,33 @@ fn test_rgb24_without_masks() {
 
     assert_eq!(pixels, [0x30, 0x20, 0x10]);
 }
+
+/// Rows of 16 bit images are padded to 4 bytes, which depends on the width and
+/// not on the height
+#[test]
+fn test_rgb16_row_padding() {
+    for (width, height) in [(1_u8, 1_u8), (1, 5), (2, 9), (3, 2), (4, 1), (7, 30), (30, 7)] {
+        let mut data = RGB24_1X1[..54].to_vec();
+        data[18] = width;
+        data[22] = height;
+        data[28] = 16;
+        // the blue of every pixel is its column, rows are stored bottom up and
+        // have the row in green
+        for y in (0..height).rev() {
+            for x in 0..width {
+                let pixel = u16::from(y) << 5 | u16::from(x);
+                data.extend(pixel.to_le_bytes());
+            }
+            if width % 2 == 1 {
+                data.extend([0xFF, 0xFF]);
+            }
+        }
+        let pixels = BmpDecoder::new(ZCursor::new(&data)).decode().unwrap();
+        assert_eq!(pixels.len(), usize::from(width) * usize::from(height) * 3);
+        for (i, pixel) in pixels.chunks_exact(3).enumerate() {
+            let (x, y) = (i % usize::from(width), i / usize::from(width));
+            let scale = |v: usize| (v << 3 | v >> 2) as u8;
+            assert_eq!(pixel, [0, scale(y), scale(x)], "{width}x{height}, {x}, {y}");
+        }
+    }
+}
