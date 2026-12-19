@@ -379,7 +379,11 @@ pub fn imread(py: Python<'_>, file: String) -> PyResult<Bound<'_, PyAny>> {
                         Ok(arr.into_any())
                     }
                 }
-                ImageFormat::WEBP | ImageFormat::HEIC | ImageFormat::JPEG_2000 => {
+                ImageFormat::WEBP
+                | ImageFormat::HEIC
+                | ImageFormat::JPEG_2000
+                | ImageFormat::TIFF
+                | ImageFormat::TGA => {
                     // no direct path to numpy: decode the image, keep the first frame
                     let image = crate::py_image::decode_image(&bytes)?;
                     let arr = image.to_numpy(py)?;
