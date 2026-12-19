@@ -293,6 +293,26 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
             _ => unreachable!(),
         }
     }
+
+    /// Return how many bits of the samples hold information, or none if
+    /// headers haven't been decoded.
+    ///
+    /// This is what the sBIT chunk says, the most of all channels, or else the
+    /// depth in the file: 1, 2, 4, 8 or 16. The colors of palette images have 8.
+    /// Decoded samples always use the full range of [`depth`](Self::depth).
+    pub fn significant_bits(&self) -> Option<u8> {
+        if !self.seen_hdr {
+            return None;
+        }
+        let info = &self.png_info;
+        let depth = if info.color == PngColor::Palette { 8 } else { info.depth };
+        let significant = info.sbit_info.and_then(|bits| bits.into_iter().max());
+        Some(
+            significant
+                .filter(|bits| (1..=depth).contains(bits))
+                .unwrap_or(depth)
+        )
+    }
     /// Get the colorspace that the *decoded* output pixels will be in.
     ///
     /// This decoder handles internal format conversions for you. It guarantees the returned
