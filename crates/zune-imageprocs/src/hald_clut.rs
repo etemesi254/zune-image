@@ -1,6 +1,7 @@
 //! Recolor an image with a Hald color lookup table (CLUT).
 //!
 //! See [`HaldClut`].
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
@@ -120,64 +121,25 @@ impl OperationsTrait for HaldClut {
         for target_frame in target_img.frames_mut().iter_mut() {
             let c_channels = clut_frame.channels_ref(working_cs, false);
 
-            match new_depth {
-                BitType::U8 => {
-                    let clut_r = c_channels[r_idx].reinterpret_as::<u8>()?;
-                    let clut_g = c_channels[g_idx].reinterpret_as::<u8>()?;
-                    let clut_b = c_channels[b_idx].reinterpret_as::<u8>()?;
+            for_depth!(new_depth, self.name(), T => {
+                let clut_r = c_channels[r_idx].reinterpret_as::<T>()?;
+                let clut_g = c_channels[g_idx].reinterpret_as::<T>()?;
+                let clut_b = c_channels[b_idx].reinterpret_as::<T>()?;
 
-                    // Call the frame-level primitive directly!
-                    Image::par_process_frame_regions(
-                        target_frame,
-                        target_width,
-                        target_height,
-                        working_cs,
-                        true,
-                        |region| {
-                            apply_hald_clut_region::<u8>(
-                                region, clut_r, clut_g, clut_b, r_idx, g_idx, b_idx, level, clut_w,
-                            );
-                        },
-                    )?;
-                }
-                BitType::U16 => {
-                    let clut_r = c_channels[r_idx].reinterpret_as::<u16>()?;
-                    let clut_g = c_channels[g_idx].reinterpret_as::<u16>()?;
-                    let clut_b = c_channels[b_idx].reinterpret_as::<u16>()?;
-
-                    Image::par_process_frame_regions(
-                        target_frame,
-                        target_width,
-                        target_height,
-                        working_cs,
-                        true,
-                        |region| {
-                            apply_hald_clut_region(
-                                region, clut_r, clut_g, clut_b, r_idx, g_idx, b_idx, level, clut_w,
-                            );
-                        },
-                    )?;
-                }
-                BitType::F32 => {
-                    let clut_r = c_channels[r_idx].reinterpret_as::<f32>()?;
-                    let clut_g = c_channels[g_idx].reinterpret_as::<f32>()?;
-                    let clut_b = c_channels[b_idx].reinterpret_as::<f32>()?;
-
-                    Image::par_process_frame_regions(
-                        target_frame,
-                        target_width,
-                        target_height,
-                        working_cs,
-                        true,
-                        |region| {
-                            apply_hald_clut_region(
-                                region, clut_r, clut_g, clut_b, r_idx, g_idx, b_idx, level, clut_w,
-                            );
-                        },
-                    )?;
-                }
-                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-            }
+                // Call the frame-level primitive directly!
+                Image::par_process_frame_regions(
+                    target_frame,
+                    target_width,
+                    target_height,
+                    working_cs,
+                    true,
+                    |region| {
+                        apply_hald_clut_region::<T>(
+                            region, clut_r, clut_g, clut_b, r_idx, g_idx, b_idx, level, clut_w,
+                        );
+                    },
+                )?;
+            });
         }
         // convert back
         if target_img.depth() != target_depth {

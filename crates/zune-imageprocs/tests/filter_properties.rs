@@ -233,7 +233,7 @@ fn no_op_settings_leave_the_image_unchanged() {
             i.crop(w, h, 0, 0)
         }), 0.0),
         ("stretch_contrast(full range)", Box::new(|i| {
-            let max = f32::from(i.depth().max_value());
+            let max = i.depth().white_level();
             i.stretch_contrast(0.0, max)
         }), 0.0),
         ("blend(alpha 0)", Box::new(|i| {
@@ -378,4 +378,29 @@ fn convolve_rejects_bad_kernels_instead_of_panicking() {
         let result = catch_unwind(AssertUnwindSafe(|| img.clone().convolve(vec![0.1; len], 1.0)));
         assert!(matches!(result, Ok(Err(_))), "kernel of length {len}");
     }
+}
+
+/// Floats brighter than white are kept by operations, and become white in
+/// 8 and 16 bits
+#[test]
+fn floats_above_white_are_kept() {
+    let ops: [(&str, fn(Image) -> Result<Image, ImageErrors>, f32); 6] = [
+        ("brighten", |i| i.brighten(0.0), 4.0),
+        ("brighten(0.5)", |i| i.brighten(0.5), 4.5),
+        ("contrast", |i| i.contrast(0.0), 4.0),
+        ("stretch_contrast", |i| i.stretch_contrast(0.0, 0.5), 8.0),
+        ("gamma", |i| i.gamma(1.0), 4.0),
+        ("exposure", |i| i.exposure(2.0, 0.0), 8.0),
+    ];
+    for (name, op, expected) in ops {
+        let mut image = op(Image::fill(4.0_f32, ColorSpace::RGB, 9, 9)).unwrap();
+        for value in image.flatten_frames::<f32>().remove(0) {
+            assert!((value - expected).abs() < 1e-4, "{name}: {value}");
+        }
+        image.convert_depth(BitDepth::Eight).unwrap();
+        assert!(image.flatten_frames::<u8>()[0].iter().all(|&v| v == 255));
+    }
+    let dark = Image::fill(0.1_f32, ColorSpace::RGB, 9, 9);
+    let dark = dark.brighten(-0.5).unwrap().flatten_frames::<f32>();
+    assert!(dark[0].iter().all(|&v| v == 0.0));
 }

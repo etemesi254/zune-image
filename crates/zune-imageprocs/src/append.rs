@@ -1,6 +1,7 @@
 //! Stitch the images on the stack together side by side or top to bottom.
 //!
 //! See [`Append`].
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::channel::Channel;
@@ -122,38 +123,14 @@ impl OperationsTrait for Append {
                 let new_dims = new_width * new_height * depth.size_of();
                 let mut out_channel = Channel::new_with_bit_type(new_dims, bit_type);
 
-                match bit_type {
-                    BitType::U8 => append_many::<u8>(
-                        &imgs,
-                        frame_idx,
-                        ch_idx,
-                        out_channel.reinterpret_as_mut()?,
-                        new_width,
-                        self.direction,
-                    )?,
-                    BitType::U16 => append_many::<u16>(
-                        &imgs,
-                        frame_idx,
-                        ch_idx,
-                        out_channel.reinterpret_as_mut()?,
-                        new_width,
-                        self.direction,
-                    )?,
-                    BitType::F32 => append_many::<f32>(
-                        &imgs,
-                        frame_idx,
-                        ch_idx,
-                        out_channel.reinterpret_as_mut()?,
-                        new_width,
-                        self.direction,
-                    )?,
-                    _ => {
-                        return Err(ImageErrors::ImageOperationNotImplemented(
-                            self.name(),
-                            bit_type,
-                        ))
-                    }
-                }
+                for_depth!(bit_type, self.name(), T => append_many::<T>(
+                    &imgs,
+                    frame_idx,
+                    ch_idx,
+                    out_channel.reinterpret_as_mut()?,
+                    new_width,
+                    self.direction,
+                )?);
 
                 new_channels.push(out_channel);
             }

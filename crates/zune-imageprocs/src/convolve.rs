@@ -14,6 +14,7 @@
 //! The intermediate calculations are carried in `f32`
 //!
 
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -130,36 +131,15 @@ impl OperationsTrait for Convolve {
         // Pre-allocate the destination buffer
         let mut dest_image = image.clone();
 
-        match depth.bit_type() {
-            BitType::U8 => {
-                image.par_process_regions_out_of_place::<u8, _>(
-                    &mut dest_image,
-                    true, // ignore_alpha = true
-                    |region| {
-                        let _ = convolve_region(region, &self.weights, self.scale);
-                    },
-                )?;
-            }
-            BitType::U16 => {
-                image.par_process_regions_out_of_place::<u16, _>(
-                    &mut dest_image,
-                    true,
-                    |region| {
-                        let _ = convolve_region(region, &self.weights, self.scale);
-                    },
-                )?;
-            }
-            BitType::F32 => {
-                image.par_process_regions_out_of_place::<f32, _>(
-                    &mut dest_image,
-                    true,
-                    |region| {
-                        let _ = convolve_region(region, &self.weights, self.scale);
-                    },
-                )?;
-            }
-            d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-        }
+        for_depth!(depth.bit_type(), self.name(), T => {
+            image.par_process_regions_out_of_place::<T, _>(
+                &mut dest_image,
+                true, // ignore_alpha = true
+                |region| {
+                    let _ = convolve_region(region, &self.weights, self.scale);
+                },
+            )?;
+        });
 
         // Overwrite original image with the convolved output
         *image = dest_image;

@@ -26,6 +26,7 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
+use crate::macro_utils::for_depth;
 use crate::traits::NumOps;
 
 /// Adjusts the Hue, Saturation, and Value (Brightness) of an image.
@@ -115,36 +116,15 @@ impl OperationsTrait for HsvAdjust {
         // handle the channel separation and pass exactly 3 channels (R, G, B) to our closure.
         let ignore_alpha = true;
 
-        match depth.bit_type() {
-            BitType::U8 => {
-                image.par_process_regions::<u8, _>(ignore_alpha, |region| {
-                    if let [r, g, b, ..] = region.channels {
-                        modulate_hsl::<u8>(
-                            r, g, b, self.hue, self.saturation, self.lightness
-                        );
-                    }
-                })?;
-            }
-            BitType::U16 => {
-                image.par_process_regions::<u16, _>(ignore_alpha, |region| {
-                    if let [r, g, b, ..] = region.channels {
-                        modulate_hsl::<u16>(
-                            r, g, b, self.hue, self.saturation, self.lightness
-                        );
-                    }
-                })?;
-            }
-            BitType::F32 => {
-                image.par_process_regions::<f32, _>(ignore_alpha, |region| {
-                    if let [r, g, b, ..] = region.channels {
-                        modulate_hsl::<f32>(
-                            r, g, b, self.hue, self.saturation, self.lightness
-                        );
-                    }
-                })?;
-            }
-            d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-        }
+        for_depth!(depth.bit_type(), self.name(), T => {
+            image.par_process_regions::<T, _>(ignore_alpha, |region| {
+                if let [r, g, b, ..] = region.channels {
+                    modulate_hsl::<T>(
+                        r, g, b, self.hue, self.saturation, self.lightness
+                    );
+                }
+            })?;
+        });
 
         // Convert back to the original colorspace
         image.convert_color(orig_color)?;

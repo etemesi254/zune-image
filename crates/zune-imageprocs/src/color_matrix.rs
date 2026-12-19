@@ -57,6 +57,7 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
+use crate::macro_utils::for_depth;
 use crate::traits::NumOps;
 
 /// Applies a 4x5 color matrix transformation to the image.
@@ -281,29 +282,13 @@ impl OperationsTrait for ColorMatrix {
         image.convert_color(ColorSpace::RGBA)?;
 
         let depth = image.depth();
-        match depth.bit_type() {
-            BitType::U8 => image.par_process_regions::<u8, _>(false, |region| {
+        for_depth!(depth.bit_type(), self.name(), T => {
+            image.par_process_regions::<T, _>(false, |region| {
                 if let [r_slice, g_slice, b_slice, a_slice, ..] = region.channels {
                     color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix);
                 }
-            })?,
-            BitType::U16 => image.par_process_regions::<u16, _>(false, |region| {
-                if let [r_slice, g_slice, b_slice, a_slice, ..] = region.channels {
-                    color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix);
-                }
-            })?,
-            BitType::F32 => image.par_process_regions::<f32, _>(false, |region| {
-                if let [r_slice, g_slice, b_slice, a_slice, ..] = region.channels {
-                    color_matrix_component(r_slice, g_slice, b_slice, a_slice, &self.matrix);
-                }
-            })?,
-            _ => {
-                return Err(ImageErrors::ImageOperationNotImplemented(
-                    self.name(),
-                    depth.bit_type(),
-                ))
-            }
-        }
+            })?;
+        });
         // convert back to original color
         image.convert_color(original_color)?;
 

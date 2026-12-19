@@ -1,6 +1,7 @@
 //! Average a sequence of same-sized images pixel by pixel.
 //!
 //! See [`AverageSequence`].
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -124,51 +125,20 @@ impl OperationsTrait for AverageSequence {
 
             for c_idx in 0..num_channels {
                 // Match the bit type and collect the slices
-                match bit_type {
-                    BitType::U8 => {
-                        let mut other_slices = Vec::with_capacity(other_images.len());
-                        for img in other_images.as_ref() {
-                            let chan = &img.frames_ref()[frame_idx]
-                                .channels_ref(b_colorspace, false)[c_idx];
-                            other_slices.push(chan.reinterpret_as::<u8>()?);
-                        }
-                        let base_chan = &mut base_image.frames_mut()[frame_idx]
-                            .channels_mut(b_colorspace, false)[c_idx];
-                        average_channels::<u8>(
-                            base_chan.reinterpret_as_mut::<u8>()?,
-                            &other_slices,
-                        );
+                for_depth!(bit_type, self.name(), T => {
+                    let mut other_slices = Vec::with_capacity(other_images.len());
+                    for img in other_images.as_ref() {
+                        let chan = &img.frames_ref()[frame_idx]
+                            .channels_ref(b_colorspace, false)[c_idx];
+                        other_slices.push(chan.reinterpret_as::<T>()?);
                     }
-                    BitType::U16 => {
-                        let mut other_slices = Vec::with_capacity(other_images.len());
-                        for img in other_images.as_ref() {
-                            let chan = &img.frames_ref()[frame_idx]
-                                .channels_ref(b_colorspace, false)[c_idx];
-                            other_slices.push(chan.reinterpret_as::<u16>()?);
-                        }
-                        let base_chan = &mut base_image.frames_mut()[frame_idx]
-                            .channels_mut(b_colorspace, false)[c_idx];
-                        average_channels::<u16>(
-                            base_chan.reinterpret_as_mut::<u16>()?,
-                            &other_slices,
-                        );
-                    }
-                    BitType::F32 => {
-                        let mut other_slices = Vec::with_capacity(other_images.len());
-                        for img in other_images.as_ref() {
-                            let chan = &img.frames_ref()[frame_idx]
-                                .channels_ref(b_colorspace, false)[c_idx];
-                            other_slices.push(chan.reinterpret_as::<f32>()?);
-                        }
-                        let base_chan = &mut base_image.frames_mut()[frame_idx]
-                            .channels_mut(b_colorspace, false)[c_idx];
-                        average_channels::<f32>(
-                            base_chan.reinterpret_as_mut::<f32>()?,
-                            &other_slices,
-                        );
-                    }
-                    d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-                }
+                    let base_chan = &mut base_image.frames_mut()[frame_idx]
+                        .channels_mut(b_colorspace, false)[c_idx];
+                    average_channels::<T>(
+                        base_chan.reinterpret_as_mut::<T>()?,
+                        &other_slices,
+                    );
+                });
             }
         }
 

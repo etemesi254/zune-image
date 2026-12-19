@@ -1,6 +1,7 @@
 //! Join the images on the stack into one, with a gap or overlap between them.
 //!
 //! See [`Smush`].
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -149,42 +150,17 @@ impl OperationsTrait for Smush {
                 let dest_channel =
                     &mut out_img.frames_mut()[0].channels_mut(colorspace, false)[ch_idx];
 
-                match bit_type {
-                    BitType::U8 => {
-                        smush_plane_generic::<u8>(
-                            src_channel.reinterpret_as()?,
-                            dest_channel.reinterpret_as_mut()?,
-                            curr_x,
-                            curr_y,
-                            img_w,
-                            img_h,
-                            out_w,
-                        );
-                    }
-                    BitType::U16 => {
-                        smush_plane_generic::<u16>(
-                            src_channel.reinterpret_as()?,
-                            dest_channel.reinterpret_as_mut()?,
-                            curr_x,
-                            curr_y,
-                            img_w,
-                            img_h,
-                            out_w,
-                        );
-                    }
-                    BitType::F32 => {
-                        smush_plane_generic::<f32>(
-                            src_channel.reinterpret_as()?,
-                            dest_channel.reinterpret_as_mut()?,
-                            curr_x,
-                            curr_y,
-                            img_w,
-                            img_h,
-                            out_w,
-                        );
-                    }
-                    _ => return Err(ImageErrors::ImageOperationNotImplemented("Smush", bit_type)),
-                }
+                for_depth!(bit_type, "Smush", T => {
+                    smush_plane_generic::<T>(
+                        src_channel.reinterpret_as()?,
+                        dest_channel.reinterpret_as_mut()?,
+                        curr_x,
+                        curr_y,
+                        img_w,
+                        img_h,
+                        out_w,
+                    );
+                });
             }
 
             match self.direction {

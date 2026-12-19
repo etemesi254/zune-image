@@ -21,7 +21,8 @@
 //! - `a`: Old pixel
 //! - `c`: How bright to increase the pixel
 //!
-//! The `a+c` is saturating on the maximum value for the type
+//! The `a+c` is saturating on the maximum value for the type. Floats have no
+//! maximum, only negative results become 0
 //!
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
@@ -86,7 +87,6 @@ impl OperationsTrait for Brighten {
         clippy::cast_possible_truncation
     )]
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
-        let max_val = image.depth().max_value();
         let depth = image.depth();
 
         match depth.bit_type() {
@@ -96,7 +96,7 @@ impl OperationsTrait for Brighten {
                         brighten(
                             channel,
                             self.value,
-                            u8::try_from(max_val.clamp(0, 255)).unwrap_or(u8::MAX),
+                            u8::MAX,
                         );
                     }
                 })?;
@@ -104,13 +104,13 @@ impl OperationsTrait for Brighten {
             BitType::U16 => {
                 image.par_process_regions::<u16, _>(true, |region| {
                     for channel in region.channels.iter_mut() {
-                        brighten(channel, self.value, max_val);
+                        brighten(channel, self.value, u16::MAX);
                     }
                 })?;
             }
             BitType::F32 => image.par_process_regions::<f32, _>(true, |region| {
                 for channel in region.channels.iter_mut() {
-                    brighten_f32(channel, self.value, f32::from(max_val));
+                    brighten_f32(channel, self.value, f32::INFINITY);
                 }
             })?,
             _ => {
@@ -164,7 +164,7 @@ pub fn brighten<T: Copy + PartialOrd + NumOps<T> + Default>(
 ///
 /// * `channel`: Input channel pixel, operates in place
 /// * `value`: Value to increase the channel values with
-/// * `_max_value`:  Currently unused
+/// * `max_value`: Larger results become this, infinity keeps them all
 ///
 /// returns: ()
 ///

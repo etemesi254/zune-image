@@ -55,4 +55,33 @@ macro_rules! simd_fn {
     };
 }
 
-
+/// Run `$body` with `$T` as the type of the samples of `$depth`, a
+/// [`BitType`](zune_core::bit_depth::BitType). For operations that do the same
+/// for every depth.
+///
+/// Returns an error from the surrounding function if there is no such type,
+/// `$name` is the operation in its message.
+macro_rules! for_depth {
+    ($depth:expr, $name:expr, $T:ident => $body:expr) => {
+        match $depth {
+            zune_core::bit_depth::BitType::U8 => {
+                type $T = u8;
+                $body
+            }
+            zune_core::bit_depth::BitType::U16 => {
+                type $T = u16;
+                $body
+            }
+            zune_core::bit_depth::BitType::F32 => {
+                type $T = f32;
+                $body
+            }
+            d => {
+                return Err(zune_image::errors::ImageErrors::ImageOperationNotImplemented(
+                    $name, d,
+                ))
+            }
+        }
+    };
+}
+pub(crate) use for_depth;

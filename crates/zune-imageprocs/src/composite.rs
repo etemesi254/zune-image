@@ -1,6 +1,7 @@
 //! Composite one image onto another with Porter-Duff operators and blend modes.
 //!
 //! See [`Composite`] and [`CompositeMethod`].
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -429,12 +430,7 @@ fn composite_two_images(
         }};
     }
 
-    match dst_image.depth().bit_type() {
-        BitType::U8 => composite_frames!(u8),
-        BitType::U16 => composite_frames!(u16),
-        BitType::F32 => composite_frames!(f32),
-        d => return Err(ImageErrors::ImageOperationNotImplemented("composite", d)),
-    }
+    for_depth!(dst_image.depth().bit_type(), "composite", T => composite_frames!(T));
     Ok(())
 }
 

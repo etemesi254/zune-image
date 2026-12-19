@@ -100,7 +100,7 @@ impl OperationsTrait for Exposure {
     )]
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         let bit_type = image.depth().bit_type();
-        let black = self.black.clamp(0.0, 1.0) * f32::from(image.depth().max_value());
+        let black = self.black.clamp(0.0, 1.0) * image.depth().white_level();
         let exposure = self.exposure;
 
         // Integer depths build a LUT outside the closure so it is only calculated

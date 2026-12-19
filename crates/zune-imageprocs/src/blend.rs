@@ -10,6 +10,7 @@
 //! ```
 //! `src_alpha` is expected to be between 0.0 and 1.0
 //!
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::errors::ImageErrors;
@@ -104,30 +105,11 @@ impl Blend {
     pub fn blend(&self, source: &Image, destination: &mut Image) -> Result<(), ImageErrors> {
         Self::check(source, destination, self.alpha)?;
 
-        match destination.depth().bit_type() {
-            BitType::U8 => {
-                source.par_process_regions_out_of_place::<u8, _>(destination, true, |region| {
-                    blend_region::<u8>(region, self.alpha);
-                })?;
-            }
-            BitType::U16 => {
-                source.par_process_regions_out_of_place::<u16, _>(
-                    destination,
-                    true,
-                    |region| blend_region::<u16>(region, self.alpha),
-                )?;
-            }
-            BitType::F32 => {
-                source.par_process_regions_out_of_place::<f32, _>(
-                    destination,
-                    true,
-                    |region| blend_region::<f32>(region, self.alpha),
-                )?;
-            }
-            d => {
-                return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d));
-            }
-        }
+        for_depth!(destination.depth().bit_type(), self.name(), T => {
+            source.par_process_regions_out_of_place::<T, _>(destination, true, |region| {
+                blend_region::<T>(region, self.alpha);
+            })?;
+        });
         Ok(())
     }
 

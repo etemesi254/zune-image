@@ -12,6 +12,7 @@
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)] // the tests link std, whose methods take over
 use num_traits::Float;
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use crate::affine::AffineTransform;
 use crate::utils::rgba_to_channels;
@@ -190,12 +191,7 @@ impl OperationsTrait for Rotate {
         if is_180 {
             for frame in image.frames_mut() {
                 for channel in frame.channels_mut(colorspace, false) {
-                    match depth {
-                        BitType::U8 => channel.reinterpret_as_mut::<u8>()?.reverse(),
-                        BitType::U16 => channel.reinterpret_as_mut::<u16>()?.reverse(),
-                        BitType::F32 => channel.reinterpret_as_mut::<f32>()?.reverse(),
-                        d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-                    }
+                    for_depth!(depth, self.name(), T => channel.reinterpret_as_mut::<T>()?.reverse());
                 }
             }
             return Ok(());

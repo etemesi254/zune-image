@@ -9,6 +9,7 @@
 //! Resize an image to a new width and height
 //!
 //!
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use core::cmp::PartialEq;
 
@@ -189,27 +190,12 @@ fn resize_nearest(image: &mut Image, new_w: usize, new_h: usize) -> Result<(), I
     }
 
     for channel in image.channels_mut(false) {
-        let new_channel = match depth {
-            BitType::U8 => {
-                let px = sample(channel.reinterpret_as::<u8>()?, old_w, &xs, &ys);
-                let mut c = Channel::from_elm(px.len(), 0_u8);
-                c.reinterpret_as_mut::<u8>()?.copy_from_slice(&px);
-                c
-            }
-            BitType::U16 => {
-                let px = sample(channel.reinterpret_as::<u16>()?, old_w, &xs, &ys);
-                let mut c = Channel::from_elm(px.len(), 0_u16);
-                c.reinterpret_as_mut::<u16>()?.copy_from_slice(&px);
-                c
-            }
-            BitType::F32 => {
-                let px = sample(channel.reinterpret_as::<f32>()?, old_w, &xs, &ys);
-                let mut c = Channel::from_elm(px.len(), 0.0_f32);
-                c.reinterpret_as_mut::<f32>()?.copy_from_slice(&px);
-                c
-            }
-            d => return Err(ImageErrors::ImageOperationNotImplemented("Resize", d)),
-        };
+        let new_channel = for_depth!(depth, "Resize", T => {
+            let px = sample(channel.reinterpret_as::<T>()?, old_w, &xs, &ys);
+            let mut c = Channel::from_elm(px.len(), T::default());
+            c.reinterpret_as_mut::<T>()?.copy_from_slice(&px);
+            c
+        });
         *channel = new_channel;
     }
     image.set_dimensions(new_w, new_h);

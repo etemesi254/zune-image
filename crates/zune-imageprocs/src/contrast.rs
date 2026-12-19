@@ -38,6 +38,9 @@ use zune_image::traits::{OperationColorValues, OperationsTrait};
 /// This shifts the pixel values away from or towards their mathematical midpoint
 /// (128 for 8-bit, 32768 for 16-bit, 0.5 for f32).
 ///
+/// Integer results are clamped to the range of the type. `f32` results can be
+/// larger than 1.0, only negative ones become 0.0.
+///
 /// # Example
 ///
 /// ```rust
@@ -183,11 +186,11 @@ pub fn contrast_u16(channel: &mut [u16], lut: &[u16]) {
     }
 }
 
-/// Apply a contrast correlation factor to a normalized (`0.0..=1.0`) channel in place,
-/// pivoting around `0.5` and clamping the result.
+/// Apply a contrast correlation factor to a normalized channel in place, pivoting
+/// around `0.5`. Negative results become `0.0`, those above `1.0` are kept.
 pub fn contrast_f32(channel: &mut [f32], factor: f32) {
     for pix in channel {
         // The midpoint for normalized f32 is 0.5
-        *pix = ((factor * (*pix - 0.5)) + 0.5).clamp(0.0, 1.0);
+        *pix = ((factor * (*pix - 0.5)) + 0.5).max(0.0);
     }
 }

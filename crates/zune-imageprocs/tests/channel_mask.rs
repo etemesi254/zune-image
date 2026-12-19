@@ -42,7 +42,7 @@ fn filters() -> Vec<Filter> {
         ("exposure", Box::new(|i: Image| i.exposure(1.5, 0.0))),
         ("gamma", Box::new(|i: Image| i.gamma(2.2))),
         ("stretch_contrast", Box::new(|i: Image| {
-            let max = f32::from(i.depth().max_value());
+            let max = i.depth().white_level();
             i.stretch_contrast(0.2 * max, 0.8 * max)
         })),
         ("threshold", Box::new(|i: Image| i.threshold(100.0, ThresholdMethod::Binary))),

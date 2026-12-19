@@ -13,6 +13,8 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
+use crate::macro_utils::for_depth;
+
 
 /// The direction in which to flip the image.
 #[derive(Copy, Clone, Debug)]
@@ -85,33 +87,20 @@ impl OperationsTrait for Flip {
         if matches!(self.flip_direction, FlipDirection::Horizontal) {
             // each row is reversed on its own, so the strips of the region helper
             // can be processed in parallel, in place
-            match depth {
-                BitType::U8 => image.par_process_regions::<u8, _>(false, flop_region)?,
-                BitType::U16 => image.par_process_regions::<u16, _>(false, flop_region)?,
-                BitType::F32 => image.par_process_regions::<f32, _>(false, flop_region)?,
-                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-            }
+            for_depth!(depth, self.name(), T => image.par_process_regions::<T, _>(false, flop_region)?);
             return Ok(());
         }
 
         // vertical flips and 180 degree rotations swap rows from both ends of the
         // image, which strips cannot do in place, so they run on one thread
         for channel in image.channels_mut(false) {
-            match (self.flip_direction, depth) {
-                (FlipDirection::Vertical, BitType::U8) => {
-                    vertical_flip(channel.reinterpret_as_mut::<u8>()?, width);
+            for_depth!(depth, self.name(), T => {
+                let pixels = channel.reinterpret_as_mut::<T>()?;
+                match self.flip_direction {
+                    FlipDirection::Vertical => vertical_flip(pixels, width),
+                    _ => flip(pixels),
                 }
-                (FlipDirection::Vertical, BitType::U16) => {
-                    vertical_flip(channel.reinterpret_as_mut::<u16>()?, width);
-                }
-                (FlipDirection::Vertical, BitType::F32) => {
-                    vertical_flip(channel.reinterpret_as_mut::<f32>()?, width);
-                }
-                (_, BitType::U8) => flip(channel.reinterpret_as_mut::<u8>()?),
-                (_, BitType::U16) => flip(channel.reinterpret_as_mut::<u16>()?),
-                (_, BitType::F32) => flip(channel.reinterpret_as_mut::<f32>()?),
-                (_, d) => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-            }
+            });
         }
         Ok(())
     }

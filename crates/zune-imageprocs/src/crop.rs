@@ -50,6 +50,7 @@
 //!
 //!
 
+use crate::macro_utils::for_depth;
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_image::channel::Channel;
@@ -223,12 +224,7 @@ impl OperationsTrait for Crop {
 
             // since crop is just bytewise copies, the sample type only needs the
             // right size
-            match depth {
-                BitType::U8 => crop_frame!(u8),
-                BitType::U16 => crop_frame!(u16),
-                BitType::F32 => crop_frame!(f32),
-                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d))
-            }
+            for_depth!(depth, self.name(), T => crop_frame!(T));
 
             for (old, new) in frame
                 .channels_mut(colorspace, false)

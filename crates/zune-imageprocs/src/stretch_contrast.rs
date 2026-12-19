@@ -29,14 +29,17 @@ use zune_image::traits::{OperationColorValues, OperationsTrait};
 ///
 /// For each pixel:
 /// * If `pixel <= lower`, it is clamped to the minimum value.
-/// * If `pixel >= upper`, it is clamped to the maximum value.
+/// * If `pixel >= upper`, it is clamped to the maximum value (integer images only).
 /// * Otherwise, it is scaled linearly: `new_pixel = (pixel - lower) / (upper - lower) * MAX`
+///
+/// `f32` images have no maximum value: pixels above `upper` are scaled like the others and
+/// become larger than `1.0`.
 ///
 /// # Units
 ///
 /// `lower` and `upper` are in the image's own sample range: `0..=255` for 8-bit,
 /// `0..=65535` for 16-bit and `0.0..=1.0` for `f32` images. Use
-/// `image.depth().max_value()` to scale values chosen for one depth to another.
+/// `image.depth().white_level()` to scale values chosen for one depth to another.
 ///
 /// # Example
 ///
@@ -67,7 +70,8 @@ impl StretchContrast {
     ///
     /// # Arguments
     /// - lower: Samples at or below this become black (the minimum value)
-    /// - upper: Samples at or above this become white (the maximum value).
+    /// - upper: Samples at this become white (the maximum value), and so do larger
+    ///   ones, except in `f32` images, where they become more than 1.0.
     ///   Must be greater than `lower`.
     ///
     /// Both are in the image's own sample range; see [Units](StretchContrast#units).
@@ -182,19 +186,14 @@ where
     }
 }
 
-/// Computes the stretch directly on the f32 values, clamping to `0.0..=1.0`
+/// Computes the stretch directly on the f32 values. Those below `lower` become 0.0,
+/// those above `upper` more than 1.0
 fn stretch_contrast_region_f32(region: &mut PlanarRegionMut<'_, f32>, lower: f32, upper: f32) {
     let inv_range = 1.0 / (upper - lower);
 
     for channel in region.channels.iter_mut() {
         for pixel in channel.iter_mut() {
-            *pixel = if *pixel >= upper {
-                1.0
-            } else if *pixel <= lower {
-                0.0
-            } else {
-                (*pixel - lower) * inv_range
-            };
+            *pixel = ((*pixel - lower) * inv_range).max(0.0);
         }
     }
 }
@@ -227,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn f32_clamps_to_unit_range() {
+    fn f32_is_only_clamped_at_black() {
         let mut img = Image::from_fn::<u8, _>(4, 1, ColorSpace::Luma, |_, x, p| {
             p[0] = [0, 60, 128, 255][x];
         });
@@ -239,7 +238,8 @@ mod tests {
         assert_eq!(px[0], 0.0);
         assert_eq!(px[1], 0.0);
         assert!((px[2] - 0.5039).abs() < 1e-3, "{}", px[2]);
-        assert_eq!(px[3], 1.0);
+        // (1.0 - 0.25) / 0.5, as bright pixels are kept apart
+        assert_eq!(px[3], 1.5);
     }
 
     #[test]

@@ -22,6 +22,7 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::{OperationColorValues, OperationsTrait};
 
+use crate::macro_utils::for_depth;
 use crate::traits::NumOps;
 
 /// Inverts the colors of an image.
@@ -87,30 +88,13 @@ impl OperationsTrait for Invert {
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         let depth = image.depth().bit_type();
 
-        match depth {
-            BitType::U8 => {
-                image.par_process_regions::<u8, _>(true, |region| {
-                    for channel in region.channels.iter_mut() {
-                        invert(channel);
-                    }
-                })?;
-            }
-            BitType::U16 => {
-                image.par_process_regions::<u16, _>(true, |region| {
-                    for channel in region.channels.iter_mut() {
-                        invert(channel);
-                    }
-                })?;
-            }
-            BitType::F32 => {
-                image.par_process_regions::<f32, _>(true, |region| {
-                    for channel in region.channels.iter_mut() {
-                        invert(channel);
-                    }
-                })?;
-            }
-            d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-        }
+        for_depth!(depth, self.name(), T => {
+            image.par_process_regions::<T, _>(true, |region| {
+                for channel in region.channels.iter_mut() {
+                    invert(channel);
+                }
+            })?;
+        });
         Ok(())
     }
 

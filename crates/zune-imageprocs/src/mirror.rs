@@ -13,6 +13,8 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 
+use crate::macro_utils::for_depth;
+
 
 /// Supported mirror modes, indicating which half of the image is preserved and reflected.
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -104,24 +106,18 @@ impl OperationsTrait for Mirror {
         if matches!(mode, MirrorMode::East | MirrorMode::West) {
             // each row is mirrored on its own, so the strips of the region helper
             // can be processed in parallel, in place
-            match depth {
-                BitType::U8 => image.par_process_regions::<u8, _>(false, |r| mirror_region(r, mode))?,
-                BitType::U16 => image.par_process_regions::<u16, _>(false, |r| mirror_region(r, mode))?,
-                BitType::F32 => image.par_process_regions::<f32, _>(false, |r| mirror_region(r, mode))?,
-                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-            }
+            for_depth!(depth, self.name(), T => {
+                image.par_process_regions::<T, _>(false, |r| mirror_region(r, mode))?;
+            });
             return Ok(());
         }
 
         // North and South copy rows from one half of the image to the other,
         // which strips cannot do in place, so they run on one thread
         for channel in image.channels_mut(false) {
-            match depth {
-                BitType::U8 => mirror(channel.reinterpret_as_mut::<u8>()?, width, height, mode),
-                BitType::U16 => mirror(channel.reinterpret_as_mut::<u16>()?, width, height, mode),
-                BitType::F32 => mirror(channel.reinterpret_as_mut::<f32>()?, width, height, mode),
-                d => return Err(ImageErrors::ImageOperationNotImplemented(self.name(), d)),
-            }
+            for_depth!(depth, self.name(), T => {
+                mirror(channel.reinterpret_as_mut::<T>()?, width, height, mode);
+            });
         }
         Ok(())
     }
