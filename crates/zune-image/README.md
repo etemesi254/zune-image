@@ -81,6 +81,7 @@ fn main() -> Result<(), ImageErrors> {
 | PNG, APNG               | [zune-png]       | [zune-png]                   | `png`       |
 | GIF, animated GIF       | [zune-gif]       | [zune-gif]                   | `gif`       |
 | TIFF, BigTIFF           | [zune-tiff]      | [zune-tiff]                  | `tiff`      |
+| TGA                     | [zune-tga]       | [zune-tga]                   | `tga`       |
 | WebP                    | [image-webp]     | [image-webp], lossless only  | `webp`      |
 | JPEG XL                 | [jxl-oxide]      | [zune-jpegxl], lossless only | `jpeg-xl`   |
 | QOI                     | [zune-qoi]       | [zune-qoi]                   | `qoi`       |
@@ -462,7 +463,7 @@ zune-image = { version = "0.5", default-features = false, features = ["jpeg", "p
 | Feature                                                                                              | What it adds                                                                            |
 |------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------|
 | `std`                                                                                                | The standard library: opening and saving files, `std::io` readers, runtime SIMD detection; see [Without the standard library](#without-the-standard-library) |
-| `jpeg`, `png`, `gif`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000`, `tiff` | The format (see [Formats](#formats))                                             |
+| `jpeg`, `png`, `gif`, `webp`, `jpeg-xl`, `qoi`, `ppm`, `farbfeld`, `hdr`, `bmp`, `psd`, `heic`, `jpeg_2000`, `tiff`, `tga` | The format (see [Formats](#formats))                                             |
 | `common_formats`                                                                                     | `jpeg`, `png`, `gif`, `webp` and `bmp`                                                  |
 | `extra_formats`                                                                                      | All the other formats                                                                   |
 | `image_formats`                                                                                      | All formats                                                                             |
@@ -522,6 +523,7 @@ Licensed under any of MIT, Apache 2.0 or Zlib, at your option.
 [zune-png]: https://crates.io/crates/zune-png
 [zune-gif]: https://crates.io/crates/zune-gif
 [zune-tiff]: https://crates.io/crates/zune-tiff
+[zune-tga]: https://crates.io/crates/zune-tga
 [zune-qoi]: https://crates.io/crates/zune-qoi
 [zune-ppm]: https://crates.io/crates/zune-ppm
 [zune-farbfeld]: https://crates.io/crates/zune-farbfeld

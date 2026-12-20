@@ -53,6 +53,7 @@ class ImageFormat:
     JPEG_2000: ClassVar[ImageFormat]
     GIF: ClassVar[ImageFormat]
     TIFF: ClassVar[ImageFormat]
+    TGA: ClassVar[ImageFormat]
     Unknown: ClassVar[ImageFormat]
     def __int__(self) -> int: ...
     def has_encoder(self) -> bool:

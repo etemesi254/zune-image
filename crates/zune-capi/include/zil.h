@@ -150,6 +150,10 @@ typedef enum ZImageFormat {
    * Tag Image File Format
    */
   ZilTIFF,
+  /**
+   * Truevision TGA
+   */
+  ZilTGA,
 } ZImageFormat;
 
 /**

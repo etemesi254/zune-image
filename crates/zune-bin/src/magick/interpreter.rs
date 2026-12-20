@@ -646,7 +646,7 @@ impl Interpreter {
 
 const FORMAT_PREFIXES: &[&str] = &[
     "png", "jpg", "jpeg", "jxl", "qoi", "ppm", "pgm", "pbm", "pam", "pfm", "bmp", "hdr", "ff",
-    "farbfeld", "psd", "gif", "heic", "heif", "webp", "tif", "tiff",
+    "farbfeld", "psd", "gif", "heic", "heif", "webp", "tif", "tiff", "tga",
 ];
 
 fn is_format_prefix(prefix: &str) -> bool {

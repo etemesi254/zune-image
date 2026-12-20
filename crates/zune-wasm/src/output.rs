@@ -37,6 +37,7 @@ impl OutFormat {
             "webp" => ImageFormat::WEBP,
             "gif" => ImageFormat::GIF,
             "tiff" | "tif" => ImageFormat::TIFF,
+            "tga" => ImageFormat::TGA,
             "jxl" => ImageFormat::JPEG_XL,
             "qoi" => ImageFormat::QOI,
             "ppm" => ImageFormat::PPM,

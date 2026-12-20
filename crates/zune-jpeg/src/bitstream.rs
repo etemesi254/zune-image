@@ -62,6 +62,9 @@ use crate::misc::UN_ZIGZAG;
 
 macro_rules! decode_huff {
     ($stream:tt,$symbol:tt,$table:tt) => {
+        decode_huff!($stream, $symbol, $table, drop_bits);
+    };
+    ($stream:tt,$symbol:tt,$table:tt,$drop:ident) => {
         let mut code_length = $symbol >> HUFF_LOOKAHEAD;
 
         ($symbol) &= (1 << HUFF_LOOKAHEAD) - 1;
@@ -109,7 +112,7 @@ macro_rules! decode_huff {
             return Err(DecodeErrors::Format(format!("Code length {code_length}  more than bits left {}",($stream).bits_left)))
         }
         // drop bits read
-        ($stream).drop_bits(code_length as u8);
+        ($stream).$drop(code_length as u8);
     };
 }
 
@@ -401,7 +404,7 @@ impl BitStreamHuffman {
     fn get_bit(&mut self) -> u8 {
         let k = (self.aligned_buffer >> 63) as u8;
         // discard a bit
-        self.drop_bits(1);
+        self.drop_bits_unpadded(1);
         return k;
     }
 
@@ -418,6 +421,13 @@ impl BitStreamHuffman {
         if self.baseline && self.bits_left < n && (self.marker.is_some() || self.seen_eoi) {
             self.fill_marker_zeros();
         }
+        self.drop_bits_unpadded(n);
+    }
+
+    /// Discard `n` buffered bits without the marker padding `drop_bits` adds for baseline scans.
+    /// Progressive scans call this directly.
+    #[inline]
+    fn drop_bits_unpadded(&mut self, n: u8) {
         self.consume_marker_bits(n);
         // PS: Its a good check, but triggers fuzzer and a lot of false positives
         //debug_assert!(self.bits_left >= n);
@@ -433,6 +443,14 @@ impl BitStreamHuffman {
         if self.baseline && self.bits_left < n_bits && (self.marker.is_some() || self.seen_eoi) {
             self.fill_marker_zeros();
         }
+        self.get_bits_unpadded(n_bits)
+    }
+
+    /// Read `n_bits` buffered bits without the marker padding `get_bits` adds for baseline scans.
+    /// Progressive scans call this directly.
+    #[inline(always)]
+    #[allow(clippy::cast_possible_truncation)]
+    fn get_bits_unpadded(&mut self, n_bits: u8) -> i32 {
         self.consume_marker_bits(n_bits);
         if n_bits == 0 {
             return 0;
@@ -793,14 +811,14 @@ impl BitStreamHuffman {
         if i32::from(self.bits_left) < length {
             self.refill_progressive_dc(reader)?;
         }
-        self.drop_bits(length as u8);
+        self.drop_bits_unpadded(length as u8);
         if symbol == 0 {
             return Ok(0);
         }
         if self.bits_left < symbol as u8 {
             self.refill_progressive_dc(reader)?;
         }
-        Ok(huff_extend(self.get_bits(symbol as u8), symbol))
+        Ok(huff_extend(self.get_bits_unpadded(symbol as u8), symbol))
     }
 }
 
@@ -1615,24 +1633,24 @@ impl BitStream for BitStreamHuffman {
                 // fast ac path
                 k += ((fac >> 4) & 15) as usize; // run
                 block[UN_ZIGZAG[self.ac_position(k)?] & 63] = (fac >> 8).wrapping_mul(bit); // value
-                self.drop_bits((fac & 15) as u8);
+                self.drop_bits_unpadded((fac & 15) as u8);
                 k += 1;
             } else {
-                decode_huff!(self, symbol, ac_table);
+                decode_huff!(self, symbol, ac_table, drop_bits_unpadded);
 
                 r = symbol >> 4;
                 symbol &= 15;
 
                 if symbol != 0 {
                     k += r as usize;
-                    r = self.get_bits(symbol as u8);
+                    r = self.get_bits_unpadded(symbol as u8);
                     symbol = huff_extend(r, symbol);
                     block[UN_ZIGZAG[self.ac_position(k)?] & 63] = (symbol as i16).wrapping_mul(bit);
                     k += 1;
                 } else {
                     if r != 15 {
                         self.eob_run = 1 << r;
-                        self.eob_run += self.get_bits(r as u8);
+                        self.eob_run += self.get_bits_unpadded(r as u8);
                         self.eob_run -= 1;
                         break;
                     }
@@ -1667,7 +1685,7 @@ impl BitStream for BitStreamHuffman {
                 symbol = self.peek_bits::<HUFF_LOOKAHEAD>();
                 symbol = table.lookup[symbol as usize];
 
-                decode_huff!(self, symbol, table);
+                decode_huff!(self, symbol, table, drop_bits_unpadded);
 
                 r = symbol >> 4;
                 symbol &= 15;
@@ -1676,7 +1694,7 @@ impl BitStream for BitStreamHuffman {
                     if r != 15 {
                         // EOB run is 2^r + bits
                         self.eob_run = 1 << r;
-                        self.eob_run += self.get_bits(r as u8);
+                        self.eob_run += self.get_bits_unpadded(r as u8);
                         // EOB runs are handled by the eob logic
                         break 'no_eob;
                     }

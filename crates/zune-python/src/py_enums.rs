@@ -54,6 +54,7 @@ pub enum ImageFormat {
     JPEG_2000,
     GIF,
     TIFF,
+    TGA,
     Unknown
 }
 
@@ -74,6 +75,7 @@ impl ImageFormat {
             ImageFormat::JPEG_2000 => ZImageFormat::JPEG_2000,
             ImageFormat::GIF => ZImageFormat::GIF,
             ImageFormat::TIFF => ZImageFormat::TIFF,
+            ImageFormat::TGA => ZImageFormat::TGA,
             ImageFormat::Unknown => ZImageFormat::Unknown
         }
     }
@@ -112,6 +114,7 @@ impl From<ZImageFormat> for ImageFormat {
             ZImageFormat::JPEG_2000 => ImageFormat::JPEG_2000,
             ZImageFormat::GIF => ImageFormat::GIF,
             ZImageFormat::TIFF => ImageFormat::TIFF,
+            ZImageFormat::TGA => ImageFormat::TGA,
             _ => ImageFormat::Unknown
         }
     }

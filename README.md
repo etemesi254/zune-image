@@ -105,6 +105,7 @@ fn main() -> Result<(), ImageErrors> {
 | PNG, APNG               | zune-png         | zune-png                      | Yes       | Yes           |
 | GIF                     | zune-gif         | zune-gif                      | Yes       | Yes           |
 | TIFF, BigTIFF           | zune-tiff        | zune-tiff                     | -         | Yes           |
+| TGA                     | zune-tga         | zune-tga                      | -         | Yes           |
 | WebP                    | [image-webp]     | [image-webp] (lossless only)  | -         | -             |
 | JPEG XL                 | [jxl-oxide]      | zune-jpegxl (lossless only)   | Yes       | Yes [^2]      |
 | HEIC / HEIF             | zune-heic        | -                             | -         | Yes           |
@@ -201,6 +202,7 @@ one. Registering a built-in format such as `ImageFormat::PNG` replaces its decod
 | [zune-png](crates/zune-png)              | PNG and APNG decoder and encoder                                           |
 | [zune-gif](crates/zune-gif)              | GIF decoder and encoder, with animation                                    |
 | [zune-tiff](crates/zune-tiff)            | TIFF and BigTIFF decoder and encoder                                       |
+| [zune-tga](crates/zune-tga)              | TGA (Targa) decoder and encoder                                            |
 | [zune-heic](crates/zune-heic)            | HEIC / HEIF decoder, with its own HEVC decoder                             |
 | [zune-jpegxl](crates/zune-jpegxl)        | Lossless JPEG XL encoder                                                   |
 | [zune-qoi](crates/zune-qoi)              | QOI decoder and encoder                                                    |
