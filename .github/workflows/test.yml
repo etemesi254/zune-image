@@ -169,6 +169,7 @@ jobs:
           --locked
           --exclude zune-inflate
           --exclude zune-tests
+          --exclude zune-python
           ${{ matrix.test-args }}
 
   msrv:
