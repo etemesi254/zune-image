@@ -58,7 +58,6 @@ pub(crate) fn try_vec_from_slice<T: Copy>(
     Ok(buf)
 }
 
-#[allow(dead_code)]
 pub(crate) fn try_extend_from_slice<T: Copy>(
     buf: &mut Vec<T>, slice: &[T], err: &'static str
 ) -> Result<(), DecodeErrors> {
