@@ -8,7 +8,6 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
@@ -20,8 +19,9 @@ struct CappingAllocator;
 
 static MAX_SINGLE_ALLOC: AtomicUsize = AtomicUsize::new(usize::MAX);
 static REJECTED_ALLOCS: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_LOCK: Mutex<()> = Mutex::new(());
 
+// The cap and counters are process-global, so this file holds a single #[test]
+// function to avoid concurrent libtest threads allocating while the cap is active.
 #[global_allocator]
 static ALLOCATOR: CappingAllocator = CappingAllocator;
 
@@ -55,15 +55,13 @@ unsafe impl GlobalAlloc for CappingAllocator {
     }
 }
 
-struct AllocCapGuard<'a> {
-    _lock: &'a MutexGuard<'static, ()>
-}
+struct AllocCapGuard;
 
-impl<'a> AllocCapGuard<'a> {
-    fn new(lock: &'a MutexGuard<'static, ()>, max_single_alloc: usize) -> Self {
+impl AllocCapGuard {
+    fn new(max_single_alloc: usize) -> Self {
         REJECTED_ALLOCS.store(0, Ordering::SeqCst);
         MAX_SINGLE_ALLOC.store(max_single_alloc, Ordering::SeqCst);
-        Self { _lock: lock }
+        Self
     }
 
     fn rejected(&self) -> usize {
@@ -71,19 +69,22 @@ impl<'a> AllocCapGuard<'a> {
     }
 }
 
-impl Drop for AllocCapGuard<'_> {
+impl Drop for AllocCapGuard {
     fn drop(&mut self) {
         MAX_SINGLE_ALLOC.store(usize::MAX, Ordering::SeqCst);
     }
 }
 
-fn lock_allocator() -> MutexGuard<'static, ()> {
-    ALLOC_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+#[test]
+fn fallible_allocations_return_errors_on_oom() {
+    decode_scaled_into_returns_error_on_oom();
+    decode_returns_error_on_oom();
+    decode_into_returns_error_on_oom();
+    scanline_output_returns_error_on_oom();
+    metadata_parsing_and_icc_profile_handle_oom();
 }
 
-#[test]
 fn decode_scaled_into_returns_error_on_oom() {
-    let lock = lock_allocator();
     let data = include_bytes!("../../../test-images/jpeg/2029.jpg").as_slice();
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
@@ -97,7 +98,7 @@ fn decode_scaled_into_returns_error_on_oom() {
     let (result, rejected) = {
         // Larger than small fixed-size state (e.g. Box<ScaledDecodeState>),
         // smaller than ScaledPlane::samples for 2029.jpg at half scale.
-        let guard = AllocCapGuard::new(&lock, 8 * 1024);
+        let guard = AllocCapGuard::new(8 * 1024);
         let result = decoder.decode_scaled_into(JpegScale::Half, &mut output);
         (result, guard.rejected())
     };
@@ -109,9 +110,7 @@ fn decode_scaled_into_returns_error_on_oom() {
     assert!(rejected > 0, "expected allocator cap to reject ScaledPlane allocation");
 }
 
-#[test]
 fn decode_returns_error_on_oom() {
-    let lock = lock_allocator();
     let data = include_bytes!("../../../test-images/jpeg/2029.jpg").as_slice();
     let mut decoder = JpegDecoder::new(ZCursor::new(data));
     decoder.decode_headers().unwrap();
@@ -119,7 +118,7 @@ fn decode_returns_error_on_oom() {
     assert!(output_size > 16 * 1024);
 
     let (result, rejected) = {
-        let guard = AllocCapGuard::new(&lock, output_size - 1);
+        let guard = AllocCapGuard::new(output_size - 1);
         let result = decoder.decode();
         (result, guard.rejected())
     };
@@ -131,9 +130,7 @@ fn decode_returns_error_on_oom() {
     assert!(rejected > 0, "expected allocator cap to reject output buffer allocation");
 }
 
-#[test]
 fn decode_into_returns_error_on_oom() {
-    let lock = lock_allocator();
     let data = include_bytes!("../../../test-images/jpeg/medium_horiz_samp_2500x1786.jpg").as_slice();
     let mut decoder = JpegDecoder::new(ZCursor::new(data));
     decoder.decode_headers().unwrap();
@@ -143,7 +140,7 @@ fn decode_into_returns_error_on_oom() {
     let (result, rejected) = {
         // Smaller than MCU row/upsampling buffers for a 2500px-wide image,
         // larger than small fixed-size decoder structs.
-        let guard = AllocCapGuard::new(&lock, 8 * 1024);
+        let guard = AllocCapGuard::new(8 * 1024);
         let result = decoder.decode_into(&mut output);
         (result, guard.rejected())
     };
@@ -155,9 +152,7 @@ fn decode_into_returns_error_on_oom() {
     assert!(rejected > 0, "expected allocator cap to reject MCU/upsampling buffer allocation");
 }
 
-#[test]
 fn scanline_output_returns_error_on_oom() {
-    let lock = lock_allocator();
     let data = include_bytes!("../../../test-images/jpeg/medium_horiz_samp_2500x1786.jpg").as_slice();
     let mut decoder = JpegDecoder::new(ZCursor::new(data));
     decoder.decode_headers().unwrap();
@@ -168,7 +163,7 @@ fn scanline_output_returns_error_on_oom() {
     let (result, rejected) = {
         // Smaller than the scanline staging stripe buffer (2500 * 3 * 8+ bytes),
         // larger than fixed-size session structs.
-        let guard = AllocCapGuard::new(&lock, 16 * 1024);
+        let guard = AllocCapGuard::new(16 * 1024);
         let mut session = decoder.scanline_output();
         let result = session.read_scanlines(&mut scanline_buf, row_bytes);
         (result, guard.rejected())
@@ -181,9 +176,7 @@ fn scanline_output_returns_error_on_oom() {
     assert!(rejected > 0, "expected allocator cap to reject scanline staging/row buffer allocation");
 }
 
-#[test]
 fn metadata_parsing_and_icc_profile_handle_oom() {
-    let lock = lock_allocator();
     // Build a minimal header stream containing an APP2 ICC_PROFILE segment of 20 KiB.
     let icc_payload = vec![0x42u8; 20 * 1024];
     let marker_len = (2 + b"ICC_PROFILE\0".len() + 2 + icc_payload.len()) as u16;
@@ -202,7 +195,7 @@ fn metadata_parsing_and_icc_profile_handle_oom() {
     // 1. OOM during APP2 marker body / chunk copy in decode_headers returns Err.
     let mut header_decoder = JpegDecoder::new(ZCursor::new(jpeg.as_slice()));
     let (header_result, header_rejected) = {
-        let guard = AllocCapGuard::new(&lock, 16 * 1024);
+        let guard = AllocCapGuard::new(16 * 1024);
         let result = header_decoder.decode_headers();
         (result, guard.rejected())
     };
@@ -216,7 +209,7 @@ fn metadata_parsing_and_icc_profile_handle_oom() {
     let mut icc_decoder = JpegDecoder::new(ZCursor::new(jpeg.as_slice()));
     icc_decoder.decode_headers().unwrap();
     let (icc_result, icc_rejected) = {
-        let guard = AllocCapGuard::new(&lock, 16 * 1024);
+        let guard = AllocCapGuard::new(16 * 1024);
         let result = icc_decoder.icc_profile();
         (result, guard.rejected())
     };
