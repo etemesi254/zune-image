@@ -422,7 +422,7 @@ pub struct JpegDecoder<T> {
     /// `decode_into` attempt.
     pub(crate) pixels_decoded:              usize,
     /// Committed quantized coefficients for completed progressive scans.
-    pub(crate) progressive_mcus_buffer: [Vec<i16>; MAX_COMPONENTS],
+    pub(crate) progressive_mcus_buffer: [ProgressiveCoefficients; MAX_COMPONENTS],
     /// Persistent dequantized coefficients for multi-SOS sequential decoding.
     /// Repeated scans update existing blocks, including across suspended input.
     pub(crate) baseline_coefficients: [Vec<i32>; MAX_COMPONENTS],
@@ -432,7 +432,7 @@ pub struct JpegDecoder<T> {
     /// Storage is retained across EOF or cancellation so retries can reuse its
     /// capacity. Safe first-DC scans also keep its contents so a later retry can
     /// resume from a fine checkpoint without committing partial scan data.
-    pub(crate) progressive_scan_buffer: [Vec<i16>; MAX_COMPONENTS],
+    pub(crate) progressive_scan_buffer: [ProgressiveCoefficients; MAX_COMPONENTS],
     /// Reusable baseline upsampling scratch retained across pull calls.
     pub(crate) upsampler_scratch: Vec<i16>,
     /// Number of progressive scans committed into `progressive_mcus_buffer`.
@@ -503,6 +503,33 @@ pub struct JpegDecoder<T> {
     /// Sequential converted scanline progress shared across borrowing sessions.
     scanline_state:                         ScanlineState,
     pub(crate) scaled_output:              Option<Box<crate::scaled::ScaledDecodeState>>
+}
+
+/// Quantized coefficients of one progressive component.
+///
+/// Dereferences to the coefficients, 64 per block in natural order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProgressiveCoefficients {
+    pub(crate) values:  Vec<i16>,
+    /// One mask per block; bit `k` is set when the AC coefficient at zigzag index `k` is
+    /// non-zero. It saves Huffman refinement scans from reading the coefficients to find out.
+    ///
+    /// Bit 0 (DC) is never set, and arithmetic decoding does not maintain the mask.
+    pub(crate) nonzero: Vec<u64>
+}
+
+impl core::ops::Deref for ProgressiveCoefficients {
+    type Target = [i16];
+
+    fn deref(&self) -> &[i16] {
+        &self.values
+    }
+}
+
+impl core::ops::DerefMut for ProgressiveCoefficients {
+    fn deref_mut(&mut self) -> &mut [i16] {
+        &mut self.values
+    }
 }
 
 /// Output target for one MCU decode call.
@@ -2245,10 +2272,10 @@ where
             mcu_checkpoints_enabled:     false,
             incremental_mode:            false,
             scan_decode_attempted:       false,
-            progressive_mcus_buffer:     core::array::from_fn(|_| Vec::new()),
+            progressive_mcus_buffer:     core::array::from_fn(|_| ProgressiveCoefficients::default()),
             baseline_coefficients:       core::array::from_fn(|_| Vec::new()),
             baseline_seen_components:    [false; MAX_COMPONENTS],
-            progressive_scan_buffer: core::array::from_fn(|_| Vec::new()),
+            progressive_scan_buffer: core::array::from_fn(|_| ProgressiveCoefficients::default()),
             upsampler_scratch: Vec::new(),
             progressive_completed_scans: 0,
             progressive_last_good_row: 0,
@@ -2579,7 +2606,7 @@ where
                     .map_or(0, |component| component.raw_coeff.capacity())
             }),
             core::array::from_fn(|index| {
-                self.progressive_mcus_buffer[index].capacity()
+                self.progressive_mcus_buffer[index].values.capacity()
                     + self.baseline_coefficients[index].capacity()
             })
         )
@@ -4787,7 +4814,7 @@ mod planar_layout_helpers {
         assert!(decoder
             .progressive_mcus_buffer
             .iter()
-            .all(|buffer| buffer.capacity() == 0));
+            .all(|buffer| buffer.values.capacity() == 0 && buffer.nonzero.capacity() == 0));
         assert!(decoder
             .baseline_coefficients
             .iter()

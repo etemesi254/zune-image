@@ -252,13 +252,14 @@ pub(crate) trait BitStream {
 
     fn decode_mcu_ac_first<T>(
         &mut self, reader: &mut ZReader<T>, ac_table: &mut Self::ACEntropyTable,
-        block: &mut [i16; 64]
+        block: &mut [i16; 64], nonzero: &mut u64
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait;
 
     fn decode_mcu_ac_refine<T>(
-        &mut self, reader: &mut ZReader<T>, table: &mut Self::ACEntropyTable, block: &mut [i16; 64]
+        &mut self, reader: &mut ZReader<T>, table: &mut Self::ACEntropyTable,
+        block: &mut [i16; 64], nonzero: &mut u64
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait;
@@ -1609,7 +1610,8 @@ impl BitStream for BitStreamHuffman {
     }
 
     fn decode_mcu_ac_first<T>(
-        &mut self, reader: &mut ZReader<T>, ac_table: &mut Arc<HuffmanTable>, block: &mut [i16; 64]
+        &mut self, reader: &mut ZReader<T>, ac_table: &mut Arc<HuffmanTable>,
+        block: &mut [i16; 64], nonzero: &mut u64
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait
@@ -1632,7 +1634,8 @@ impl BitStream for BitStreamHuffman {
             if fac != 0 {
                 // fast ac path
                 k += ((fac >> 4) & 15) as usize; // run
-                block[UN_ZIGZAG[self.ac_position(k)?] & 63] = (fac >> 8).wrapping_mul(bit); // value
+                let value = (fac >> 8).wrapping_mul(bit);
+                store_coefficient(block, nonzero, self.ac_position(k)?, value);
                 self.drop_bits_unpadded((fac & 15) as u8);
                 k += 1;
             } else {
@@ -1645,7 +1648,8 @@ impl BitStream for BitStreamHuffman {
                     k += r as usize;
                     r = self.get_bits_unpadded(symbol as u8);
                     symbol = huff_extend(r, symbol);
-                    block[UN_ZIGZAG[self.ac_position(k)?] & 63] = (symbol as i16).wrapping_mul(bit);
+                    let value = (symbol as i16).wrapping_mul(bit);
+                    store_coefficient(block, nonzero, self.ac_position(k)?, value);
                     k += 1;
                 } else {
                     if r != 15 {
@@ -1667,7 +1671,8 @@ impl BitStream for BitStreamHuffman {
     }
     #[allow(clippy::too_many_lines)]
     fn decode_mcu_ac_refine<T>(
-        &mut self, reader: &mut ZReader<T>, table: &mut Arc<HuffmanTable>, block: &mut [i16; 64]
+        &mut self, reader: &mut ZReader<T>, table: &mut Arc<HuffmanTable>, block: &mut [i16; 64],
+        nonzero: &mut u64
     ) -> Result<bool, DecodeErrors>
     where
         T: ZByteReaderTrait
@@ -1718,46 +1723,50 @@ impl BitStream for BitStreamHuffman {
                 // A correction bit is 1 if the absolute value of the coefficient must be increased
 
                 if k <= self.spec_end {
+                    let mut pending = *nonzero & band_mask(k, self.spec_end);
                     'advance_nonzero: loop {
-                        let coefficient = &mut block[UN_ZIGZAG[k as usize & 63] & 63];
-
-                        if *coefficient != 0 {
-                            if self.bits_left < 1 {
-                                self.refill(reader)?;
-                                if self.bits_left < 1 && self.marker.is_some() {
-                                    return Err(DecodeErrors::Format(
-                                        "Marker found where not expected in refine bit".to_string()
-                                    ));
-                                }
-                            }
-                            if self.get_bit() == 1 && (*coefficient & bit) == 0 {
-                                if *coefficient > 0 {
-                                    *coefficient = coefficient.wrapping_add(bit);
-                                } else {
-                                    *coefficient = coefficient.wrapping_sub(bit);
-                                }
-                            }
+                        // Zeros before the next correction, or up to the end of the band.
+                        let next = if pending == 0 {
+                            i32::from(self.spec_end) + 1
                         } else {
-                            r -= 1;
+                            pending.trailing_zeros() as i32
+                        };
+                        let zeros = next - i32::from(k);
+                        if r < zeros {
+                            // reached target zero coefficient.
+                            k += r as u8;
+                            break 'advance_nonzero;
+                        }
+                        if pending == 0 {
+                            k = self.spec_end;
+                            break 'advance_nonzero;
+                        }
+                        r -= zeros;
+                        k = next as u8;
+                        pending &= pending - 1;
 
-                            if r < 0 {
-                                // reached target zero coefficient.
-                                break 'advance_nonzero;
+                        if self.bits_left < 1 {
+                            self.refill(reader)?;
+                            if self.bits_left < 1 && self.marker.is_some() {
+                                return Err(DecodeErrors::Format(
+                                    "Marker found where not expected in refine bit".to_string()
+                                ));
                             }
+                        }
+                        if self.get_bit() == 1 {
+                            correct_coefficient(block, k as usize, bit);
                         }
 
                         if k == self.spec_end {
                             break 'advance_nonzero;
                         }
-
                         k += 1;
                     }
                 }
 
                 if symbol != 0 {
-                    let pos = UN_ZIGZAG[k as usize & 63];
                     // output new non-zero coefficient.
-                    block[pos & 63] = symbol as i16;
+                    store_coefficient(block, nonzero, k as usize, symbol as i16);
                 }
 
                 k += 1;
@@ -1768,42 +1777,19 @@ impl BitStream for BitStreamHuffman {
             }
         }
         if self.eob_run > 0 {
-            // only run if block does not consists of purely zeroes
-            //
-            // Zero the DC term and OR all 64 coefficients together: a whole-block fold
-            // vectorizes cleanly, unlike `&block[1..] != &[0; 63]` (a 126-byte memcmp call)
-            // or a 63-element fold.
-            let dc_term = block[0];
-            block[0] = 0;
-            let any_nonzero = block
-                .iter()
-                .fold(0, |acc, &coefficient| acc | coefficient)
-                != 0;
-            block[0] = dc_term;
-            if any_nonzero {
+            // Everything left in the band is either a correction or stays zero.
+            let mut pending = *nonzero & band_mask(k, self.spec_end);
+            if pending != 0 {
                 self.refill(reader)?;
 
-                while k <= self.spec_end {
-                    let coefficient = &mut block[UN_ZIGZAG[k as usize & 63] & 63];
-
-                    if *coefficient != 0 {
-                        // Zero coefficients consume no correction bit, so do not refill for them.
-                        if self.bits_left < 1 {
-                            self.refill(reader)?;
-                        }
-                        if self.get_bit() == 1 {
-                            // check if we already modified it, if so do nothing, otherwise
-                            // append the correction bit.
-                            if (*coefficient & bit) == 0 {
-                                if *coefficient >= 0 {
-                                    *coefficient = coefficient.wrapping_add(bit);
-                                } else {
-                                    *coefficient = coefficient.wrapping_sub(bit);
-                                }
-                            }
-                        }
+                while pending != 0 {
+                    if self.bits_left < 1 {
+                        self.refill(reader)?;
                     }
-                    k += 1;
+                    if self.get_bit() == 1 {
+                        correct_coefficient(block, pending.trailing_zeros() as usize, bit);
+                    }
+                    pending &= pending - 1;
                 }
             }
             // count a block completed in EOB run
@@ -1837,6 +1823,37 @@ impl BitStream for BitStreamHuffman {
         // the zeros went with the buffer
         self.zeros_past_end = 0;
     }
+}
+
+/// Store an AC coefficient at zigzag index `k`, keeping the block's non-zero mask in step.
+#[inline(always)]
+fn store_coefficient(block: &mut [i16; 64], nonzero: &mut u64, k: usize, value: i16) {
+    let k = k & 63;
+    block[UN_ZIGZAG[k] & 63] = value;
+    *nonzero = (*nonzero & !(1 << k)) | (u64::from(value != 0) << k);
+}
+
+/// Apply a set correction bit to the non-zero coefficient at zigzag index `k`, unless an
+/// earlier (corrupt) scan already set that bit.
+#[inline(always)]
+fn correct_coefficient(block: &mut [i16; 64], k: usize, bit: i16) {
+    let coefficient = &mut block[UN_ZIGZAG[k & 63] & 63];
+    if (*coefficient & bit) == 0 {
+        *coefficient = if *coefficient > 0 {
+            coefficient.wrapping_add(bit)
+        } else {
+            coefficient.wrapping_sub(bit)
+        };
+    }
+}
+
+/// Bits `start..=end` of a block mask; empty when `start > end`.
+#[inline(always)]
+fn band_mask(start: u8, end: u8) -> u64 {
+    if start > end {
+        return 0;
+    }
+    (u64::MAX << (start & 63)) & (u64::MAX >> (63 - (end & 63)))
 }
 
 /// Do the equivalent of JPEG HUFF_EXTEND
