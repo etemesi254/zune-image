@@ -58,7 +58,7 @@ jobs:
             rustflags: ""
           - name: linux-msrv
             os: ubuntu-latest
-            toolchain: "1.92"
+            toolchain: "1.93"
             test-args: ""
             rustflags: ""
           - name: macos-stable
@@ -172,11 +172,11 @@ jobs:
           ${{ matrix.test-args }}
 
   msrv:
-    name: Workspace MSRV (1.92)
+    name: Workspace MSRV (1.93)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.92"
+          toolchain: "1.93"
       - run: cargo check --workspace --locked
