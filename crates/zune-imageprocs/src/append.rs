@@ -21,7 +21,13 @@ pub enum AppendDirection {
 
 /// Append filter
 ///
-/// Takes the last two images on the stack and stitches them together.
+/// Takes all images on the stack and stitches them together in order, leaving a single
+/// image. They must have the same depth and colorspace. Images smaller than the largest
+/// are aligned to the top (or left), and the space left over is zero.
+///
+/// With animated images the result is animated too, with the frames, delays and loop count
+/// of the longest one. Images with fewer frames repeat their last one, so still images are
+/// on every frame.
 pub struct Append {
     direction: AppendDirection,
 }
@@ -85,9 +91,20 @@ impl OperationsTrait for Append {
                 }
             }
         }
+        if images.iter().any(|i| i.frames_len() == 0) {
+            return Err(ImageErrors::GenericStr("Image has no frames for append"));
+        }
         // Take all images out
         let imgs: Vec<Image> = core::mem::take(images);
         let first = &imgs[0];
+        // the result has the frames of the longest image, or the first of the longest
+        let timing = imgs.iter().fold(first, |longest, img| {
+            if img.frames_len() > longest.frames_len() {
+                img
+            } else {
+                longest
+            }
+        });
 
         let depth = first.depth();
         let colorspace = first.colorspace();
@@ -110,15 +127,10 @@ impl OperationsTrait for Append {
 
         let mut new_frames = Vec::new();
 
-        // Assume same frame count across images
-        for frame_idx in 0..first.frames_ref().len() {
+        for (frame_idx, frame) in timing.frames_ref().iter().enumerate() {
             let mut new_channels = Vec::new();
 
-            let channels_len = first.frames_ref()[frame_idx]
-                .channels_ref(colorspace, false)
-                .len();
-
-            for ch_idx in 0..channels_len {
+            for ch_idx in 0..colorspace.num_components() {
                 // Channel lengths are in bytes
                 let new_dims = new_width * new_height * depth.size_of();
                 let mut out_channel = Channel::new_with_bit_type(new_dims, bit_type);
@@ -135,10 +147,17 @@ impl OperationsTrait for Append {
                 new_channels.push(out_channel);
             }
 
-            new_frames.push(Frame::new(new_channels));
+            new_frames.push(Frame::new_with_duration(
+                new_channels,
+                frame.numerator(),
+                frame.denominator(),
+            ));
         }
 
-        let result = Image::new_frames(new_frames, depth, new_width, new_height, colorspace);
+        let mut result = Image::new_frames(new_frames, depth, new_width, new_height, colorspace);
+        result
+            .metadata_mut()
+            .set_loop_count(timing.metadata().loop_count());
         images.push(result);
 
         Ok(())
@@ -160,7 +179,8 @@ fn append_many<T: Default + zune_image::channel::Pod>(
     for img in imgs {
         let (w, h) = img.dimensions();
 
-        let frame = &img.frames_ref()[frame_idx];
+        // images with fewer frames repeat their last one
+        let frame = &img.frames_ref()[frame_idx.min(img.frames_len() - 1)];
         let channel = &frame.channels_ref(img.colorspace(), false)[ch_idx];
         let data: &[T] = channel.reinterpret_as()?;
 
@@ -187,4 +207,56 @@ fn append_many<T: Default + zune_image::channel::Pod>(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::frame::Frame;
+    use zune_image::image::Image;
+
+    use super::AppendDirection;
+    use crate::FilterExt;
+
+    fn still(value: u8) -> Image {
+        Image::fill(value, ColorSpace::Luma, 1, 1)
+    }
+
+    /// An animation of one pixel, frame `i` shown for `i + 1` hundredths of a second
+    fn animation(values: &[u8]) -> Image {
+        let mut image = still(values[0]);
+        image.frames_mut()[0].set_duration(1, 100);
+        for (i, value) in values.iter().enumerate().skip(1) {
+            let frame = Frame::from_u8(&[*value], ColorSpace::Luma, i + 1, 100);
+            image.push_frame(frame).unwrap();
+        }
+        image.metadata_mut().set_loop_count(Some(3));
+        image
+    }
+
+    #[test]
+    fn still_images_are_repeated_on_every_frame() {
+        let animated = || animation(&[1, 2, 3]);
+        for (joined, expected) in [
+            (animated().append(&[still(9)], AppendDirection::Horizontal), [[1, 9], [2, 9], [3, 9]]),
+            (still(9).append(&[animated()], AppendDirection::Vertical), [[9, 1], [9, 2], [9, 3]]),
+            (animated().append(&[animated()], AppendDirection::Vertical), [[1, 1], [2, 2], [3, 3]]),
+        ] {
+            let joined = joined.unwrap();
+            assert_eq!(joined.flatten_to_u8(), expected);
+            let delays: Vec<_> =
+                joined.frames_ref().iter().map(|f| (f.numerator(), f.denominator())).collect();
+            assert_eq!(delays, [(1, 100), (2, 100), (3, 100)]);
+            assert_eq!(joined.metadata().loop_count(), Some(3));
+        }
+    }
+
+    #[test]
+    fn shorter_animations_repeat_their_last_frame() {
+        let (two, three) = (animation(&[1, 2]), animation(&[5, 6, 7]));
+        let joined = two.clone().append(&[three.clone()], AppendDirection::Horizontal).unwrap();
+        assert_eq!(joined.flatten_to_u8(), [[1, 5], [2, 6], [2, 7]]);
+        let joined = three.append(&[two], AppendDirection::Horizontal).unwrap();
+        assert_eq!(joined.flatten_to_u8(), [[5, 1], [6, 2], [7, 2]]);
+    }
 }

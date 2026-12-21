@@ -39,6 +39,38 @@ pub struct SsimDetection {
     pub output_scores: Arc<Mutex<Option<(Vec<f32>, f32)>>>,
 }
 
+/// Measure the structural similarity of two images.
+///
+/// This runs [`SsimDetection`] and returns its result: the score of each channel
+/// and their mean. `1.0` means the images are identical.
+///
+/// # Errors
+/// If the images differ in dimensions or number of channels.
+///
+/// # Example
+/// ```
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_image::image::Image;
+/// use zune_imageprocs::ssim::ssim;
+///
+/// let a = Image::fill(100_u8, ColorSpace::RGB, 32, 32);
+/// let (channels, mean) = ssim(&a, &a)?;
+/// assert_eq!(channels.len(), 3);
+/// assert!(mean > 0.999);
+/// # Ok::<(), zune_image::errors::ImageErrors>(())
+/// ```
+pub fn ssim(reference: &Image, test: &Image) -> Result<(Vec<f32>, f32), ImageErrors> {
+    if reference.colorspace().num_components() != test.colorspace().num_components() {
+        return Err(ImageErrors::GenericStr(
+            "SSIM requires images with the same number of channels",
+        ));
+    }
+    let op = SsimDetection::new();
+    op.execute_multiple(&mut vec![reference.clone(), test.clone()])?;
+    let scores = lock(&op.output_scores).and_then(|mut scores| scores.take());
+    scores.ok_or(ImageErrors::GenericStr("SSIM computed no score"))
+}
+
 impl Default for SsimDetection {
     fn default() -> Self {
         Self::new()

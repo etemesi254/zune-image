@@ -17,12 +17,16 @@
 //! ```
 use crate::prelude::*;
 use crate::affine::AffineTransform;
+use crate::append::{Append, AppendDirection};
 use crate::bilateral_filter::BilateralFilter;
 use crate::blend::Blend;
 use crate::brighten::Brighten;
 use crate::composite::{Composite, CompositeMethod, Gravity};
 use crate::contrast::Contrast;
 use crate::flip::FlipDirection;
+use crate::hald_clut::HaldClut;
+use crate::pad::Pad;
+use crate::smush::{Smush, SmushDirection};
 use crate::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
 use crate::mirror::MirrorMode;
 use crate::resize::{ResizeDimensions, ResizeMethod};
@@ -38,17 +42,30 @@ fn apply_op<O: OperationsTrait>(mut img: Image, op: O) -> Result<Image, ImageErr
     Ok(img)
 }
 
+/// Run an operation on a stack of images, returning the one it leaves
+fn apply_stack<O: OperationsTrait>(mut stack: Vec<Image>, op: O) -> Result<Image, ImageErrors> {
+    op.execute_multiple(&mut stack)?;
+    stack
+        .pop()
+        .ok_or(ImageErrors::GenericStr("The operation left no image"))
+}
+
 /// Extension trait providing ergonomic, chainable image filters.
 ///
 /// Every method consumes and returns a single `Image` and delegates to an
 /// `OperationsTrait` implementation from this crate.
 ///
-/// Two-image operations that draw one image onto another ([`composite`](Self::composite),
-/// [`composite_gravity`](Self::composite_gravity) and [`blend`](Self::blend)) take the
-/// second image as an argument, with `self` as the destination, and only borrow it. Operations on a
-/// whole stack of images (e.g. [`Append`](crate::append::Append),
-/// [`AverageSequence`](crate::average::AverageSequence)) are not part of this API
-/// and should be executed via `OperationsTrait::execute_multiple`.
+/// Operations on more than one image take the others as arguments, and only borrow them:
+///
+/// - [`composite`](Self::composite), [`composite_gravity`](Self::composite_gravity) and
+///   [`blend`](Self::blend) draw another image onto `self`.
+/// - [`append`](Self::append) and [`smush`](Self::smush) join other images to `self`.
+/// - [`hald_clut`](Self::hald_clut) recolors `self` with a lookup table image.
+///
+/// [`AverageSequence`](crate::average::AverageSequence) and [`Swap`](crate::swap::Swap)
+/// treat every image the same, so they are not part of this API. Run them on a
+/// `Vec<Image>` with `OperationsTrait::execute_multiple`. To compare two images, see
+/// [`ssim`](crate::ssim::ssim()).
 ///
 /// # Design intent
 ///
@@ -256,7 +273,10 @@ pub trait FilterExt: Sized {
     ///
     /// This converts the image from its current embedded color profile to the specified
     /// target profile (e.g., sRGB, Display P3). If the image lacks an embedded ICC
-    /// profile, this method does nothing.
+    /// profile, it is treated as sRGB.
+    ///
+    /// Grayscale images stay grayscale, and get a grayscale version of the target profile
+    /// with the same tone curve, as an RGB profile cannot describe them.
     ///
     /// **Note:** This requires the `cms` feature to be enabled in your `Cargo.toml`.
     ///
@@ -789,6 +809,308 @@ pub trait FilterExt: Sized {
     ///
     /// Returns `ImageErrors` if the underlying operation fails.
     fn sobel(self) -> Result<Self, ImageErrors>;
+
+    /// Joins this image and `images` into one, side by side or top to bottom.
+    ///
+    /// The images are placed in order, starting with this one and with no gap between
+    /// them. The result is as wide (or tall) as all of them together, and as tall (or
+    /// wide) as the largest. Smaller images are aligned to the top (or left), and the
+    /// space left over is zero: black, or transparent if the images have alpha.
+    ///
+    /// To leave a gap or overlap the images, use [`smush`](Self::smush).
+    ///
+    /// # Arguments
+    ///
+    /// * `images` - The images to join to this one. They must have the same depth and
+    ///   colorspace as `self`, but may be any size. They are only borrowed, so they can
+    ///   be reused.
+    /// * `direction` - [`AppendDirection::Horizontal`] places the images left to right,
+    ///   [`AppendDirection::Vertical`] top to bottom.
+    ///
+    /// # Returns
+    ///
+    /// Returns the joined `Image`. It is a new image without the metadata of the
+    /// originals, such as EXIF data and ICC profiles.
+    ///
+    /// If any of the images is animated, so is the result, with the frames, delays and loop
+    /// count of the longest one. Images with fewer frames repeat their last one, so still
+    /// images are on every frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if:
+    /// - `images` is empty.
+    /// - the images differ in depth or colorspace.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::errors::ImageErrors;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::append::AppendDirection;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let left = Image::fill(0_u8, ColorSpace::RGB, 100, 80);
+    /// let right = Image::fill(255_u8, ColorSpace::RGB, 50, 60);
+    ///
+    /// let joined = left.append(&[right], AppendDirection::Horizontal)?;
+    /// assert_eq!(joined.dimensions(), (150, 80));
+    /// # Ok::<(), ImageErrors>(())
+    /// ```
+    fn append(self, images: &[Self], direction: AppendDirection) -> Result<Self, ImageErrors>;
+    /// Joins this image and `images` into one, with a gap or an overlap between them.
+    ///
+    /// Like [`append`](Self::append), but `offset` pixels apart. Gaps, and the space
+    /// next to images smaller than the largest, are zero: black, or transparent if the
+    /// images have alpha. Where images overlap, the later one replaces the earlier one,
+    /// without blending; use [`composite`](Self::composite) for that.
+    ///
+    /// # Arguments
+    ///
+    /// * `images` - The images to join to this one. They must have the same depth and
+    ///   colorspace as `self`, but may be any size. They are only borrowed, so they can
+    ///   be reused.
+    /// * `direction` - [`SmushDirection::Horizontal`] places the images left to right,
+    ///   [`SmushDirection::Vertical`] top to bottom.
+    /// * `offset` - The distance between an image and the next, in pixels.
+    ///   - Positive values leave a gap.
+    ///   - `0` places them edge to edge.
+    ///   - Negative values overlap them.
+    ///
+    /// # Returns
+    ///
+    /// Returns the joined `Image`, or `self` unchanged if `images` is empty. The joined
+    /// image has only the first frame of animated images, and no metadata such as EXIF
+    /// data and ICC profiles.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the images differ in depth or colorspace.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::errors::ImageErrors;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::smush::SmushDirection;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let photo = Image::fill(200_u8, ColorSpace::RGB, 100, 80);
+    /// let others = [photo.clone(), photo.clone()];
+    ///
+    /// // a contact sheet of three photos, 10 pixels apart
+    /// let sheet = photo.clone().smush(&others, SmushDirection::Vertical, 10)?;
+    /// assert_eq!(sheet.dimensions(), (100, 3 * 80 + 2 * 10));
+    ///
+    /// // each photo covers the last 20 pixels of the one before
+    /// let strip = photo.smush(&others, SmushDirection::Horizontal, -20)?;
+    /// assert_eq!(strip.dimensions(), (3 * 100 - 2 * 20, 80));
+    /// # Ok::<(), ImageErrors>(())
+    /// ```
+    fn smush(
+        self, images: &[Self], direction: SmushDirection, offset: i32,
+    ) -> Result<Self, ImageErrors>;
+    /// Recolors the image with a Hald color lookup table (CLUT).
+    ///
+    /// A Hald CLUT is an image that holds the output color for a grid of input colors.
+    /// It is a common way to share film simulations and color grades: apply the edits to
+    /// an unchanged (identity) CLUT in any editor, and the result gives other images the
+    /// same look. Colors between those of the grid are interpolated.
+    ///
+    /// Alpha is kept as it is. In `f32` images, values above `1.0` are clamped, as the table
+    /// ends there.
+    ///
+    /// # Arguments
+    ///
+    /// * `clut` - The lookup table. It must be square, with a side that is the cube of its
+    ///   level: `64x64` for level 4, `512x512` for level 8. Its depth and colorspace may
+    ///   differ from those of `self`. It is only borrowed, so it can be reused.
+    ///
+    /// # Returns
+    ///
+    /// Returns the recolored `Image`, in the depth and colorspace it had. Only grayscale
+    /// images change theirs, to be able to hold the colors of the CLUT: `Luma` becomes
+    /// `RGB`, and `LumaA` becomes `RGBA`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if:
+    /// - `clut` is not square, or its side is not a cube.
+    /// - the colorspace of either image cannot be converted to RGB.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::errors::ImageErrors;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// // An identity CLUT of level 4: 16 steps per channel, red changing fastest.
+    /// // Usually this is a file, opened with `Image::open`
+    /// let identity = Image::from_fn::<u8, _>(64, 64, ColorSpace::RGB, |y, x, pixel| {
+    ///     let index = y * 64 + x;
+    ///     pixel[0] = (index % 16 * 17) as u8;
+    ///     pixel[1] = (index / 16 % 16 * 17) as u8;
+    ///     pixel[2] = (index / 256 * 17) as u8;
+    /// });
+    /// // the look to apply, here a negative
+    /// let look = identity.invert()?;
+    ///
+    /// let image = Image::fill(55_u8, ColorSpace::RGB, 32, 32).hald_clut(&look)?;
+    /// assert_eq!(image.flatten_to_u8()[0][0], 200);
+    /// # Ok::<(), ImageErrors>(())
+    /// ```
+    fn hald_clut(self, clut: &Self) -> Result<Self, ImageErrors>;
+    /// Converts the image's colors into the ICC profile `icc`, and embeds it.
+    ///
+    /// The pixels are converted from the profile embedded in the image, or from sRGB if
+    /// there is none, so the image looks the same in the new profile. Use this for
+    /// profiles you have as a file, such as that of a printer. For common ones, see
+    /// [`color_transform`](Self::color_transform).
+    ///
+    /// To embed a profile without converting the pixels, use
+    /// [`ImageMetadata::set_icc_chunk`](zune_image::metadata::ImageMetadata::set_icc_chunk).
+    ///
+    /// **Note:** This requires the `cms` feature, which is on by default.
+    ///
+    /// # Arguments
+    ///
+    /// * `icc` - The destination profile: the contents of a `.icc` or `.icm` file, or the
+    ///   profile of another image.
+    ///
+    /// # Returns
+    ///
+    /// Returns the converted `Image`, with `icc` as its embedded profile.
+    ///
+    /// Grayscale images stay grayscale. If `icc` is an RGB profile, which cannot describe
+    /// them, a grayscale version of it with the same tone curve is used and embedded.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if:
+    /// - `icc`, or the profile embedded in the image, is not a valid ICC profile.
+    /// - the image is not `RGB`, `RGBA`, `Luma` or `LumaA`.
+    /// - the image is in color and one of the profiles is a grayscale one.
+    /// - the image is grayscale and one of the profiles has no tone curve.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::errors::ImageErrors;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::color_transform::ColorProfiles;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// // convert an image to the same profile as another one
+    /// let reference = Image::fill(128_u8, ColorSpace::RGB, 16, 16)
+    ///     .color_transform(ColorProfiles::DisplayP3)?;
+    /// let icc = reference.metadata().icc_chunk().unwrap().clone();
+    ///
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 16, 16).icc_transform(icc.clone())?;
+    /// assert_eq!(image.metadata().icc_chunk(), Some(&icc));
+    /// # Ok::<(), ImageErrors>(())
+    /// ```
+    #[cfg(feature = "cms")]
+    fn icc_transform(self, icc: Vec<u8>) -> Result<Self, ImageErrors>;
+    /// Adds a border around the image.
+    ///
+    /// The image grows by the size of the border; its own pixels do not change.
+    /// [`trim`](Self::trim) does the reverse.
+    ///
+    /// # Arguments
+    ///
+    /// * `pad` - The size of the border and what it is filled with.
+    ///   - [`Pad::new`] takes one size for the left and right and one for the top and
+    ///     bottom, [`Pad::new_sides`] one for each side.
+    ///   - With [`PadMethod::Constant`](crate::pad::PadMethod::Constant) the border has a
+    ///     single color: zero, unless [`Pad::with_fill`] or [`Pad::with_fill_rgba`] sets
+    ///     another one.
+    ///   - With [`PadMethod::Replicate`](crate::pad::PadMethod::Replicate) it repeats the
+    ///     pixels at the edge of the image.
+    ///
+    /// # Returns
+    ///
+    /// Returns the `Image` with its border. In animated images, every frame gets one.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if:
+    /// - the fill is an RGBA color and the image is neither RGB nor grayscale.
+    /// - the new dimensions overflow.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::errors::ImageErrors;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::pad::{Pad, PadMethod};
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::fill(0_u8, ColorSpace::RGB, 100, 50);
+    ///
+    /// // 20 pixels of orange to the left and right, 10 at the top and bottom
+    /// let orange = [1.0, 0.5, 0.0, 1.0];
+    /// let framed = image
+    ///     .clone()
+    ///     .pad(Pad::new(20, 10, PadMethod::Constant).with_fill_rgba(orange))?;
+    /// assert_eq!(framed.dimensions(), (140, 70));
+    ///
+    /// // room for a caption below the image: left, top, right, bottom
+    /// let captioned = image.pad(Pad::new_sides(0, 0, 0, 30, PadMethod::Constant))?;
+    /// assert_eq!(captioned.dimensions(), (100, 80));
+    /// # Ok::<(), ImageErrors>(())
+    /// ```
+    fn pad(self, pad: Pad) -> Result<Self, ImageErrors>;
+    /// Cuts away the border around the image, such as the margins of a scan.
+    ///
+    /// The border is everything that has the color of the top left pixel. The image is
+    /// cropped to the smallest rectangle that holds all other pixels, so areas of that
+    /// color inside the subject stay.
+    ///
+    /// # Arguments
+    ///
+    /// * `fuzz` - How different a color can be from the top left pixel and still count as
+    ///   border, from `0.0` to `1.0`.
+    ///   - `0.0` cuts away exactly that color only.
+    ///   - Around `0.05` also cuts away noise and JPEG artifacts.
+    ///   - Large values cut into the subject.
+    ///
+    /// # Returns
+    ///
+    /// Returns the trimmed `Image`, which is unchanged if it has no border. If the whole
+    /// image is of one color, a single pixel is left. For animated images the first frame
+    /// decides, and every frame is cropped the same way.
+    ///
+    /// To know the rectangle without cropping the image, use
+    /// [`Trim::bounding_box`](crate::trim::Trim::bounding_box).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ImageErrors` if the underlying operation fails.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::errors::ImageErrors;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::pad::{Pad, PadMethod};
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// // a gray page with white margins
+    /// let page = Image::fill(100_u8, ColorSpace::RGB, 60, 80);
+    /// let scan = page.pad(Pad::new(15, 25, PadMethod::Constant).with_fill(1.0))?;
+    /// assert_eq!(scan.dimensions(), (90, 130));
+    ///
+    /// assert_eq!(scan.trim(0.05)?.dimensions(), (60, 80));
+    /// # Ok::<(), ImageErrors>(())
+    /// ```
+    fn trim(self, fuzz: f32) -> Result<Self, ImageErrors>;
 }
 
 impl FilterExt for Image {
@@ -922,6 +1244,31 @@ impl FilterExt for Image {
     fn sobel(self) -> Result<Self, ImageErrors> {
         apply_op(self, crate::sobel::Sobel::new())
     }
+    fn append(self, images: &[Self], direction: AppendDirection) -> Result<Self, ImageErrors> {
+        let mut stack = vec![self];
+        stack.extend_from_slice(images);
+        apply_stack(stack, Append::new(direction))
+    }
+    fn smush(
+        self, images: &[Self], direction: SmushDirection, offset: i32,
+    ) -> Result<Self, ImageErrors> {
+        let mut stack = vec![self];
+        stack.extend_from_slice(images);
+        apply_stack(stack, Smush::new(direction, offset))
+    }
+    fn hald_clut(self, clut: &Self) -> Result<Self, ImageErrors> {
+        apply_stack(vec![self, clut.clone()], HaldClut::new())
+    }
+    #[cfg(feature = "cms")]
+    fn icc_transform(self, icc: Vec<u8>) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::color_transform::IccTransform::new(icc)?)
+    }
+    fn pad(self, pad: Pad) -> Result<Self, ImageErrors> {
+        apply_op(self, pad)
+    }
+    fn trim(self, fuzz: f32) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::trim::Trim::new(fuzz))
+    }
 }
 
 #[cfg(test)]
@@ -934,6 +1281,9 @@ mod tests {
 
     use super::FilterExt;
     use crate::affine::AffineTransform;
+    use crate::append::AppendDirection;
+    use crate::pad::{Pad, PadMethod};
+    use crate::smush::SmushDirection;
     use crate::composite::{CompositeMethod, Gravity};
     use crate::flip::FlipDirection;
     use crate::mirror::MirrorMode;
@@ -992,7 +1342,15 @@ mod tests {
             .threshold(128.0, ThresholdMethod::Binary)?
             .transpose()?
             .sobel()?
-            .scharr()?;
+            .scharr()?
+            .pad(Pad::new(2, 3, PadMethod::Constant))?
+            .trim(0.0)?
+            .append(&[image()], AppendDirection::Horizontal)?
+            .smush(&[image()], SmushDirection::Vertical, 4)?
+            .hald_clut(&Image::fill(9_u8, ColorSpace::RGB, 1, 1))?;
+        #[cfg(feature = "cms")]
+        let img = img
+            .icc_transform(moxcms::ColorProfile::new_display_p3().encode().unwrap())?;
         #[cfg(feature = "cms")]
         let img = img.color_transform(crate::color_transform::ColorProfiles::sRGB)?;
         #[cfg(feature = "fx")]
