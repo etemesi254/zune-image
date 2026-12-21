@@ -802,17 +802,9 @@ pub(crate) fn parse_app14<T: ZByteReaderTrait>(
                     "Too short of a length for App14 segment"
                 ));
             }
-            // adobe id = 6, version/flags = 5, transform = 1
-            let transform = body[11];
-            // https://exiftool.org/TagNames/JPEG.html#Adobe
-            match transform {
-                0..=2 => Some(transform),
-                _ => {
-                    return Err(DecodeErrors::Format(format!(
-                        "Unknown Adobe colorspace {transform}"
-                    )))
-                }
-            }
+            // libjpeg-turbo's examine_app14 keeps any transform byte;
+            // resolve_input_colorspace handles unknown values.
+            Some(body[11])
         } else {
             warn!("Not a valid Adobe APP14 Segment, skipping {} bytes", body.len());
             None
