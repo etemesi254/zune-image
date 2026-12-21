@@ -101,6 +101,7 @@ struct ProgressiveSmoothing<'a> {
 }
 
 impl ProgressiveSmoothing<'_> {
+    #[inline(never)]
     fn apply(&self, x: usize, y: usize, output: &mut [i32; 64]) {
         if x >= self.width || y >= self.height {
             return;
@@ -250,6 +251,50 @@ impl ProgressiveSmoothing<'_> {
             output[position] = i32::from(prediction as i16) * self.quantization[position];
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_progressive_scaled_component(
+    scaled: &mut crate::scaled::ScaledOutput, position: usize, mcu_row: usize,
+    vertical_sample: usize, mcu_x: usize, slice: &[i16], nonzero: Option<&[u64]>,
+    qt_table: &[i32; 64], smoothing: Option<&ProgressiveSmoothing<'_>>, tmp: &mut [i32; 64]
+) -> Result<(), DecodeErrors> {
+    const SPARSE_AC_ZIGZAG_MASK: u64 = ((1u64 << 10) - 1) & !1;
+    let row_stride = mcu_x * DCT_BLOCK;
+    for k in 0..vertical_sample {
+        let width_stride = k * row_stride;
+        let block_row = mcu_row * vertical_sample + k;
+        let block_row_offset = block_row * mcu_x;
+        for j in 0..mcu_x {
+            let start = j * DCT_BLOCK + width_stride;
+            let Some(qt_slice) = slice.get(start..start + DCT_BLOCK) else {
+                return Err(DecodeErrors::FormatStatic(
+                    "Invalid slice , would panic, invalid image"
+                ));
+            };
+            let ac_mask = nonzero
+                .and_then(|masks| masks.get(block_row_offset + j).copied())
+                .map(|mask| mask & !1);
+            let coeff_count = if smoothing.is_none() && ac_mask == Some(0) {
+                tmp[0] = i32::from(qt_slice[0]) * qt_table[0];
+                1
+            } else {
+                for ((x, out), qt_val) in qt_slice.iter().zip(tmp.iter_mut()).zip(qt_table.iter()) {
+                    *out = i32::from(*x) * qt_val;
+                }
+                if let Some(smoothing) = smoothing {
+                    smoothing.apply(j, block_row, tmp);
+                }
+                match ac_mask {
+                    Some(mask) if (mask & !SPARSE_AC_ZIGZAG_MASK) == 0 => 10,
+                    _ => 64
+                }
+            };
+            scaled.write_block(position, j, block_row, tmp, coeff_count)?;
+        }
+    }
+    Ok(())
 }
 
 impl<T: ZByteReaderTrait> JpegDecoder<T> {
@@ -1477,6 +1522,26 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 // iterate per effective pixels.
                 let mcu_x = component.width_stride / 8;
 
+                if let McuDecodeOutput::Scaled(scaled) = output {
+                    render_progressive_scaled_component(
+                        scaled,
+                        position,
+                        i,
+                        component.vertical_sample,
+                        mcu_x,
+                        slice,
+                        if self.is_arithmetic {
+                            None
+                        } else {
+                            Some(&block[position].nonzero)
+                        },
+                        qt_table,
+                        smoothing.as_ref(),
+                        &mut tmp
+                    )?;
+                    continue;
+                }
+
                 // iterate per every vertical sample.
                 for k in 0..component.vertical_sample {
                     for j in 0..mcu_x {
@@ -1499,12 +1564,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         }
                         if let Some(smoothing) = &smoothing {
                             smoothing.apply(j, i * component.vertical_sample + k, &mut tmp);
-                        }
-                        if let McuDecodeOutput::Scaled(scaled) = output {
-                            scaled.write_block(
-                                position, j, i * component.vertical_sample + k, &tmp,
-                            )?;
-                            continue;
                         }
                         // determine where to write.
                         let sl = &mut temp_channel[component.idct_pos..];
