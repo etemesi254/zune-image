@@ -16,6 +16,9 @@ image processing operations to Python.
   mirror, transpose and affine transforms
 - Multi-image operations: blend, composite, Hald CLUT, append, smush, average and SSIM
 - Channel masks, like ImageMagick's `-channel`
+- Decoder and encoder options, such as size limits and JPEG quality, and reading only the
+  headers of an image
+- Metadata: EXIF fields, ICC profiles, frame delays and loop counts
 - `numpy` arrays in and out
 - Type stubs (`zil.pyi`) for editors and type checkers
 
@@ -26,6 +29,8 @@ image processing operations to Python.
 - The repository contains benchmarks against other libraries (opencv, vips, image-rs)
 
 ### Usage
+
+The [Python guide](../../docs/usage/python.md) covers everything the module does. In short:
 
 ```python
 import zil

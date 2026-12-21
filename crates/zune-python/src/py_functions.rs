@@ -7,10 +7,13 @@
  */
 
 use std::fs::read;
+use std::io::BufReader;
+use std::path::PathBuf;
 
 use numpy::{PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
 use zune_core::bit_depth::{BitDepth, ByteEndian};
 use zune_core::bytestream::{ZCursor, ZReader};
 use zune_core::colorspace::ColorSpace;
@@ -30,6 +33,7 @@ use zune_imageprocs::average::AverageSequence;
 
 use crate::py_enums::ImageFormat;
 use crate::py_image::Image;
+use crate::py_options::ImageInfo;
 
 /// Guess an image format from bytes
 ///
@@ -41,6 +45,31 @@ pub fn guess_format(bytes: &[u8]) -> ImageFormat {
         Some((format, _)) => ImageFormat::from(format),
         None => ImageFormat::Unknown
     }
+}
+
+/// What to read the headers of
+#[derive(FromPyObject)]
+pub enum FileOrBytes {
+    Bytes(PyBackedBytes),
+    File(PathBuf)
+}
+
+/// Read the headers of an image, without decoding its pixels
+///
+/// # Arguments
+/// source: The path of a file, or the contents of one as `bytes`
+#[pyfunction]
+pub fn read_info(source: FileOrBytes) -> PyResult<ImageInfo> {
+    let metadata = match source {
+        FileOrBytes::Bytes(bytes) => zune_image::utils::decode_info(ZCursor::new(&bytes[..])),
+        FileOrBytes::File(file) => {
+            zune_image::utils::decode_info(BufReader::new(std::fs::File::open(file)?))
+        }
+    };
+    metadata
+        .as_ref()
+        .map(ImageInfo::new)
+        .ok_or_else(|| PyErr::new::<PyException, _>("The headers of the image cannot be read"))
 }
 
 fn to_numpy_from_bytes<'py, T: Copy + Default + 'static + numpy::Element + Send>(
@@ -122,7 +151,7 @@ fn decode_result(
 /// - EXIF orientation is not taken into account, for that, use Image::decode() + image.auto_orient() function
 #[pyfunction]
 #[allow(clippy::too_many_lines)]
-pub fn imread(py: Python<'_>, file: String) -> PyResult<Bound<'_, PyAny>> {
+pub fn imread(py: Python<'_>, file: PathBuf) -> PyResult<Bound<'_, PyAny>> {
     // some functions will allocate only once, e.g jpeg and qoi as they have
     // non-complicated decode_into apis
     //

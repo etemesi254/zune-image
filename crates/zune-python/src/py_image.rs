@@ -8,25 +8,27 @@
 mod numpy_bindings;
 
 use std::any::TypeId;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use numpy::{
     dtype, Element, PyArray2, PyArray3, PyArrayDescrMethods, PyArrayMethods, PyUntypedArray,
     PyUntypedArrayMethods
 };
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::{PyException, PyIndexError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 use zune_core::bit_depth::BitType;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace as ZColorSpace;
 use zune_core::log::warn;
-use zune_core::options::DecoderOptions;
+use zune_core::options::DecoderOptions as ZDecoderOptions;
 use zune_image::channel_mask::ChannelMask;
 use zune_image::core_filters::colorspace::ColorspaceConv;
 use zune_image::core_filters::depth::Depth;
 use zune_image::image::Image as ZImage;
 use zune_image::traits::OperationsTrait;
-use zune_imageprocs::affine::AffineTransform;
+use zune_imageprocs::affine::AffineTransform as ZAffineTransform;
 use zune_imageprocs::append::Append;
 use zune_imageprocs::auto_orient::AutoOrient;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
@@ -58,18 +60,19 @@ use zune_imageprocs::sharpen::Sharpen;
 use zune_imageprocs::smush::Smush;
 use zune_imageprocs::sobel::Sobel;
 use zune_imageprocs::spatial::SpatialOps;
-use zune_imageprocs::ssim::SsimDetection;
 use zune_imageprocs::stretch_contrast::StretchContrast;
 use zune_imageprocs::threshold::Threshold;
 use zune_imageprocs::transfer_curve::TransferCurve;
 use zune_imageprocs::transpose::Transpose;
 use zune_imageprocs::trim::Trim;
 
+use crate::py_affine::AffineTransform;
 use crate::py_enums::{
     alpha_state, ColorProfile, ColorSpace, CompositeMethod, FlipDirection, Gravity, ImageDepth,
     ImageFormat, ImageThresholdType, JoinDirection, MirrorMode, PadMethod, ResizeFit,
     ResizeMethod, SpatialOperation, TransferDirection, TransferFunction, ZImageErrors
 };
+use crate::py_options::{decoder_options, encoder_options, DecoderOptions, EncoderOptions};
 
 /// A color for the areas `pad` and `rotate` add: one normalized value for every
 /// channel, or a normalized `(r, g, b)` / `(r, g, b, a)` tuple
@@ -107,6 +110,55 @@ impl Images<'_> {
     }
 }
 
+/// How long a frame is displayed, in seconds
+#[derive(FromPyObject, Copy, Clone)]
+pub enum Delay {
+    Fraction((usize, usize)),
+    Seconds(f64)
+}
+
+/// The delay of every frame, or one for each
+#[derive(FromPyObject)]
+pub enum Delays {
+    All(Delay),
+    PerFrame(Vec<Delay>)
+}
+
+impl Delay {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn fraction(self) -> PyResult<(usize, usize)> {
+        match self {
+            Delay::Fraction((_, 0)) => {
+                Err(PyValueError::new_err("the denominator of a delay cannot be 0"))
+            }
+            Delay::Fraction(fraction) => Ok(fraction),
+            // APNG stores 16 bit numbers, so whole milliseconds up to a minute
+            Delay::Seconds(s) if (0.0..=60.0).contains(&s) => {
+                Ok(((s * 1000.0).round() as usize, 1000))
+            }
+            Delay::Seconds(s) if s > 60.0 && s <= 65535.0 => Ok((s.round() as usize, 1)),
+            Delay::Seconds(s) => {
+                Err(PyValueError::new_err(format!("{s} seconds is not a valid delay")))
+            }
+        }
+    }
+}
+
+impl Delays {
+    fn for_frames(self, count: usize) -> PyResult<Vec<(usize, usize)>> {
+        match self {
+            Delays::All(delay) => Ok(vec![delay.fraction()?; count]),
+            Delays::PerFrame(delays) if delays.len() == count => {
+                delays.into_iter().map(Delay::fraction).collect()
+            }
+            Delays::PerFrame(delays) => Err(PyValueError::new_err(format!(
+                "expected {count} delays, one per frame, but found {}",
+                delays.len()
+            )))
+        }
+    }
+}
+
 /// Convolution weights, flat or as rows
 #[derive(FromPyObject)]
 pub enum Weights {
@@ -140,41 +192,6 @@ where
         f(&mut copy)?;
         Ok(Some(Image::new(copy)))
     }
-}
-
-/// The mask as a string `ChannelMask::parse` accepts
-fn mask_to_string(mask: ChannelMask) -> String {
-    if mask.is_all() {
-        return "all".to_string();
-    }
-    let named = [
-        (ChannelMask::RED, 'R'),
-        (ChannelMask::GREEN, 'G'),
-        (ChannelMask::BLUE, 'B'),
-        (ChannelMask::BLACK, 'K'),
-        (ChannelMask::ALPHA, 'A')
-    ];
-    let has_extra = (0..27).any(|n| mask.contains(ChannelMask::extra(n)));
-    if has_extra {
-        // extra channels have no letter, so list every channel by number
-        let mut numbers: Vec<String> = named
-            .iter()
-            .enumerate()
-            .filter(|(_, (m, _))| mask.contains(*m))
-            .map(|(i, _)| i.to_string())
-            .collect();
-        numbers.extend(
-            (0..27u8)
-                .filter(|n| mask.contains(ChannelMask::extra(*n)))
-                .map(|n| (u32::from(n) + 5).to_string())
-        );
-        return numbers.join(",");
-    }
-    named
-        .iter()
-        .filter(|(m, _)| mask.contains(*m))
-        .map(|(_, c)| *c)
-        .collect()
 }
 
 /// Execute a single filter on an image
@@ -336,14 +353,20 @@ impl Image {
     ///  - file: Filename to save the file to
     ///  - format:  The format to save the file in. If left out, it is chosen from
     ///    the file's extension
+    ///  - options: The quality and other settings of the encoder
     ///
     /// # Returns
     ///  - Nothing on success, or Exception  on error
-    #[pyo3(signature = (file, format = None))]
-    pub fn save(&self, file: String, format: Option<ImageFormat>) -> PyResult<()> {
+    #[pyo3(signature = (file, format = None, options = None))]
+    pub fn save(
+        &self, file: PathBuf, format: Option<ImageFormat>, options: Option<EncoderOptions>
+    ) -> PyResult<()> {
+        let options = encoder_options(options);
         let result = match format {
-            Some(format) => self.image.save_to(file, format.to_imageformat()),
-            None => self.image.save(file)
+            Some(format) => {
+                self.image.save_to_with_options(file, format.to_imageformat(), options)
+            }
+            None => self.image.save_with_options(file, options)
         };
         result.map_err(|e| op_error("Error encoding", e))
     }
@@ -359,7 +382,8 @@ impl Image {
     ///   by default. With `ResizeFit.Percentage` they are percentages of the current size.
     ///
     /// Give only one of `new_width` and `new_height` to scale to that side and keep
-    /// the aspect ratio (`fit` is then ignored).
+    /// the aspect ratio (`fit` is then ignored). With `ResizeFit.Area`, `new_width` is
+    /// the number of pixels in total.
     ///
     /// # Returns
     ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
@@ -377,6 +401,7 @@ impl Image {
         in_place: bool, fit: ResizeFit
     ) -> PyResult<Option<Image>> {
         let dims = match (new_width, new_height) {
+            (Some(w), None) if matches!(fit, ResizeFit::Area) => ResizeDimensions::Area(w),
             (Some(w), Some(h)) => fit.to_dimensions(w, h),
             (Some(w), None) => ResizeDimensions::WidthOnly(w),
             (None, Some(h)) => ResizeDimensions::HeightOnly(h),
@@ -712,15 +737,25 @@ impl Image {
     ///
     /// file: A string pointing to the file path
     #[staticmethod]
-    fn open(file: String) -> PyResult<Image> {
-        match ZImage::open(file) {
+    #[pyo3(signature = (file, options = None))]
+    fn open(file: PathBuf, options: Option<DecoderOptions>) -> PyResult<Image> {
+        match ZImage::open_with_options(file, decoder_options(options)) {
             Ok(img) => Ok(Image::new(img)),
             Err(e) => Err(PyErr::new::<PyException, _>(format!("Error opening image file: {e}")))
         }
     }
+    /// Decode an encoded image held in memory
+    ///
+    /// # Arguments
+    /// - bytes: The contents of an image file
+    /// - options: Limits and other settings of the decoder
     #[staticmethod]
-    fn from_bytes(bytes: &[u8]) -> PyResult<Image> {
-        decode_image(bytes)
+    #[pyo3(signature = (bytes, options = None))]
+    fn from_bytes(bytes: &[u8], options: Option<DecoderOptions>) -> PyResult<Image> {
+        match options {
+            Some(options) => decode_with_options(bytes, options.options),
+            None => decode_image(bytes)
+        }
     }
 
     /// Convert a numpy array into an image.
@@ -823,12 +858,13 @@ impl Image {
     /// Encode the image into a format and return the encoded bytes
     ///
     /// The format needs an encoder, see `ImageFormat.has_encoder()`.
+    #[pyo3(signature = (format, options = None))]
     pub fn to_bytes<'py>(
-        &self, py: Python<'py>, format: ImageFormat
+        &self, py: Python<'py>, format: ImageFormat, options: Option<EncoderOptions>
     ) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = self
             .image
-            .write_to_vec(format.to_imageformat())
+            .write_to_vec_with_options(format.to_imageformat(), encoder_options(options))
             .map_err(|e| op_error("Error encoding", e))?;
         Ok(PyBytes::new(py, &bytes))
     }
@@ -892,7 +928,7 @@ impl Image {
     /// The channels operations may change, in the form `set_channel_mask` accepts
     /// (`"all"` when no mask is set)
     pub fn channel_mask(&self) -> String {
-        mask_to_string(self.image.channel_mask())
+        self.image.channel_mask().to_string()
     }
 
     /// The embedded ICC profile, or `None` if the image has none
@@ -1105,7 +1141,7 @@ impl Image {
     pub fn affine_transform(
         &mut self, a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32, in_place: bool
     ) -> PyResult<Option<Image>> {
-        exec_filter(self, AffineTransform::new(a, b, c, d, tx, ty), in_place)
+        exec_filter(self, ZAffineTransform::new(a, b, c, d, tx, ty), in_place)
     }
 
     /// Replace each pixel with a statistic of its neighbourhood
@@ -1281,17 +1317,146 @@ impl Image {
     /// The mean SSIM over all channels; `1.0` means the images are identical.
     /// Both images must have the same dimensions.
     pub fn ssim(&self, other: &Image) -> PyResult<f32> {
-        let op = SsimDetection::new();
-        let scores = op.get_output_ptr();
-        let mut images = vec![self.image.clone(), other.image.clone()];
-        op.execute_multiple(&mut images)
-            .map_err(|e| op_error(op.name(), e))?;
-        let score = scores
-            .lock()
-            .map_err(|_| op_error(op.name(), "the result could not be read"))?
-            .as_ref()
-            .map(|(_, mean)| *mean);
-        score.ok_or_else(|| op_error(op.name(), "no score was computed"))
+        zune_imageprocs::ssim::ssim(&self.image, &other.image)
+            .map(|(_, mean)| mean)
+            .map_err(|e| op_error("SSIM", e))
+    }
+
+    /// Transform an image with an `AffineTransform`. The canvas grows to hold the result
+    ///
+    /// # Arguments
+    /// - transform: E.g. `AffineTransform.rotation(30) @ AffineTransform.scale(2, 2)`
+    /// - in_place: Whether to perform the operation in-place or to clone and return a copy
+    #[pyo3(signature = (transform, in_place = false))]
+    pub fn transform(
+        &mut self, transform: AffineTransform, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        exec_filter(self, transform.transform, in_place)
+    }
+
+    /// The format the image was decoded from, `ImageFormat.Unknown` if it wasn't
+    pub fn format(&self) -> ImageFormat {
+        let format = self.image.metadata().image_format();
+        format.map_or(ImageFormat::Unknown, ImageFormat::from)
+    }
+
+    /// The number of channels
+    pub fn channels(&self) -> usize {
+        self.image.colorspace().num_components()
+    }
+
+    /// How many bits a sample had in the file, such as 10 or 12, if that is known.
+    /// Samples of the image always use the full range of its depth
+    pub fn source_bits(&self) -> Option<u8> {
+        self.image.metadata().source_bits()
+    }
+
+    /// Whether the color channels are multiplied by alpha
+    pub fn is_premultiplied(&self) -> bool {
+        self.image.metadata().is_premultiplied_alpha()
+    }
+
+    /// The EXIF orientation, 1 to 8, if there is one. `auto_orient` applies it
+    pub fn orientation(&self) -> Option<u8> {
+        self.image.metadata().orientation()
+    }
+
+    /// The EXIF fields as text, by tag name, e.g. `{"ExposureTime": "1/200 s"}`
+    pub fn exif<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let fields = PyDict::new(py);
+        for (tag, value) in self.image.metadata().exif_strings() {
+            fields.set_item(tag, value)?;
+        }
+        Ok(fields)
+    }
+
+    /// One frame of an animation as a still image
+    ///
+    /// # Arguments
+    /// - index: The index of the frame, from 0
+    pub fn frame(&self, index: usize) -> PyResult<Image> {
+        let frame = self.image.frames_ref().get(index).ok_or_else(|| {
+            let frames = self.image.frames_len();
+            PyIndexError::new_err(format!("there is no frame {index}, the image has {frames}"))
+        })?;
+        let (width, height) = self.image.dimensions();
+        let mut image = ZImage::new_frames(
+            vec![frame.clone()],
+            self.image.depth(),
+            width,
+            height,
+            self.image.colorspace()
+        );
+        *image.metadata_mut() = self.image.metadata().clone();
+        image.metadata_mut().set_loop_count(None);
+        Ok(Image::new(image))
+    }
+
+    /// Every frame of an animation as a list of still images
+    pub fn frames(&self) -> PyResult<Vec<Image>> {
+        (0..self.image.frames_len()).map(|i| self.frame(i)).collect()
+    }
+
+    /// How long each frame is displayed, as `(numerator, denominator)` in seconds
+    pub fn frame_delays(&self) -> Vec<(usize, usize)> {
+        let frames = self.image.frames_ref().iter();
+        frames.map(|f| (f.numerator(), f.denominator())).collect()
+    }
+
+    /// Set how long frames are displayed
+    ///
+    /// # Arguments
+    /// - delays: In seconds, as a number or a `(numerator, denominator)` tuple. One for every
+    ///   frame, or a list with one per frame
+    pub fn set_frame_delays(&mut self, delays: Delays) -> PyResult<()> {
+        let delays = delays.for_frames(self.image.frames_len())?;
+        for (frame, (numerator, denominator)) in self.image.frames_mut().iter_mut().zip(delays) {
+            frame.set_duration(numerator, denominator);
+        }
+        Ok(())
+    }
+
+    /// How many times an animation plays, 0 for forever, or `None` if the file didn't say
+    pub fn loop_count(&self) -> Option<u32> {
+        self.image.metadata().loop_count()
+    }
+
+    /// Set how many times an animation plays, 0 for forever
+    pub fn set_loop_count(&mut self, loop_count: Option<u32>) {
+        self.image.metadata_mut().set_loop_count(loop_count);
+    }
+
+    /// Create an animation from still images
+    ///
+    /// # Arguments
+    /// - images: The frames, of the same size, depth and colorspace. The first frame is used of
+    ///   images that are themselves animated
+    /// - delays: See `set_frame_delays`, a tenth of a second by default
+    /// - loop_count: How many times to play it, 0 (the default) for forever
+    #[staticmethod]
+    #[pyo3(signature = (images, delays = Delays::All(Delay::Fraction((1, 10))), loop_count = 0))]
+    pub fn from_frames(
+        images: Vec<PyRef<'_, Image>>, delays: Delays, loop_count: u32
+    ) -> PyResult<Image> {
+        let Some(first) = images.first() else {
+            return Err(PyValueError::new_err("from_frames needs at least one image"));
+        };
+        let mut animation = first.frame(0)?;
+        for image in &images[1..] {
+            let (size, colorspace) = (image.image.dimensions(), image.image.colorspace());
+            if (size, colorspace) != (first.image.dimensions(), first.image.colorspace()) {
+                return Err(PyValueError::new_err(
+                    "the images differ in dimensions or colorspace"
+                ));
+            }
+            animation
+                .image
+                .push_frame(image.image.frames_ref()[0].clone())
+                .map_err(|e| op_error("from_frames", e))?;
+        }
+        animation.set_frame_delays(delays)?;
+        animation.set_loop_count(Some(loop_count));
+        Ok(animation)
     }
 }
 
@@ -1350,14 +1515,21 @@ pub fn convert_3d<T: Element + 'static>(
         2 => ZColorSpace::LumaA,
         3 => ZColorSpace::RGB,
         4 => ZColorSpace::RGBA,
-        _ => {
-            return Err(PyErr::new::<PyException, _>(format!(
-                "The dimension {:?} is not supported",
-                numpy.dtype()
-            )));
+        n => match u32::try_from(n).ok().and_then(NonZeroU32::new) {
+            Some(bands) => ZColorSpace::MultiBand(bands),
+            None => {
+                return Err(PyErr::new::<PyException, _>(format!(
+                    "An image cannot have {n} channels"
+                )))
+            }
         }
     };
-    if let Some(x) = suggested_colorspace {
+    if let Some(ColorSpace::MultiBand) = suggested_colorspace {
+        // channels without a meaning, also when there are 4 or fewer
+        if let Some(bands) = u32::try_from(dims[2]).ok().and_then(NonZeroU32::new) {
+            expected_colorspace = ZColorSpace::MultiBand(bands);
+        }
+    } else if let Some(x) = suggested_colorspace {
         let c: ZColorSpace = x.to_colorspace();
         if c.num_components() != dims[2] {
             return Err(PyErr::new::<PyException, _>(format!(
@@ -1530,8 +1702,11 @@ pub fn from_numpy(
 }
 
 pub fn decode_image(bytes: &[u8]) -> PyResult<Image> {
-    let im_result = ZImage::read(ZCursor::new(bytes), DecoderOptions::new_fast());
-    match im_result {
+    decode_with_options(bytes, ZDecoderOptions::new_fast())
+}
+
+fn decode_with_options(bytes: &[u8], options: ZDecoderOptions) -> PyResult<Image> {
+    match ZImage::read(ZCursor::new(bytes), options) {
         Ok(result) => Ok(Image::new(result)),
         Err(err) => Err(PyErr::new::<PyException, _>(format!(
             "Error decoding: {err:?}"

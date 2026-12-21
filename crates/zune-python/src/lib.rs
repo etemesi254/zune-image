@@ -34,10 +34,14 @@ use crate::py_enums::{
     ImageThresholdType, JoinDirection, MirrorMode, PadMethod, ResizeFit, ResizeMethod,
     SpatialOperation, TransferDirection, TransferFunction
 };
+use crate::py_affine::AffineTransform;
+use crate::py_options::{DecoderOptions, EncoderOptions, ImageInfo, JpegScale, PngCompression};
 
+mod py_affine;
 mod py_enums;
 mod py_functions;
 mod py_image;
+mod py_options;
 
 /// Initialize the logger.
 ///
@@ -69,11 +73,18 @@ fn zune_image(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TransferDirection>()?;
     m.add_class::<ColorProfile>()?;
     m.add_class::<JoinDirection>()?;
+    m.add_class::<AffineTransform>()?;
+    m.add_class::<DecoderOptions>()?;
+    m.add_class::<EncoderOptions>()?;
+    m.add_class::<JpegScale>()?;
+    m.add_class::<PngCompression>()?;
+    m.add_class::<ImageInfo>()?;
     m.add_function(wrap_pyfunction!(init_logger, m)?)?;
 
     m.add_function(wrap_pyfunction!(guess_format, m)?)?;
     m.add_function(wrap_pyfunction!(imread, m)?)?;
     m.add_function(wrap_pyfunction!(average, m)?)?;
+    m.add_function(wrap_pyfunction!(read_info, m)?)?;
 
     Ok(())
 }

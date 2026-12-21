@@ -3,6 +3,7 @@
 Every filter method returns a new `Image` by default, or modifies the image and
 returns `None` when called with `in_place=True`.
 """
+from os import PathLike
 from typing import Any, ClassVar, Literal, Optional, Sequence, final, overload
 
 import numpy as np
@@ -25,14 +26,24 @@ __all__ = [
     "TransferDirection",
     "ColorProfile",
     "JoinDirection",
+    "JpegScale",
+    "PngCompression",
+    "DecoderOptions",
+    "EncoderOptions",
+    "ImageInfo",
+    "AffineTransform",
     "Image",
     "init_logger",
     "guess_format",
     "imread",
+    "read_info",
     "average",
 ]
 
 _Array = NDArray[np.uint8] | NDArray[np.uint16] | NDArray[np.float32]
+_Path = str | PathLike[str]
+# seconds, as a number or a (numerator, denominator) fraction
+_Delay = float | tuple[int, int]
 _Fill = float | tuple[float, float, float] | tuple[float, float, float, float]
 
 @final
@@ -60,6 +71,9 @@ class ImageFormat:
         """Whether images can be saved in this format."""
     def has_decoder(self) -> bool:
         """Whether images in this format can be opened."""
+    @staticmethod
+    def from_extension(extension: str) -> Optional[ImageFormat]:
+        """The format images with a file extension such as `"png"` are saved in."""
 
 @final
 class ColorSpace:
@@ -79,6 +93,7 @@ class ColorSpace:
     HSV: ClassVar[ColorSpace]
     ARGB: ClassVar[ColorSpace]
     YCCK: ClassVar[ColorSpace]
+    MultiBand: ClassVar[ColorSpace]
     def __int__(self) -> int: ...
 
 @final
@@ -128,6 +143,7 @@ class ResizeFit:
     ShrinkToFit: ClassVar[ResizeFit]
     EnlargeToFit: ClassVar[ResizeFit]
     Percentage: ClassVar[ResizeFit]
+    Area: ClassVar[ResizeFit]
     def __int__(self) -> int: ...
 
 @final
@@ -163,6 +179,21 @@ class CompositeMethod:
     Xor: ClassVar[CompositeMethod]
     Multiply: ClassVar[CompositeMethod]
     Screen: ClassVar[CompositeMethod]
+    Clear: ClassVar[CompositeMethod]
+    SrcAtop: ClassVar[CompositeMethod]
+    DstOver: ClassVar[CompositeMethod]
+    DstAtop: ClassVar[CompositeMethod]
+    Add: ClassVar[CompositeMethod]
+    Saturate: ClassVar[CompositeMethod]
+    Overlay: ClassVar[CompositeMethod]
+    Darken: ClassVar[CompositeMethod]
+    Lighten: ClassVar[CompositeMethod]
+    ColorDodge: ClassVar[CompositeMethod]
+    ColorBurn: ClassVar[CompositeMethod]
+    HardLight: ClassVar[CompositeMethod]
+    SoftLight: ClassVar[CompositeMethod]
+    Difference: ClassVar[CompositeMethod]
+    Exclusion: ClassVar[CompositeMethod]
     def __int__(self) -> int: ...
 
 @final
@@ -231,6 +262,9 @@ class ColorProfile:
     DisplayP3: ClassVar[ColorProfile]
     Bt2020: ClassVar[ColorProfile]
     DciP3: ClassVar[ColorProfile]
+    DisplayP3PQ: ClassVar[ColorProfile]
+    ACEScgLinear: ClassVar[ColorProfile]
+    LAB: ClassVar[ColorProfile]
     def __int__(self) -> int: ...
 
 @final
@@ -242,20 +276,135 @@ class JoinDirection:
     def __int__(self) -> int: ...
 
 @final
+class JpegScale:
+    """Sizes a JPEG can be decoded at, which is faster than decoding it whole and resizing"""
+
+    Eighth: ClassVar[JpegScale]
+    Quarter: ClassVar[JpegScale]
+    ThreeEighths: ClassVar[JpegScale]
+    Half: ClassVar[JpegScale]
+    FiveEighths: ClassVar[JpegScale]
+    ThreeQuarters: ClassVar[JpegScale]
+    SevenEighths: ClassVar[JpegScale]
+    def __int__(self) -> int: ...
+
+@final
+class PngCompression:
+    """How hard the PNG encoder compresses"""
+
+    NoCompression: ClassVar[PngCompression]
+    Fastest: ClassVar[PngCompression]
+    Fast: ClassVar[PngCompression]
+    Balanced: ClassVar[PngCompression]
+    High: ClassVar[PngCompression]
+    def __int__(self) -> int: ...
+
+@final
+class DecoderOptions:
+    """How images are decoded: limits, strictness and format specific settings.
+
+    `strict` makes damaged files errors, `animated=False` decodes only the first frame.
+    """
+
+    def __new__(
+        cls,
+        *,
+        max_width: Optional[int] = None,
+        max_height: Optional[int] = None,
+        strict: bool = False,
+        animated: bool = True,
+        inflate_limit: Optional[int] = None,
+        png_strip_to_8bit: bool = False,
+        png_add_alpha: bool = False,
+        jpeg_colorspace: Optional[ColorSpace] = None,
+        jpeg_scale: Optional[JpegScale] = None,
+        jpeg_max_scans: Optional[int] = None,
+    ) -> DecoderOptions: ...
+
+@final
+class EncoderOptions:
+    """How images are encoded.
+
+    `quality` (1-100) is for JPEG; `effort` is for GIF, TIFF and JPEG XL; `num_threads`
+    for TIFF and JPEG XL; `intensity_target` (nits) for JPEG XL.
+    """
+
+    def __new__(
+        cls,
+        *,
+        quality: int = 80,
+        effort: int = 4,
+        num_threads: int = 4,
+        strip_metadata: bool = False,
+        jpeg_progressive: bool = False,
+        jpeg_optimize_huffman: bool = False,
+        png_compression: PngCompression = ...,
+        gif_dither: bool = False,
+        intensity_target: Optional[float] = None,
+    ) -> EncoderOptions: ...
+
+@final
+class ImageInfo:
+    """What the headers of an image say, see `read_info`"""
+
+    @property
+    def width(self) -> int: ...
+    @property
+    def height(self) -> int: ...
+    @property
+    def depth(self) -> ImageDepth: ...
+    @property
+    def colorspace(self) -> ColorSpace:
+        """The colorspace in the file; `Image.open` decodes JPEGs to RGB whatever it is."""
+    @property
+    def format(self) -> ImageFormat: ...
+    @property
+    def source_bits(self) -> Optional[int]:
+        """Bits a sample has in the file, such as 10 or 12."""
+    @property
+    def orientation(self) -> Optional[int]:
+        """The EXIF orientation, 1 to 8."""
+
+@final
+class AffineTransform:
+    """Maps each point to `(a*x + b*y + tx, c*x + d*y + ty)`.
+
+    Combine transforms with `@`; the right one is applied first.
+    """
+
+    def __new__(cls, a: float = 1.0, b: float = 0.0, c: float = 0.0, d: float = 1.0, tx: float = 0.0, ty: float = 0.0) -> AffineTransform: ...
+    @staticmethod
+    def rotation(angle: float) -> AffineTransform:
+        """Rotate clockwise by an angle in degrees."""
+    @staticmethod
+    def scale(sx: float, sy: float) -> AffineTransform: ...
+    @staticmethod
+    def shear(shx: float, shy: float) -> AffineTransform: ...
+    @staticmethod
+    def translation(tx: float, ty: float) -> AffineTransform: ...
+    def __matmul__(self, other: AffineTransform, /) -> AffineTransform: ...
+    def inverse(self) -> Optional[AffineTransform]:
+        """The transform that undoes this one, or `None` if there is none."""
+    def transform_point(self, x: float, y: float) -> tuple[float, float]: ...
+    def coefficients(self) -> tuple[float, float, float, float, float, float]:
+        """`(a, b, c, d, tx, ty)`"""
+
+@final
 class Image:
     """An image: one or more frames of planar pixels, with metadata."""
 
     @staticmethod
-    def open(file: str) -> Image:
+    def open(file: _Path, options: Optional[DecoderOptions] = None) -> Image:
         """Decode an image file; the format is detected from its contents."""
     @staticmethod
-    def from_bytes(bytes: bytes) -> Image:
+    def from_bytes(bytes: bytes, options: Optional[DecoderOptions] = None) -> Image:
         """Decode an encoded image held in memory."""
     @staticmethod
-    def from_numpy(array: _Array | NDArray[np.float64] | NDArray[np.uint32], colorspace: Optional[ColorSpace] = None) -> Image:
+    def from_numpy(array: _Array | NDArray[np.float64], colorspace: Optional[ColorSpace] = None) -> Image:
         """Create an image from a `(height, width)` or `(height, width, channels)` array.
 
-        `colorspace` defaults to one matching the number of channels.
+        `colorspace` defaults to one matching the number of channels; more than 4 give
+        a `ColorSpace.MultiBand` image. `float64` is converted to `float32`.
         """
     @staticmethod
     def fill(value: float, width: int, height: int, colorspace: ColorSpace = ..., depth: ImageDepth = ...) -> Image:
@@ -267,9 +416,9 @@ class Image:
         """Pixels as an array of shape `(height, width)` for grayscale or
         `(height, width, channels)` otherwise; `(frames, height, width, channels)`
         for animated images. The dtype follows the image depth."""
-    def to_bytes(self, format: ImageFormat) -> bytes:
+    def to_bytes(self, format: ImageFormat, options: Optional[EncoderOptions] = None) -> bytes:
         """Encode the image in `format`."""
-    def save(self, file: str, format: Optional[ImageFormat] = None) -> None:
+    def save(self, file: _Path, format: Optional[ImageFormat] = None, options: Optional[EncoderOptions] = None) -> None:
         """Encode and write the image; without `format` it is chosen from the extension."""
     def dimensions(self) -> tuple[int, int]:
         """`(width, height)`"""
@@ -295,6 +444,33 @@ class Image:
         """Embed an ICC profile (metadata only), or remove it with `None`."""
     def ssim(self, other: Image) -> float:
         """Mean structural similarity with `other`; 1.0 means identical."""
+    def format(self) -> ImageFormat:
+        """The format the image was decoded from, or `ImageFormat.Unknown`."""
+    def channels(self) -> int:
+        """The number of channels."""
+    def source_bits(self) -> Optional[int]:
+        """Bits a sample had in the file, such as 10 or 12, if known."""
+    def is_premultiplied(self) -> bool:
+        """Whether the color channels are multiplied by alpha."""
+    def orientation(self) -> Optional[int]:
+        """The EXIF orientation, 1 to 8; `auto_orient` applies it."""
+    def exif(self) -> dict[str, str]:
+        """The EXIF fields as text, e.g. `{"ExposureTime": "1/200 s"}`."""
+    @staticmethod
+    def from_frames(images: Sequence[Image], delays: _Delay | Sequence[_Delay] = ..., loop_count: int = 0) -> Image:
+        """Create an animation. `delays` is as in `set_frame_delays`, a tenth of a second by
+        default; a `loop_count` of 0 loops forever."""
+    def frame(self, index: int) -> Image:
+        """One frame of an animation as a still image."""
+    def frames(self) -> list[Image]:
+        """Every frame as a still image."""
+    def frame_delays(self) -> list[tuple[int, int]]:
+        """How long each frame is displayed, as `(numerator, denominator)` seconds."""
+    def set_frame_delays(self, delays: _Delay | Sequence[_Delay]) -> None:
+        """Set how long frames are displayed: one delay for all, or a list with one per frame."""
+    def loop_count(self) -> Optional[int]:
+        """How many times an animation plays, 0 for forever, `None` if the file didn't say."""
+    def set_loop_count(self, loop_count: Optional[int]) -> None: ...
 
     @overload
     def affine_transform(self, a: float, b: float, c: float, d: float, tx: float = 0.0, ty: float = 0.0, in_place: Literal[False] = False) -> Image:
@@ -484,7 +660,7 @@ class Image:
 
     @overload
     def resize(self, new_width: Optional[int] = None, new_height: Optional[int] = None, method: ResizeMethod = ..., in_place: Literal[False] = False, *, fit: ResizeFit = ...) -> Image:
-        """Resize, with `ResizeMethod.Lanczos3` by default. `fit` says how the image fits `new_width x new_height`; give only one side to keep the aspect ratio."""
+        """Resize, with `ResizeMethod.Lanczos3` by default. `fit` says how the image fits `new_width x new_height`; give only one side to keep the aspect ratio. With `ResizeFit.Area`, `new_width` is the number of pixels."""
     @overload
     def resize(self, new_width: Optional[int], new_height: Optional[int], method: ResizeMethod, in_place: Literal[True], *, fit: ResizeFit = ...) -> None: ...
     @overload
@@ -553,6 +729,12 @@ class Image:
     def transfer_curve(self, function: TransferFunction, direction: TransferDirection, in_place: Literal[True]) -> None: ...
 
     @overload
+    def transform(self, transform: AffineTransform, in_place: Literal[False] = False) -> Image:
+        """Transform with an `AffineTransform`; the canvas grows to hold the result."""
+    @overload
+    def transform(self, transform: AffineTransform, in_place: Literal[True]) -> None: ...
+
+    @overload
     def transpose(self, in_place: Literal[False] = False) -> Image:
         """Swap rows and columns."""
     @overload
@@ -579,11 +761,14 @@ class Image:
     def vertical_flip(self, in_place: Literal[True]) -> None: ...
 
 
-def imread(file: str) -> _Array:
+def imread(file: _Path) -> _Array:
     """Decode an image file straight to a numpy array (first frame, RGB order)."""
 
 def guess_format(bytes: bytes) -> ImageFormat:
     """Guess the format of an encoded image from its first bytes."""
+
+def read_info(source: _Path | bytes) -> ImageInfo:
+    """Read the headers of an image file, or of its contents, without decoding its pixels."""
 
 def average(images: Sequence[Image]) -> Image:
     """Average same-sized images pixel by pixel."""
