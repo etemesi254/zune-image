@@ -12,6 +12,7 @@
 //! `u16` or `f32`; `f32` samples are expected to be between `0.0` and `1.0`.
 //!
 use crate::prelude::*;
+use core::any::TypeId;
 use core::fmt::Debug;
 use core::mem::size_of;
 
@@ -439,7 +440,7 @@ impl Image {
             2 => Image::from_fn_inner::<_, _, 2>(width, height, func, colorspace),
             3 => Image::from_fn_inner::<_, _, 3>(width, height, func, colorspace),
             4 => Image::from_fn_inner::<_, _, 4>(width, height, func, colorspace),
-            _ => unreachable!(),
+            _ => unimplemented!(),
         }
     }
 
@@ -687,6 +688,53 @@ impl Image {
     /// The number of frames; more than one means the image is animated
     pub fn frames_len(&self) -> usize {
         self.frames.len()
+    }
+
+    /// Add a frame to the end of the image, making it animated
+    ///
+    /// How long each frame is displayed is part of the [`Frame`], and how many times
+    /// the animation plays is [`ImageMetadata::set_loop_count`].
+    ///
+    /// # Errors
+    /// If the frame's channels do not match the image's dimensions, depth and
+    /// colorspace. The image is then unchanged.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::frame::Frame;
+    /// use zune_image::image::Image;
+    ///
+    /// let mut animation = Image::fill(0_u8, ColorSpace::RGB, 8, 8);
+    /// animation.frames_mut()[0].set_duration(1, 2);
+    /// // white for a tenth of a second
+    /// animation.push_frame(Frame::from_u8(&[255; 8 * 8 * 3], ColorSpace::RGB, 1, 10))?;
+    /// assert!(animation.is_animated());
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    pub fn push_frame(&mut self, frame: Frame) -> Result<(), ImageErrors> {
+        let (width, height) = self.dimensions();
+        let bytes = width * height * self.depth().size_of();
+        let sample = match self.depth() {
+            BitDepth::Sixteen => TypeId::of::<u16>(),
+            BitDepth::Float32 => TypeId::of::<f32>(),
+            _ => TypeId::of::<u8>(),
+        };
+        let channels = frame.channels_vec_ref();
+
+        if channels.len() != self.colorspace().num_components()
+            || channels
+                .iter()
+                .any(|channel| channel.len() != bytes || channel.type_id() != sample)
+        {
+            return Err(ImageErrors::GenericString(format!(
+                "The frame does not match the image, which is {width}x{height} {:?} {:?}",
+                self.depth(),
+                self.colorspace()
+            )));
+        }
+        self.frames.push(frame);
+        Ok(())
     }
 }
 
