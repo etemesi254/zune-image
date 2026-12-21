@@ -274,7 +274,8 @@ decoder or routine they are in.
 - `benchmarks`: benchmarks comparing the crates with other popular image libraries.
 - `fuzz-corpus`: interesting image files used for fuzzing.
 - `test-images`: images for testing various parts of the decoders.
-- `docs`: documentation on [adding a test](docs/AddingATest.md),
+- `docs`: [usage guides](docs/usage/README.md) for Rust, Python, C and JavaScript, and
+  documentation on [adding a test](docs/AddingATest.md),
   [a decoder](docs/AddingNewDecoder.md) and [a colorspace](docs/AddingANewColorspace.md).
 
 ## Why yet another image library
