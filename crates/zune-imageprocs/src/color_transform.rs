@@ -24,10 +24,14 @@ pub enum ColorProfiles {
     AdobeRgb,
     /// Display P3
     DisplayP3,
+    DisplayP3PQ,
     /// ITU-R BT.2020
     Bt2020,
     /// DCI-P3 (digital cinema)
     DciP3,
+    ACEScgLinear,
+    /// Generic LAb profile
+    LAB,
 }
 /// Transforms an image from its embedded ICC color profile to a target color profile.
 ///
@@ -84,8 +88,11 @@ impl OperationsTrait for ColorTransform {
             ColorProfiles::sRGB => ColorProfile::new_srgb(),
             ColorProfiles::AdobeRgb => ColorProfile::new_adobe_rgb(),
             ColorProfiles::DisplayP3 => ColorProfile::new_display_p3(),
+            ColorProfiles::DisplayP3PQ => ColorProfile::new_display_p3_pq(),
             ColorProfiles::Bt2020 => ColorProfile::new_bt2020(),
             ColorProfiles::DciP3 => ColorProfile::new_dci_p3(),
+            ColorProfiles::ACEScgLinear => ColorProfile::new_aces_cg_linear(),
+            ColorProfiles::LAB => ColorProfile::new_lab(),
         };
 
         convert_profiles(image, &color_profile, &dest_color_profile, self.name())?;
