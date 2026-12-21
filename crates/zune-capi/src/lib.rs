@@ -14,13 +14,6 @@ mod structs;
 mod utils;
 
 pub type ZImage = Image;
-#[no_mangle]
-#[cfg(target_os = "windows")]
-pub extern "C" fn __chkstk() {}
-
-#[cfg(target_os = "windows")]
-#[no_mangle]
-pub extern "C" fn _fltused() {}
 
 #[test]
 fn hello() {
