@@ -85,20 +85,8 @@ impl core::cmp::PartialOrd for BitType {
 }
 impl core::cmp::Ord for BitType {
     fn cmp(&self, other: &Self) -> Ordering {
-        if self == other {
-            core::cmp::Ordering::Equal
-        } else if *self == BitType::U8 {
-            // this did not match with the other bit
-            // type so it must be the smaller one
-            // eg Depth u8, depth u16
-            core::cmp::Ordering::Less
-        } else if *self == BitType::U16 && *other == BitType::F32 {
-            core::cmp::Ordering::Less
-        } else if *self == BitType::F32 {
-            core::cmp::Ordering::Greater
-        } else {
-            unreachable!()
-        }
+        // u8 < u16 < f32
+        self.to_depth().size_of().cmp(&other.to_depth().size_of())
     }
 }
 impl BitDepth {
@@ -206,4 +194,14 @@ pub enum ByteEndian {
     LE,
     /// Big Endian byte-order
     BE,
+}
+
+#[test]
+fn bit_types_order_by_precision() {
+    let types = [BitType::U8, BitType::U16, BitType::F32];
+    for (i, a) in types.iter().enumerate() {
+        for (j, b) in types.iter().enumerate() {
+            assert_eq!(a.cmp(b), i.cmp(&j));
+        }
+    }
 }
