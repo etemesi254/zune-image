@@ -25,3 +25,27 @@ fn targa_that_the_probe_rejects() {
     assert_eq!(image.metadata().image_format(), Some(ImageFormat::TGA));
     assert_eq!(image.flatten_to_u8()[0], [42]);
 }
+
+/// Reading from a file and from memory must give the same pixels: files are read
+/// through a buffer, and decoders must handle reads that cross its end
+#[test]
+fn files_and_memory_decode_the_same() {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::options::DecoderOptions;
+
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-images");
+    let mut compared = 0;
+    for folder in ["bmp", "gif", "qoi", "tga", "tiff", "webp", "white"] {
+        for entry in std::fs::read_dir(format!("{root}/{folder}")).unwrap() {
+            let path = entry.unwrap().path();
+            let Ok(data) = std::fs::read(&path) else { continue };
+            let memory = Image::read(ZCursor::new(&data), DecoderOptions::default());
+            let (Ok(file), Ok(memory)) = (Image::open(&path), memory) else {
+                continue;
+            };
+            assert!(file.frames_ref() == memory.frames_ref(), "{}", path.display());
+            compared += 1;
+        }
+    }
+    assert!(compared > 20, "only {compared} files were compared");
+}
