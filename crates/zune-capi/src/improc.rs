@@ -1,48 +1,87 @@
-use std::ffi::c_float;
+use std::ffi::{c_char, c_float};
+use std::ptr;
 
+use zune_core::bit_depth::BitDepth;
 use zune_image::core_filters::colorspace::ColorspaceConv;
 use zune_image::core_filters::depth::Depth;
+use zune_image::errors::ImageErrors;
+use zune_image::metadata::AlphaState;
 use zune_image::traits::OperationsTrait;
+use zune_imageprocs::affine::AffineTransform;
+use zune_imageprocs::append::Append;
 use zune_imageprocs::auto_orient::AutoOrient;
+use zune_imageprocs::average::AverageSequence;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
+use zune_imageprocs::blend::Blend;
 use zune_imageprocs::blur::Blur;
+use zune_imageprocs::box_blur::BoxBlur;
 use zune_imageprocs::brighten::Brighten;
+use zune_imageprocs::color_matrix::ColorMatrix;
+use zune_imageprocs::color_transform::{ColorTransform, IccTransform};
+use zune_imageprocs::composite::Composite;
 use zune_imageprocs::contrast::Contrast;
+use zune_imageprocs::convolve::Convolve;
 use zune_imageprocs::crop::Crop;
 use zune_imageprocs::exposure::Exposure;
 use zune_imageprocs::flip::{Flip, FlipDirection};
+use zune_imageprocs::fx::Fx;
 use zune_imageprocs::gamma::Gamma;
+use zune_imageprocs::hald_clut::HaldClut;
+use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
 use zune_imageprocs::median::MedianBlur;
+use zune_imageprocs::mirror::Mirror;
+use zune_imageprocs::pad::Pad;
+use zune_imageprocs::premul_alpha::PremultiplyAlpha;
+use zune_imageprocs::resize::Resize;
+use zune_imageprocs::rotate::Rotate;
 use zune_imageprocs::scharr::Scharr;
+use zune_imageprocs::sharpen::Sharpen;
+use zune_imageprocs::smush::Smush;
 use zune_imageprocs::sobel::Sobel;
+use zune_imageprocs::spatial::SpatialOps;
 use zune_imageprocs::stretch_contrast::StretchContrast;
+use zune_imageprocs::threshold::Threshold;
+use zune_imageprocs::transfer_curve::TransferCurve;
 use zune_imageprocs::transpose::Transpose;
+use zune_imageprocs::trim::Trim;
 
-use crate::enums::{ZImageColorspace, ZImageDepth};
+use crate::enums::{
+    ZColorProfile, ZCompositeMethod, ZFlipDirection, ZGravity, ZImageColorspace, ZImageDepth,
+    ZJoinDirection, ZMirrorMode, ZPadMethod, ZResizeFit, ZResizeMethod, ZSpatialOperation,
+    ZThresholdMethod, ZTransferDirection, ZTransferFunction
+};
 use crate::errno::{ZStatus, ZStatusType};
+use crate::structs::ZAffine;
+use crate::utils::{guard, image_list, image_mut, image_ref, slice, string, Failure};
 use crate::ZImage;
 
+/// Run an operation on an image. It is checked first that it supports the image, and only
+/// the channels of the image's mask change
 fn exec_imgproc<T>(image: *mut ZImage, filter: T, status: *mut ZStatus)
 where
     T: OperationsTrait
 {
-    if status.is_null() {
-        return;
-    }
-    if image.is_null() {
-        unsafe {
-            *status = ZStatus::new("Image is null", ZStatusType::ZilImageIsNull);
-        };
-        return;
-    }
-    let image = unsafe { &mut *image };
+    guard(status, || Ok(filter.execute(image_mut(image)?)?));
+}
 
-    if let Err(err) = filter.execute_impl(image) {
-        unsafe {
-            *status = ZStatus::new(err.to_string(), ZStatusType::ZilImageOperationError);
-        }
+/// Run an operation that needs a stack of images, returning the one it leaves
+fn exec_multiple<T>(filter: &T, mut images: Vec<ZImage>) -> Result<ZImage, Failure>
+where
+    T: OperationsTrait
+{
+    filter.execute_multiple(&mut images)?;
+    images
+        .pop()
+        .ok_or_else(|| ImageErrors::GenericStr("The operation left no image").into())
+}
+
+/// An RGBA color given as four floats, black if it is null
+fn color(rgba: *const c_float) -> [f32; 4] {
+    if rgba.is_null() {
+        return [0.0, 0.0, 0.0, 1.0];
     }
+    unsafe { *rgba.cast::<[f32; 4]>() }
 }
 
 /// Adjust the contrast of an image in place
@@ -51,7 +90,7 @@ where
 /// \param contrast: Amount to adjust contrast by
 /// \param status: Reports whether image operation was successful, should not be null
 ///
-/// if any of `image` or `status` is null, nothing happens
+/// if `image` is null, nothing happens
 ///
 #[no_mangle]
 pub extern "C" fn zil_imgproc_adjust_contrast(
@@ -134,8 +173,13 @@ pub extern "C" fn zil_imgproc_exposure(
 pub extern "C" fn zil_imgproc_change_depth(
     image: *mut ZImage, to: ZImageDepth, status: *mut ZStatus
 ) {
-    let depth = Depth::new(to.to_depth());
-    exec_imgproc(image, depth, status);
+    guard(status, || {
+        let depth = to.to_depth();
+        if depth == BitDepth::Unknown {
+            return Err(ImageErrors::GenericStr("Cannot convert to an unknown depth").into());
+        }
+        Ok(Depth::new(depth).execute(image_mut(image)?)?)
+    });
 }
 
 /// Change image colorspace to a different one
@@ -149,8 +193,13 @@ pub extern "C" fn zil_imgproc_change_depth(
 pub extern "C" fn zil_imgproc_convert_colorspace(
     image: *mut ZImage, to: ZImageColorspace, status: *mut ZStatus
 ) {
-    let colorspace = ColorspaceConv::new(to.to_colorspace());
-    exec_imgproc(image, colorspace, status)
+    guard(status, || {
+        let colorspace = to.to_colorspace();
+        if colorspace.num_components() == 0 {
+            return Err(ImageErrors::GenericStr("Cannot convert to this colorspace").into());
+        }
+        Ok(ColorspaceConv::new(colorspace).execute(image_mut(image)?)?)
+    });
 }
 
 /// Crop an image, creating a smaller image from a bigger image
@@ -359,4 +408,408 @@ pub extern "C" fn zil_imgproc_scharr(image: *mut ZImage, status: *mut ZStatus) {
 #[no_mangle]
 pub extern "C" fn zil_imgproc_median_blur(image: *mut ZImage, radius: usize, status: *mut ZStatus) {
     exec_imgproc(image, MedianBlur::new(radius), status)
+}
+
+/// Resize an image to exactly a width and height
+///
+/// \param image: Non-null image
+/// \param width: The new width
+/// \param height: The new height
+/// \param method: The resampling filter
+/// \param status: Image operation reporter
+///
+/// See `zil_imgproc_resize_fit` to keep the aspect ratio
+#[no_mangle]
+pub extern "C" fn zil_imgproc_resize(
+    image: *mut ZImage, width: usize, height: usize, method: ZResizeMethod, status: *mut ZStatus
+) {
+    zil_imgproc_resize_fit(image, width, height, ZResizeFit::ZilFitExact, method, status);
+}
+
+/// Resize an image, with a choice of how it fits the width and height
+///
+/// \param image: Non-null image
+/// \param width: The width of the box to fit, or what `fit` says it is
+/// \param height: The height of the box to fit, or what `fit` says it is
+/// \param fit: How the image fits the box, e.g. `ZilFitShrink` for thumbnails
+/// \param method: The resampling filter
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_resize_fit(
+    image: *mut ZImage, width: usize, height: usize, fit: ZResizeFit, method: ZResizeMethod,
+    status: *mut ZStatus
+) {
+    exec_imgproc(
+        image,
+        Resize::new(fit.to_dimensions(width, height), method.to_method()),
+        status
+    );
+}
+
+/// Rotate an image clockwise
+///
+/// Multiples of 90 degrees are exact. For others the canvas grows to hold the rotated image
+///
+/// \param image: Non-null image
+/// \param angle: The angle in degrees
+/// \param background: The color of the uncovered corners, 4 floats (red, green, blue, alpha)
+/// from 0.0 to 1.0. Null for black
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_rotate(
+    image: *mut ZImage, angle: f32, background: *const c_float, status: *mut ZStatus
+) {
+    let filter = Rotate::new(angle).with_background_rgba(color(background));
+    exec_imgproc(image, filter, status);
+}
+
+/// Flip an image left to right, top to bottom, or both
+#[no_mangle]
+pub extern "C" fn zil_imgproc_flip(
+    image: *mut ZImage, direction: ZFlipDirection, status: *mut ZStatus
+) {
+    exec_imgproc(image, Flip::new(direction.to_flip()), status);
+}
+
+/// Reflect one half of an image onto the other
+///
+/// \param mode: The half to keep
+#[no_mangle]
+pub extern "C" fn zil_imgproc_mirror(image: *mut ZImage, mode: ZMirrorMode, status: *mut ZStatus) {
+    exec_imgproc(image, Mirror::new(mode.to_mirror()), status);
+}
+
+/// Add a border to an image
+///
+/// \param image: Non-null image
+/// \param left: Pixels to add on the left
+/// \param top: Pixels to add at the top
+/// \param right: Pixels to add on the right
+/// \param bottom: Pixels to add at the bottom
+/// \param method: What to fill the border with
+/// \param fill: The color for `ZilPadConstant`, 4 floats (red, green, blue, alpha) from 0.0 to
+/// 1.0. Null for black
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_pad(
+    image: *mut ZImage, left: usize, top: usize, right: usize, bottom: usize, method: ZPadMethod,
+    fill: *const c_float, status: *mut ZStatus
+) {
+    let filter =
+        Pad::new_sides(left, top, right, bottom, method.to_pad()).with_fill_rgba(color(fill));
+    exec_imgproc(image, filter, status);
+}
+
+/// Cut away a border that has the color of the top left pixel
+///
+/// \param fuzz: How different a color can be and still be cut away, 0.0 to 1.0
+#[no_mangle]
+pub extern "C" fn zil_imgproc_trim(image: *mut ZImage, fuzz: f32, status: *mut ZStatus) {
+    exec_imgproc(image, Trim::new(fuzz), status);
+}
+
+/// Rotate, scale, shear or move an image. The canvas grows to hold the result
+///
+/// \param transform: The transform, see `zil_affine_rotation` and the functions like it
+#[no_mangle]
+pub extern "C" fn zil_imgproc_affine(
+    image: *mut ZImage, transform: ZAffine, status: *mut ZStatus
+) {
+    exec_imgproc(image, AffineTransform::from(transform), status);
+}
+
+/// Blur with the average of a `(2 * radius + 1)` square
+#[no_mangle]
+pub extern "C" fn zil_imgproc_box_blur(image: *mut ZImage, radius: usize, status: *mut ZStatus) {
+    exec_imgproc(image, BoxBlur::new(radius), status);
+}
+
+/// Sharpen with an unsharp mask
+///
+/// \param sigma: The size of the details to sharpen, as for `zil_imgproc_gaussian_blur`
+/// \param threshold: Differences smaller than this are left alone, in the image's sample range
+/// \param percentage: The strength
+#[no_mangle]
+pub extern "C" fn zil_imgproc_sharpen(
+    image: *mut ZImage, sigma: f32, threshold: u16, percentage: u8, status: *mut ZStatus
+) {
+    exec_imgproc(image, Sharpen::new(sigma, threshold, percentage), status);
+}
+
+/// Convolve an image with a kernel
+///
+/// \param weights: The kernel, row by row
+/// \param length: The number of weights: 9 (3x3), 25 (5x5) or 49 (7x7)
+/// \param scale: Results are multiplied by this, e.g. 1 / (the sum of the weights)
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_convolve(
+    image: *mut ZImage, weights: *const c_float, length: usize, scale: f32, status: *mut ZStatus
+) {
+    guard(status, || {
+        let weights = slice(weights, length, "The array of weights")?.to_vec();
+        Ok(Convolve::try_new(weights, scale)?.execute(image_mut(image)?)?)
+    });
+}
+
+/// Replace each pixel with a statistic of the `(2 * radius + 1)` square around it
+#[no_mangle]
+pub extern "C" fn zil_imgproc_spatial(
+    image: *mut ZImage, radius: usize, operation: ZSpatialOperation, status: *mut ZStatus
+) {
+    exec_imgproc(image, SpatialOps::new(radius, operation.to_spatial()), status);
+}
+
+/// Compare every sample with a threshold
+///
+/// \param threshold: In the image's sample range: 0-255, 0-65535 or 0.0-1.0
+/// \param method: What to do with samples above and below it
+#[no_mangle]
+pub extern "C" fn zil_imgproc_threshold(
+    image: *mut ZImage, threshold: f32, method: ZThresholdMethod, status: *mut ZStatus
+) {
+    exec_imgproc(image, Threshold::new(threshold, method.to_threshold()), status);
+}
+
+/// Adjust the hue, saturation and lightness
+///
+/// \param hue: Degrees to rotate the hue by, 0.0 for no change
+/// \param saturation: A multiplier, 1.0 for no change
+/// \param lightness: A multiplier, 1.0 for no change
+#[no_mangle]
+pub extern "C" fn zil_imgproc_hsv_adjust(
+    image: *mut ZImage, hue: f32, saturation: f32, lightness: f32, status: *mut ZStatus
+) {
+    exec_imgproc(image, HsvAdjust::new(hue, saturation, lightness), status);
+}
+
+/// Transform the colors with a matrix
+///
+/// \param matrix: 4 rows (red, green, blue, alpha out) of 5 columns (red, green, blue, alpha
+/// in, and an offset), 20 floats row by row. Samples are 0.0 to 1.0
+#[no_mangle]
+pub extern "C" fn zil_imgproc_color_matrix(
+    image: *mut ZImage, matrix: *const c_float, status: *mut ZStatus
+) {
+    guard(status, || {
+        let values = slice(matrix, 20, "The matrix")?;
+        let mut matrix = [[0.0; 5]; 4];
+        for (row, values) in matrix.iter_mut().zip(values.chunks_exact(5)) {
+            row.copy_from_slice(values);
+        }
+        Ok(ColorMatrix::new(matrix).execute(image_mut(image)?)?)
+    });
+}
+
+/// Convert between gamma-encoded samples and linear light
+#[no_mangle]
+pub extern "C" fn zil_imgproc_transfer_curve(
+    image: *mut ZImage, function: ZTransferFunction, direction: ZTransferDirection,
+    status: *mut ZStatus
+) {
+    exec_imgproc(
+        image,
+        TransferCurve::new(function.to_transfer(), direction.to_conversion()),
+        status
+    );
+}
+
+/// Multiply the color channels by alpha, does nothing to images without alpha
+#[no_mangle]
+pub extern "C" fn zil_imgproc_premultiply_alpha(image: *mut ZImage, status: *mut ZStatus) {
+    exec_imgproc(image, PremultiplyAlpha::new(AlphaState::PreMultiplied), status);
+}
+
+/// Divide the color channels by alpha, does nothing to images without alpha
+#[no_mangle]
+pub extern "C" fn zil_imgproc_unpremultiply_alpha(image: *mut ZImage, status: *mut ZStatus) {
+    exec_imgproc(image, PremultiplyAlpha::new(AlphaState::NonPreMultiplied), status);
+}
+
+/// Convert an image from its embedded ICC profile (or sRGB if it has none) to a built-in
+/// one, which is then embedded
+#[no_mangle]
+pub extern "C" fn zil_imgproc_color_transform(
+    image: *mut ZImage, profile: ZColorProfile, status: *mut ZStatus
+) {
+    exec_imgproc(image, ColorTransform::new(profile.to_profile()), status);
+}
+
+/// Convert an image from its embedded ICC profile (or sRGB if it has none) to another one,
+/// which is then embedded
+///
+/// \param icc: The contents of the profile, e.g. of a `.icc` file
+/// \param size: The size of the profile in bytes
+#[no_mangle]
+pub extern "C" fn zil_imgproc_icc_transform(
+    image: *mut ZImage, icc: *const u8, size: usize, status: *mut ZStatus
+) {
+    guard(status, || {
+        let icc = slice(icc, size, "The profile")?.to_vec();
+        Ok(IccTransform::new(icc)?.execute(image_mut(image)?)?)
+    });
+}
+
+/// Apply a math expression to every sample
+///
+/// \param expression: E.g. `"val * 0.5"` or `"r: r * 1.5"`, samples are 0.0 to 1.0
+#[no_mangle]
+pub extern "C" fn zil_imgproc_fx(
+    image: *mut ZImage, expression: *const c_char, status: *mut ZStatus
+) {
+    guard(status, || {
+        let expression = string(expression, "The expression")?;
+        Ok(Fx::new(expression).execute(image_mut(image)?)?)
+    });
+}
+
+/// Draw one image onto another
+///
+/// \param image: The image to draw on
+/// \param source: The image to draw, which is not changed. It needs the same depth and
+/// colorspace
+/// \param method: How to combine the two
+/// \param x: Where the left of the source goes
+/// \param y: Where the top of the source goes
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_composite(
+    image: *mut ZImage, source: *const ZImage, method: ZCompositeMethod, x: usize, y: usize,
+    status: *mut ZStatus
+) {
+    composite(image, source, &Composite::new(method.to_composite(), (x, y)), status);
+}
+
+/// Draw one image onto another, in the center or a corner
+///
+/// See `zil_imgproc_composite`
+#[no_mangle]
+pub extern "C" fn zil_imgproc_composite_gravity(
+    image: *mut ZImage, source: *const ZImage, method: ZCompositeMethod, gravity: ZGravity,
+    status: *mut ZStatus
+) {
+    let filter = Composite::new_gravity(method.to_composite(), gravity.to_gravity());
+    composite(image, source, &filter, status);
+}
+
+fn composite(
+    image: *mut ZImage, source: *const ZImage, filter: &Composite, status: *mut ZStatus
+) {
+    guard(status, || {
+        not_same(image, source)?;
+        Ok(filter.composite(image_ref(source)?, image_mut(image)?)?)
+    });
+}
+
+/// Rust's references may not alias, so an image cannot be drawn on itself
+fn not_same(image: *const ZImage, source: *const ZImage) -> Result<(), Failure> {
+    if ptr::eq(image, source) {
+        return Err(Failure::new(
+            ZStatusType::ZilImageOperationError,
+            "The source is the image itself, use zil_zimg_clone to copy it"
+        ));
+    }
+    Ok(())
+}
+
+/// Mix two images: `image = source * alpha + image * (1 - alpha)`
+///
+/// \param image: The image to change
+/// \param source: The image to mix in. It needs the same dimensions, depth and colorspace
+/// \param alpha: How much of `source`, 0.0 to 1.0
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_blend(
+    image: *mut ZImage, source: *const ZImage, alpha: f32, status: *mut ZStatus
+) {
+    guard(status, || {
+        not_same(image, source)?;
+        Ok(Blend::new(alpha).blend(image_ref(source)?, image_mut(image)?)?)
+    });
+}
+
+/// Recolor an image with a Hald color lookup table
+///
+/// \param clut: The table, a square image such as 512x512 for level 8
+#[no_mangle]
+pub extern "C" fn zil_imgproc_hald_clut(
+    image: *mut ZImage, clut: *const ZImage, status: *mut ZStatus
+) {
+    guard(status, || {
+        let images = vec![image_ref(image)?.clone(), image_ref(clut)?.clone()];
+        let result = exec_multiple(&HaldClut::new(), images)?;
+        *image_mut(image)? = result;
+        Ok(())
+    });
+}
+
+/// Join images to the right of, or below, an image
+///
+/// \param image: The first image, which becomes the result
+/// \param others: The images to join to it, which are not changed. They need the same depth
+/// and colorspace
+/// \param count: The number of images in `others`
+/// \param direction: Side by side or top to bottom
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_append(
+    image: *mut ZImage, others: *const *const ZImage, count: usize, direction: ZJoinDirection,
+    status: *mut ZStatus
+) {
+    join(image, others, count, &Append::new(direction.to_append()), status);
+}
+
+/// Like `zil_imgproc_append`, with a gap between the images
+///
+/// \param offset: Pixels between the images, negative to overlap them
+#[no_mangle]
+pub extern "C" fn zil_imgproc_smush(
+    image: *mut ZImage, others: *const *const ZImage, count: usize, direction: ZJoinDirection,
+    offset: i32, status: *mut ZStatus
+) {
+    join(image, others, count, &Smush::new(direction.to_smush(), offset), status);
+}
+
+fn join<T: OperationsTrait>(
+    image: *mut ZImage, others: *const *const ZImage, count: usize, filter: &T,
+    status: *mut ZStatus
+) {
+    guard(status, || {
+        let mut images = vec![image_ref(image)?.clone()];
+        images.extend(image_list(others, count)?.into_iter().cloned());
+        let result = exec_multiple(filter, images)?;
+        *image_mut(image)? = result;
+        Ok(())
+    });
+}
+
+/// Average images pixel by pixel, e.g. to reduce the noise of several exposures
+///
+/// \param images: The images, which are not changed. They need the same dimensions, depth and
+/// colorspace
+/// \param count: The number of images
+/// \param status: Image operation reporter
+///
+/// \returns A new image, free it with `zil_zimg_free`. Null on errors
+#[no_mangle]
+pub extern "C" fn zil_imgproc_average(
+    images: *const *const ZImage, count: usize, status: *mut ZStatus
+) -> *mut ZImage {
+    guard(status, || {
+        let images = image_list(images, count)?.into_iter().cloned().collect();
+        let result = exec_multiple(&AverageSequence::new(), images)?;
+        Ok(Box::into_raw(Box::new(result)))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Measure how similar two images are, with the structural similarity index (SSIM)
+///
+/// \returns The mean of every channel, 1.0 if the images are identical. NaN on errors
+#[no_mangle]
+pub extern "C" fn zil_imgproc_ssim(
+    a: *const ZImage, b: *const ZImage, status: *mut ZStatus
+) -> f32 {
+    guard(status, || Ok(zune_imageprocs::ssim::ssim(image_ref(a)?, image_ref(b)?)?.1))
+        .unwrap_or(f32::NAN)
 }

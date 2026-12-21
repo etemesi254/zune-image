@@ -4,9 +4,12 @@ use zune_image::image::Image;
 
 mod enums;
 mod errno;
+mod frames;
 mod image;
 mod improc;
 mod imread;
+mod metadata;
+mod options;
 mod structs;
 mod utils;
 
@@ -72,3 +75,6 @@ fn test_status_works() {
         zil_free(c.cast());
     }
 }
+
+#[cfg(test)]
+mod tests;

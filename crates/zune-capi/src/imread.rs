@@ -1,7 +1,10 @@
 use std::ffi::{c_char, CStr};
 use std::ptr;
 
+use zune_core::bit_depth::{BitDepth, ByteEndian};
 use zune_core::bytestream::{ZByteReaderTrait, ZCursor, ZReader};
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
 use zune_core::result::DecodingResult;
 use zune_image::codecs::bmp::BmpDecoder;
 use zune_image::codecs::farbfeld::FarbFeldDecoder;
@@ -16,12 +19,14 @@ use zune_image::codecs::tga::TgaDecoder;
 use zune_image::codecs::tiff::TiffDecoder;
 use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
+use zune_image::image::Image;
 use zune_image::traits::DecodeInto;
 
 use crate::enums::{ZImageColorspace, ZImageDepth, ZImageFormat};
 use crate::errno::{ZStatus, ZStatusType};
+use crate::image::write_frame;
 use crate::structs::ZImageMetadata;
-use crate::utils::zil_free;
+use crate::utils::{guard, zil_free, Failure};
 
 const OK: i64 = 1;
 const ERROR: i64 = -1;
@@ -251,15 +256,15 @@ pub extern "C" fn zil_imdecode(
     }
     let contents = unsafe { std::slice::from_raw_parts(input, input_size) };
 
-    let Some(metadata) = zune_image::utils::decode_info(ZCursor::new(contents)) else {
-        // safety: We checked above if status is null
-        unsafe {
-            *status = ZStatus::new("Could not decode headers", ZStatusType::ZilDecodeErrors)
-        };
-        return ptr::null();
+    let decoded = match read_layout(contents) {
+        Ok(decoded) => decoded,
+        Err(e) => {
+            // safety: We checked above if status is null
+            unsafe { *status = ZStatus::new(e.to_string(), ZStatusType::ZilDecodeErrors) };
+            return ptr::null();
+        }
     };
-    let (w, h) = metadata.dimensions();
-    let size = w * h * metadata.depth().size_of() * metadata.colorspace().num_components();
+    let size = decoded.size();
 
     // zeroed, since a truncated image may not write every pixel
     let output = unsafe { libc::calloc(size.max(1), 1) };
@@ -272,23 +277,108 @@ pub extern "C" fn zil_imdecode(
         };
         return ptr::null();
     }
-    let result = zil_imdecode_into(
-        input,
-        input_size,
-        output.cast(),
-        size,
-        width,
-        height,
-        depth,
-        channels,
-        status,
-    );
-    if result != OK {
+    let buf = unsafe { std::slice::from_raw_parts_mut(output.cast(), size) };
+    if !write_decoded(contents, &decoded, buf, width, height, depth, channels, status) {
         // the caller never sees the buffer, status already has the reason
         unsafe { zil_free(output) };
         return ptr::null();
     }
     output.cast_const().cast()
+}
+
+/// An image whose headers are read
+struct Decoded {
+    width: usize,
+    height: usize,
+    depth: BitDepth,
+    colorspace: ColorSpace,
+    /// The image, for formats that `imdecode_inner` cannot decode into a buffer
+    image: Option<Image>,
+}
+
+impl Decoded {
+    /// The size of the pixels in bytes
+    fn size(&self) -> usize {
+        self.width * self.height * self.colorspace.num_components() * self.depth.size_of()
+    }
+}
+
+/// Read what the pixels of an image will be like
+fn read_layout(contents: &[u8]) -> Result<Decoded, ImageErrors> {
+    let unreadable = ImageErrors::GenericStr("Could not decode headers");
+    let Some((format, data)) = zune_image::codecs::guess_format(ZCursor::new(contents)) else {
+        return Err(unreadable);
+    };
+    match format {
+        ImageFormat::JPEG => {
+            // the metadata has the colorspace of the file, which is not always the one of the
+            // pixels: CMYK files are decoded to RGB
+            let mut decoder = JpegDecoder::new(data);
+            decoder.decode_headers()?;
+            match (decoder.output_dimensions(), decoder.output_colorspace()) {
+                (Some((width, height)), Some(colorspace)) => {
+                    Ok(Decoded { width, height, depth: BitDepth::Eight, colorspace, image: None })
+                }
+                _ => Err(unreadable),
+            }
+        }
+        ImageFormat::PNG
+        | ImageFormat::PPM
+        | ImageFormat::PSD
+        | ImageFormat::Farbfeld
+        | ImageFormat::QOI
+        | ImageFormat::JPEG_XL
+        | ImageFormat::HDR
+        | ImageFormat::BMP
+        | ImageFormat::GIF
+        | ImageFormat::TIFF
+        | ImageFormat::TGA => {
+            let metadata = zune_image::utils::decode_info(data).ok_or(unreadable)?;
+            let (width, height) = metadata.dimensions();
+            let (depth, colorspace) = (metadata.depth(), metadata.colorspace());
+            Ok(Decoded { width, height, depth, colorspace, image: None })
+        }
+        _ => {
+            let image = Image::read(data, DecoderOptions::new_fast())?;
+            let (width, height) = image.dimensions();
+            let (depth, colorspace) = (image.depth(), image.colorspace());
+            Ok(Decoded { width, height, depth, colorspace, image: Some(image) })
+        }
+    }
+}
+
+/// Write the pixels to `buf` and what they are like to the parameters which are not null
+///
+/// Returns whether that worked, `status` has the reason if not
+#[allow(clippy::too_many_arguments)]
+fn write_decoded(
+    contents: &[u8], decoded: &Decoded, buf: &mut [u8], width: *mut usize, height: *mut usize,
+    depth: *mut ZImageDepth, channels: *mut usize, status: *mut ZStatus,
+) -> bool {
+    let written = guard(status, || match &decoded.image {
+        Some(image) => write_frame(image, 0, buf).map(|_| ()),
+        None => imdecode_inner(ZCursor::new(contents), buf)
+            .map_err(|e| Failure::new(ZStatusType::ZilDecodeErrors, e.to_string())),
+    });
+    if written.is_none() {
+        return false;
+    }
+    if !width.is_null() {
+        unsafe { *width = decoded.width };
+    }
+    if !height.is_null() {
+        unsafe { *height = decoded.height };
+    }
+    if !depth.is_null() {
+        unsafe { *depth = ZImageDepth::from(decoded.depth) };
+    }
+    if !channels.is_null() {
+        unsafe { *channels = decoded.colorspace.num_components() };
+    }
+    if !status.is_null() {
+        unsafe { (*status).status = ZStatusType::ZilOk }
+    }
+    true
 }
 
 /// Decode from a byte array in memory and write pixels to `output`
@@ -320,49 +410,27 @@ pub extern "C" fn zil_imdecode_into(
     // Safety the caller is supposed to uphold this
     let buf = unsafe { std::slice::from_raw_parts_mut(output, output_size) };
 
-    match zune_image::utils::decode_info(ZCursor::new(contents)) {
-        None => {
-            let msg = "Could not decode headers".to_string();
+    let decoded = match read_layout(contents) {
+        Ok(decoded) => decoded,
+        Err(e) => {
             // safety: We checked above if status is null
-            unsafe { *status = ZStatus::new(msg, ZStatusType::ZilDecodeErrors) };
-            ERROR
+            unsafe { *status = ZStatus::new(e.to_string(), ZStatusType::ZilDecodeErrors) };
+            return ERROR;
         }
-        Some(metadata) => {
-            let (w, h) = metadata.dimensions();
-            let im_depth = metadata.depth();
-            let colorspace = metadata.colorspace();
-            let size = w * h * im_depth.size_of() * colorspace.num_components();
+    };
+    let size = decoded.size();
 
-            // the buffer has to be that big
-            if buf.len() < size {
-                let msg = format!("Expected buffer of size {},but found {}", size, buf.len());
-                // safety, we checked above if status is null
-                unsafe { *status = ZStatus::new(msg, ZStatusType::ZilNotEnoughSpaceInDest) };
-                return ERROR;
-            }
-
-            if let Err(e) = imdecode_inner(ZCursor::new(contents), buf) {
-                unsafe { *status = ZStatus::new(e.to_string(), ZStatusType::ZilDecodeErrors) };
-                return ERROR;
-            }
-            // write parameters
-            if !width.is_null() {
-                unsafe { *width = w };
-            }
-            if !height.is_null() {
-                unsafe { *height = h };
-            }
-            if !depth.is_null() {
-                unsafe { *depth = ZImageDepth::from(im_depth) };
-            }
-            if !channels.is_null() {
-                unsafe { *channels = colorspace.num_components() };
-            }
-
-            // safety, we checked above if the status is null
-            unsafe { (*status).status = ZStatusType::ZilOk }
-            OK
-        }
+    // the buffer has to be that big
+    if buf.len() < size {
+        let msg = format!("Expected buffer of size {},but found {}", size, buf.len());
+        // safety, we checked above if status is null
+        unsafe { *status = ZStatus::new(msg, ZStatusType::ZilNotEnoughSpaceInDest) };
+        return ERROR;
+    }
+    if write_decoded(contents, &decoded, buf, width, height, depth, channels, status) {
+        OK
+    } else {
+        ERROR
     }
 }
 
@@ -378,7 +446,14 @@ where
                 decoder.decode_into(output)?;
             }
             ImageFormat::PNG => {
-                let mut decoder = PngDecoder::new(data);
+                // the caller reads 16 bit samples as uint16_t
+                let endian = if cfg!(target_endian = "little") {
+                    ByteEndian::LE
+                } else {
+                    ByteEndian::BE
+                };
+                let options = DecoderOptions::default().set_byte_endian(endian);
+                let mut decoder = PngDecoder::new_with_options(data, options);
                 decoder.decode_into(output)?;
             }
             ImageFormat::PPM => {
@@ -538,7 +613,8 @@ where
                 let mut decoder = TgaDecoder::new(data);
                 decoder.decode_into(output)?;
             }
-            _ => {}
+            // read_layout decodes these
+            _ => return Err(ImageErrors::ImageDecoderNotImplemented(im_format)),
         }
     }
     Ok(())

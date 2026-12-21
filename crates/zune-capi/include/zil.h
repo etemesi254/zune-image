@@ -11,6 +11,196 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/**
+ * Built-in color profiles for `zil_imgproc_color_transform`
+ */
+typedef enum ZColorProfile {
+  /**
+   * sRGB
+   */
+  ZilProfileSrgb,
+  /**
+   * Adobe RGB (1998)
+   */
+  ZilProfileAdobeRgb,
+  /**
+   * Display P3
+   */
+  ZilProfileDisplayP3,
+  /**
+   * Display P3 with the PQ transfer function
+   */
+  ZilProfileDisplayP3PQ,
+  /**
+   * ITU-R BT.2020
+   */
+  ZilProfileBt2020,
+  /**
+   * DCI-P3 (digital cinema)
+   */
+  ZilProfileDciP3,
+  /**
+   * ACEScg, linear
+   */
+  ZilProfileAcesCgLinear,
+  /**
+   * CIE L*a*b*
+   */
+  ZilProfileLab,
+} ZColorProfile;
+
+/**
+ * How `zil_imgproc_composite` combines the source with the image. The Porter-Duff
+ * operators (up to `ZilCompositeXor`, `Clear`, `SrcAtop`, `DstOver`, `DstAtop`) are mostly
+ * useful with alpha.
+ */
+typedef enum ZCompositeMethod {
+  /**
+   * The source over the image, blended by the source's alpha
+   */
+  ZilCompositeOver,
+  /**
+   * The source replaces the image
+   */
+  ZilCompositeSrc,
+  /**
+   * The image is unchanged
+   */
+  ZilCompositeDst,
+  /**
+   * The image, only where the source is
+   */
+  ZilCompositeDstIn,
+  /**
+   * The image, only where the source is not
+   */
+  ZilCompositeDstOut,
+  /**
+   * The source, only where the image is
+   */
+  ZilCompositeSrcIn,
+  /**
+   * The source, only where the image is not
+   */
+  ZilCompositeSrcOut,
+  /**
+   * Both, where they do not overlap
+   */
+  ZilCompositeXor,
+  /**
+   * Multiply, which darkens
+   */
+  ZilCompositeMultiply,
+  /**
+   * Inverse of multiply, which lightens
+   */
+  ZilCompositeScreen,
+  /**
+   * Clear the image where the source lies
+   */
+  ZilCompositeClear,
+  /**
+   * The source on top, only where the image is
+   */
+  ZilCompositeSrcAtop,
+  /**
+   * The image over the source
+   */
+  ZilCompositeDstOver,
+  /**
+   * The image on top, only where the source is
+   */
+  ZilCompositeDstAtop,
+  /**
+   * Add the two, clamping at white
+   */
+  ZilCompositeAdd,
+  /**
+   * Add as much of the source as the image has transparency for
+   */
+  ZilCompositeSaturate,
+  /**
+   * Multiply or screen, depending on the image
+   */
+  ZilCompositeOverlay,
+  /**
+   * The darker of the two
+   */
+  ZilCompositeDarken,
+  /**
+   * The lighter of the two
+   */
+  ZilCompositeLighten,
+  /**
+   * Brighten the image to reflect the source
+   */
+  ZilCompositeColorDodge,
+  /**
+   * Darken the image to reflect the source
+   */
+  ZilCompositeColorBurn,
+  /**
+   * Multiply or screen, depending on the source
+   */
+  ZilCompositeHardLight,
+  /**
+   * A softer hard light
+   */
+  ZilCompositeSoftLight,
+  /**
+   * The absolute difference
+   */
+  ZilCompositeDifference,
+  /**
+   * Like difference, with lower contrast
+   */
+  ZilCompositeExclusion,
+} ZCompositeMethod;
+
+/**
+ * Directions for `zil_imgproc_flip`
+ */
+typedef enum ZFlipDirection {
+  /**
+   * Left to right
+   */
+  ZilFlipHorizontal,
+  /**
+   * Top to bottom
+   */
+  ZilFlipVertical,
+  /**
+   * Both, which is a rotation by 180 degrees
+   */
+  ZilFlipRotate180,
+} ZFlipDirection;
+
+/**
+ * Where `zil_imgproc_composite_gravity` places the source
+ */
+typedef enum ZGravity {
+  /**
+   * The center
+   */
+  ZilGravityCenter,
+  /**
+   * The top left corner
+   */
+  ZilGravityTopLeft,
+  /**
+   * The top right corner
+   */
+  ZilGravityTopRight,
+  /**
+   * The bottom left corner
+   */
+  ZilGravityBottomLeft,
+  /**
+   * The bottom right corner
+   */
+  ZilGravityBottomRight,
+} ZGravity;
+
 typedef enum ZImageColorspace {
   /**
    * Unknown image colorspace
@@ -58,9 +248,14 @@ typedef enum ZImageColorspace {
    */
   ZilHSL,
   /**
-   * Hue, Saturation,Variance
+   * Hue, Saturation, Value
    */
   ZilHSV,
+  /**
+   * Any number of channels without a meaning, use `zil_zimg_channels` to get
+   * how many and `zil_zimg_from_bands` to create such an image
+   */
+  ZilMultiBand,
 } ZImageColorspace;
 
 /**
@@ -154,7 +349,251 @@ typedef enum ZImageFormat {
    * Truevision TGA
    */
   ZilTGA,
+  /**
+   * Google WebP
+   */
+  ZilWEBP,
+  /**
+   * Apple HEIC/HEIF, can only be decoded
+   */
+  ZilHEIC,
+  /**
+   * JPEG 2000, can only be decoded
+   */
+  ZilJPEG_2000,
 } ZImageFormat;
+
+/**
+ * The axis `zil_imgproc_append` and `zil_imgproc_smush` join images along
+ */
+typedef enum ZJoinDirection {
+  /**
+   * Side by side, left to right
+   */
+  ZilJoinHorizontal,
+  /**
+   * Top to bottom
+   */
+  ZilJoinVertical,
+} ZJoinDirection;
+
+/**
+ * Sizes a JPEG can be decoded at, which is faster than decoding it whole and resizing
+ */
+typedef enum ZJpegScale {
+  /**
+   * The whole size, the default
+   */
+  ZilJpegFull,
+  /**
+   * 1/8 of the width and height
+   */
+  ZilJpegEighth,
+  /**
+   * 1/4 of the width and height
+   */
+  ZilJpegQuarter,
+  /**
+   * 3/8 of the width and height
+   */
+  ZilJpegThreeEighths,
+  /**
+   * 1/2 of the width and height
+   */
+  ZilJpegHalf,
+  /**
+   * 5/8 of the width and height
+   */
+  ZilJpegFiveEighths,
+  /**
+   * 3/4 of the width and height
+   */
+  ZilJpegThreeQuarters,
+  /**
+   * 7/8 of the width and height
+   */
+  ZilJpegSevenEighths,
+} ZJpegScale;
+
+/**
+ * Which half `zil_imgproc_mirror` keeps and reflects onto the other half
+ */
+typedef enum ZMirrorMode {
+  /**
+   * Keep the top half
+   */
+  ZilMirrorNorth,
+  /**
+   * Keep the bottom half
+   */
+  ZilMirrorSouth,
+  /**
+   * Keep the right half
+   */
+  ZilMirrorEast,
+  /**
+   * Keep the left half
+   */
+  ZilMirrorWest,
+} ZMirrorMode;
+
+/**
+ * What `zil_imgproc_pad` fills the border with
+ */
+typedef enum ZPadMethod {
+  /**
+   * A color
+   */
+  ZilPadConstant,
+  /**
+   * The pixels at the edge of the image
+   */
+  ZilPadReplicate,
+} ZPadMethod;
+
+/**
+ * How hard the PNG encoder compresses
+ */
+typedef enum ZPngCompression {
+  /**
+   * No compression
+   */
+  ZilPngNone,
+  /**
+   * DEFLATE level 1
+   */
+  ZilPngFastest,
+  /**
+   * DEFLATE level 3
+   */
+  ZilPngFast,
+  /**
+   * DEFLATE level 6, the default
+   */
+  ZilPngBalanced,
+  /**
+   * DEFLATE level 9: the smallest files, much slower
+   */
+  ZilPngHigh,
+} ZPngCompression;
+
+/**
+ * How `zil_imgproc_resize_fit` fits the image into the width and height it is given
+ */
+typedef enum ZResizeFit {
+  /**
+   * Exactly the width and height, ignoring the aspect ratio
+   */
+  ZilFitExact,
+  /**
+   * As large as fits inside the box, keeping the aspect ratio
+   */
+  ZilFitWithin,
+  /**
+   * As small as covers the whole box, keeping the aspect ratio
+   */
+  ZilFitFill,
+  /**
+   * Like `ZilFitWithin`, but only ever shrinks
+   */
+  ZilFitShrink,
+  /**
+   * Like `ZilFitWithin`, but only ever enlarges
+   */
+  ZilFitEnlarge,
+  /**
+   * The width and height are percentages of the current ones
+   */
+  ZilFitPercentage,
+  /**
+   * Exactly the width, the height follows the aspect ratio
+   */
+  ZilFitWidth,
+  /**
+   * Exactly the height, the width follows the aspect ratio
+   */
+  ZilFitHeight,
+  /**
+   * About `width` pixels in total, keeping the aspect ratio
+   */
+  ZilFitArea,
+} ZResizeFit;
+
+/**
+ * Resampling filters for `zil_imgproc_resize`
+ */
+typedef enum ZResizeMethod {
+  /**
+   * Lanczos with 3 lobes: sharp, the usual choice for photos
+   */
+  ZilResizeLanczos3,
+  /**
+   * Lanczos with 2 lobes: a little softer, with less ringing
+   */
+  ZilResizeLanczos2,
+  /**
+   * Bicubic
+   */
+  ZilResizeBicubic,
+  /**
+   * Catmull-Rom cubic
+   */
+  ZilResizeCatmullRom,
+  /**
+   * Mitchell-Netravali cubic: smooth, with little ringing
+   */
+  ZilResizeMitchell,
+  /**
+   * Cubic B-spline: the softest
+   */
+  ZilResizeBSpline,
+  /**
+   * Hermite cubic
+   */
+  ZilResizeHermite,
+  /**
+   * Sinc
+   */
+  ZilResizeSinc,
+  /**
+   * Bilinear
+   */
+  ZilResizeBilinear,
+  /**
+   * Average of the covered pixels when shrinking, repeated pixels when enlarging
+   */
+  ZilResizeBox,
+  /**
+   * A copy of the nearest pixel
+   */
+  ZilResizeNearest,
+} ZResizeMethod;
+
+/**
+ * The statistic `zil_imgproc_spatial` computes over each neighbourhood
+ */
+typedef enum ZSpatialOperation {
+  /**
+   * Michelson contrast, `(max - min) / (max + min)`
+   */
+  ZilSpatialContrast,
+  /**
+   * The largest value (dilation)
+   */
+  ZilSpatialMaximum,
+  /**
+   * `max - min`
+   */
+  ZilSpatialGradient,
+  /**
+   * The smallest value (erosion)
+   */
+  ZilSpatialMinimum,
+  /**
+   * The average
+   */
+  ZilSpatialMean,
+} ZSpatialOperation;
 
 /**
  * Various representations of things that may go wrong
@@ -204,6 +643,100 @@ typedef enum ZStatusType {
 } ZStatusType;
 
 /**
+ * Methods for `zil_imgproc_threshold`
+ */
+typedef enum ZThresholdMethod {
+  /**
+   * White above the threshold, black otherwise
+   */
+  ZilThresholdBinary,
+  /**
+   * Black above the threshold, white otherwise
+   */
+  ZilThresholdBinaryInv,
+  /**
+   * The threshold above it, unchanged otherwise
+   */
+  ZilThresholdTrunc,
+  /**
+   * Unchanged above the threshold, black otherwise
+   */
+  ZilThresholdToZero,
+} ZThresholdMethod;
+
+/**
+ * Which way `zil_imgproc_transfer_curve` converts
+ */
+typedef enum ZTransferDirection {
+  /**
+   * From gamma-encoded samples to linear light
+   */
+  ZilGammaToLinear,
+  /**
+   * From linear light to gamma-encoded samples
+   */
+  ZilLinearToGamma,
+} ZTransferDirection;
+
+/**
+ * Transfer functions for `zil_imgproc_transfer_curve`
+ */
+typedef enum ZTransferFunction {
+  /**
+   * sRGB
+   */
+  ZilTransferSrgb,
+  /**
+   * Rec. 709
+   */
+  ZilTransferRec709,
+  /**
+   * A power of 2.2
+   */
+  ZilTransferGamma2p2,
+  /**
+   * A power of 2.8
+   */
+  ZilTransferGamma2p8,
+  /**
+   * SMPTE ST 428-1, digital cinema
+   */
+  ZilTransferSmpte428,
+  /**
+   * Logarithmic, range 100:1
+   */
+  ZilTransferLog100,
+  /**
+   * Logarithmic, range 100 * sqrt(10):1
+   */
+  ZilTransferLog100Sqrt10,
+  /**
+   * ITU-R BT.1361
+   */
+  ZilTransferBt1361,
+  /**
+   * SMPTE 240M
+   */
+  ZilTransferSmpte240,
+  /**
+   * IEC 61966-2-4
+   */
+  ZilTransferIec61966,
+  /**
+   * Linear
+   */
+  ZilTransferLinear,
+  /**
+   * Perceptual quantizer (SMPTE ST 2084), used by HDR10
+   */
+  ZilTransferPQ,
+  /**
+   * Hybrid log-gamma (ARIB STD-B67)
+   */
+  ZilTransferHLG,
+} ZTransferFunction;
+
+/**
  * A set of channels, by role. See the [module docs](self).
  */
 typedef struct ChannelMask ChannelMask;
@@ -220,6 +753,30 @@ typedef struct ChannelMask ChannelMask;
  * compared.
  */
 typedef struct Image Image;
+
+/**
+ * How images are decoded, create one with `zil_decoder_options_new`
+ */
+typedef struct ZDecoderOptions ZDecoderOptions;
+
+/**
+ * How images are encoded, create one with `zil_encoder_options_new`
+ */
+typedef struct ZEncoderOptions ZEncoderOptions;
+
+/**
+ * An affine transform, which maps each point to `(a*x + b*y + tx, c*x + d*y + ty)`
+ *
+ * Create one with `zil_affine_rotation` and the functions like it, or fill it in
+ */
+typedef struct ZAffine {
+  float a;
+  float b;
+  float c;
+  float d;
+  float tx;
+  float ty;
+} ZAffine;
 
 /**
  * A status indicator that tells you more about things that went wrong
@@ -264,6 +821,184 @@ void __chkstk(void);
 #if defined(DEFINE_ZIL_WINDOWS)
 void _fltused(void);
 #endif
+
+/**
+ * Invert a transform
+ *
+ * \param transform: The transform to invert
+ * \param inverse: The inverse is written here, CANNOT be null
+ *
+ * \returns Whether the transform has an inverse
+ */
+bool zil_affine_inverse(struct ZAffine transform, struct ZAffine *inverse);
+
+/**
+ * The matrix product `a * b`: the transform that applies `b` first, and `a` to its result
+ */
+struct ZAffine zil_affine_multiply(struct ZAffine a, struct ZAffine b);
+
+/**
+ * A transform that rotates by an angle in degrees
+ */
+struct ZAffine zil_affine_rotation(float angle);
+
+/**
+ * A transform that scales the width and height
+ */
+struct ZAffine zil_affine_scale(float sx, float sy);
+
+/**
+ * A transform that shears horizontally and vertically
+ */
+struct ZAffine zil_affine_shear(float shx, float shy);
+
+/**
+ * A transform that moves by a number of pixels
+ */
+struct ZAffine zil_affine_translation(float tx, float ty);
+
+/**
+ * Free decoder options, does nothing if they are null
+ */
+void zil_decoder_options_free(struct ZDecoderOptions *options);
+
+/**
+ * Create decoder options with the default settings
+ *
+ * Free them with `zil_decoder_options_free`
+ */
+struct ZDecoderOptions *zil_decoder_options_new(void);
+
+/**
+ * Whether to decode every frame of an animation, `true` by default. If `false`, only the
+ * first one is
+ */
+void zil_decoder_options_set_decode_animated(struct ZDecoderOptions *options, bool animated);
+
+/**
+ * The largest a compressed stream inside a file (e.g. a PNG's pixels) may decompress to, in
+ * bytes. 1 GiB by default
+ */
+void zil_decoder_options_set_inflate_limit(struct ZDecoderOptions *options, size_t limit);
+
+/**
+ * The colorspace JPEGs are decoded to, `ZilRGB` by default. `ZilLuma` is a faster way to a
+ * grayscale image than converting it later
+ */
+void zil_decoder_options_set_jpeg_colorspace(struct ZDecoderOptions *options,
+                                             enum ZImageColorspace colorspace);
+
+/**
+ * How many scans a progressive JPEG may have, 100 by default
+ */
+void zil_decoder_options_set_jpeg_max_scans(struct ZDecoderOptions *options, size_t max_scans);
+
+/**
+ * Decode JPEGs at a fraction of their size, e.g. for thumbnails
+ */
+void zil_decoder_options_set_jpeg_scale(struct ZDecoderOptions *options, enum ZJpegScale scale);
+
+/**
+ * Refuse images larger than this, 16384 x 16384 by default
+ */
+void zil_decoder_options_set_max_dimensions(struct ZDecoderOptions *options,
+                                            size_t max_width,
+                                            size_t max_height);
+
+/**
+ * Whether to give PNGs without alpha an opaque alpha channel, `false` by default
+ */
+void zil_decoder_options_set_png_add_alpha(struct ZDecoderOptions *options, bool add_alpha);
+
+/**
+ * Whether to decode 16 bit PNGs as 8 bit ones, `false` by default
+ */
+void zil_decoder_options_set_png_strip_to_8bit(struct ZDecoderOptions *options, bool strip);
+
+/**
+ * Whether damaged or non-conforming files are errors, checksums included. `false` by
+ * default: as much as possible is decoded
+ */
+void zil_decoder_options_set_strict(struct ZDecoderOptions *options, bool strict);
+
+/**
+ * Free encoder options, does nothing if they are null
+ */
+void zil_encoder_options_free(struct ZEncoderOptions *options);
+
+/**
+ * Create encoder options with the default settings
+ *
+ * Free them with `zil_encoder_options_free`
+ */
+struct ZEncoderOptions *zil_encoder_options_new(void);
+
+/**
+ * How hard GIF, TIFF and JPEG XL encoders work for smaller files, 4 by default. PNG has
+ * `zil_encoder_options_set_png_compression`
+ */
+void zil_encoder_options_set_effort(struct ZEncoderOptions *options, uint8_t effort);
+
+/**
+ * Whether to dither GIF frames of more than 256 colors, `false` by default
+ */
+void zil_encoder_options_set_gif_dither(struct ZEncoderOptions *options, bool dither);
+
+/**
+ * How bright white is meant to be shown, in nits. Written by JPEG XL
+ */
+void zil_encoder_options_set_intensity_target(struct ZEncoderOptions *options, float nits);
+
+/**
+ * Whether to optimize the Huffman tables of JPEGs, which gives smaller files but takes
+ * longer. `false` by default
+ */
+void zil_encoder_options_set_jpeg_optimize_huffman(struct ZEncoderOptions *options, bool optimize);
+
+/**
+ * Whether to write progressive JPEGs, `false` by default
+ */
+void zil_encoder_options_set_jpeg_progressive(struct ZEncoderOptions *options, bool progressive);
+
+/**
+ * The number of threads TIFF and JPEG XL encoders may use, 4 by default
+ */
+void zil_encoder_options_set_num_threads(struct ZEncoderOptions *options, uint8_t threads);
+
+/**
+ * How hard to compress PNGs, `ZilPngBalanced` by default
+ */
+void zil_encoder_options_set_png_compression(struct ZEncoderOptions *options,
+                                             enum ZPngCompression compression);
+
+/**
+ * JPEG quality, 1 to 100, 80 by default
+ */
+void zil_encoder_options_set_quality(struct ZEncoderOptions *options, uint8_t quality);
+
+/**
+ * Whether to leave out metadata such as EXIF and the ICC profile, `false` by default
+ */
+void zil_encoder_options_set_strip_metadata(struct ZEncoderOptions *options, bool strip);
+
+/**
+ * The format to save a file in, from its extension
+ *
+ * \param file: A path or file name, e.g. `photo.png`
+ *
+ * \returns The format, or `ZilUnknownFormat` if there is no encoder for the extension
+ */
+enum ZImageFormat zil_format_from_extension(const char *file);
+
+/**
+ * Whether images in a format can be opened
+ */
+bool zil_format_has_decoder(enum ZImageFormat format);
+
+/**
+ * Whether images can be saved in a format
+ */
+bool zil_format_has_encoder(enum ZImageFormat format);
 
 /**
  * Free a memory region that was allocated by zil_malloc or internally by the library
@@ -371,10 +1106,33 @@ enum ZImageDepth zil_imdepth_new(void);
  * \param contrast: Amount to adjust contrast by
  * \param status: Reports whether image operation was successful, should not be null
  *
- * if any of `image` or `status` is null, nothing happens
+ * if `image` is null, nothing happens
  *
  */
 void zil_imgproc_adjust_contrast(ZImage *image, float contrast, struct ZStatus *status);
+
+/**
+ * Rotate, scale, shear or move an image. The canvas grows to hold the result
+ *
+ * \param transform: The transform, see `zil_affine_rotation` and the functions like it
+ */
+void zil_imgproc_affine(ZImage *image, struct ZAffine transform, struct ZStatus *status);
+
+/**
+ * Join images to the right of, or below, an image
+ *
+ * \param image: The first image, which becomes the result
+ * \param others: The images to join to it, which are not changed. They need the same depth
+ * and colorspace
+ * \param count: The number of images in `others`
+ * \param direction: Side by side or top to bottom
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_append(ZImage *image,
+                        const ZImage *const *others,
+                        size_t count,
+                        enum ZJoinDirection direction,
+                        struct ZStatus *status);
 
 /**
  * Auto orient image based on exif tag
@@ -385,6 +1143,18 @@ void zil_imgproc_adjust_contrast(ZImage *image, float contrast, struct ZStatus *
  * This is a no op in case image doesn't have an exif orientation flag
  */
 void zil_imgproc_auto_orient(ZImage *image, struct ZStatus *status);
+
+/**
+ * Average images pixel by pixel, e.g. to reduce the noise of several exposures
+ *
+ * \param images: The images, which are not changed. They need the same dimensions, depth and
+ * colorspace
+ * \param count: The number of images
+ * \param status: Image operation reporter
+ *
+ * \returns A new image, free it with `zil_zimg_free`. Null on errors
+ */
+ZImage *zil_imgproc_average(const ZImage *const *images, size_t count, struct ZStatus *status);
 
 /**
  * Apply a bilateral filter to an image
@@ -405,6 +1175,21 @@ void zil_imgproc_bilateral_filter(ZImage *image,
                                   float sigma_color,
                                   float sigma_space,
                                   struct ZStatus *status);
+
+/**
+ * Mix two images: `image = source * alpha + image * (1 - alpha)`
+ *
+ * \param image: The image to change
+ * \param source: The image to mix in. It needs the same dimensions, depth and colorspace
+ * \param alpha: How much of `source`, 0.0 to 1.0
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_blend(ZImage *image, const ZImage *source, float alpha, struct ZStatus *status);
+
+/**
+ * Blur with the average of a `(2 * radius + 1)` square
+ */
+void zil_imgproc_box_blur(ZImage *image, size_t radius, struct ZStatus *status);
 
 /**
  * Brighten an image
@@ -438,6 +1223,49 @@ void zil_imgproc_brighten(ZImage *image,
 void zil_imgproc_change_depth(ZImage *image, enum ZImageDepth to, struct ZStatus *status);
 
 /**
+ * Transform the colors with a matrix
+ *
+ * \param matrix: 4 rows (red, green, blue, alpha out) of 5 columns (red, green, blue, alpha
+ * in, and an offset), 20 floats row by row. Samples are 0.0 to 1.0
+ */
+void zil_imgproc_color_matrix(ZImage *image, const float *matrix, struct ZStatus *status);
+
+/**
+ * Convert an image from its embedded ICC profile (or sRGB if it has none) to a built-in
+ * one, which is then embedded
+ */
+void zil_imgproc_color_transform(ZImage *image, enum ZColorProfile profile, struct ZStatus *status);
+
+/**
+ * Draw one image onto another
+ *
+ * \param image: The image to draw on
+ * \param source: The image to draw, which is not changed. It needs the same depth and
+ * colorspace
+ * \param method: How to combine the two
+ * \param x: Where the left of the source goes
+ * \param y: Where the top of the source goes
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_composite(ZImage *image,
+                           const ZImage *source,
+                           enum ZCompositeMethod method,
+                           size_t x,
+                           size_t y,
+                           struct ZStatus *status);
+
+/**
+ * Draw one image onto another, in the center or a corner
+ *
+ * See `zil_imgproc_composite`
+ */
+void zil_imgproc_composite_gravity(ZImage *image,
+                                   const ZImage *source,
+                                   enum ZCompositeMethod method,
+                                   enum ZGravity gravity,
+                                   struct ZStatus *status);
+
+/**
  * Change image colorspace to a different one
  *
  * On successful execution, image colorspace will be the one specified by the `to` parameter
@@ -449,6 +1277,20 @@ void zil_imgproc_change_depth(ZImage *image, enum ZImageDepth to, struct ZStatus
 void zil_imgproc_convert_colorspace(ZImage *image,
                                     enum ZImageColorspace to,
                                     struct ZStatus *status);
+
+/**
+ * Convolve an image with a kernel
+ *
+ * \param weights: The kernel, row by row
+ * \param length: The number of weights: 9 (3x3), 25 (5x5) or 49 (7x7)
+ * \param scale: Results are multiplied by this, e.g. 1 / (the sum of the weights)
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_convolve(ZImage *image,
+                          const float *weights,
+                          size_t length,
+                          float scale,
+                          struct ZStatus *status);
 
 /**
  * Crop an image, creating a smaller image from a bigger image
@@ -495,6 +1337,11 @@ void zil_imgproc_crop(ZImage *image,
 void zil_imgproc_exposure(ZImage *image, float exposure, float black_point, struct ZStatus *status);
 
 /**
+ * Flip an image left to right, top to bottom, or both
+ */
+void zil_imgproc_flip(ZImage *image, enum ZFlipDirection direction, struct ZStatus *status);
+
+/**
  * Flop an image by reflecting pixels on its y-axis
  *
  * \code
@@ -528,6 +1375,13 @@ void zil_imgproc_flip_horizontal(ZImage *image, struct ZStatus *status);
 void zil_imgproc_flip_mirror_x_axis(ZImage *image, struct ZStatus *status);
 
 /**
+ * Apply a math expression to every sample
+ *
+ * \param expression: E.g. `"val * 0.5"` or `"r: r * 1.5"`, samples are 0.0 to 1.0
+ */
+void zil_imgproc_fx(ZImage *image, const char *expression, struct ZStatus *status);
+
+/**
  * Gamma adjust an image
  *
  * Formula used is
@@ -553,6 +1407,38 @@ void zil_imgproc_gamma(ZImage *image, float gamma, struct ZStatus *status);
  *
  */
 void zil_imgproc_gaussian_blur(ZImage *image, float sigma, struct ZStatus *status);
+
+/**
+ * Recolor an image with a Hald color lookup table
+ *
+ * \param clut: The table, a square image such as 512x512 for level 8
+ */
+void zil_imgproc_hald_clut(ZImage *image, const ZImage *clut, struct ZStatus *status);
+
+/**
+ * Adjust the hue, saturation and lightness
+ *
+ * \param hue: Degrees to rotate the hue by, 0.0 for no change
+ * \param saturation: A multiplier, 1.0 for no change
+ * \param lightness: A multiplier, 1.0 for no change
+ */
+void zil_imgproc_hsv_adjust(ZImage *image,
+                            float hue,
+                            float saturation,
+                            float lightness,
+                            struct ZStatus *status);
+
+/**
+ * Convert an image from its embedded ICC profile (or sRGB if it has none) to another one,
+ * which is then embedded
+ *
+ * \param icc: The contents of the profile, e.g. of a `.icc` file
+ * \param size: The size of the profile in bytes
+ */
+void zil_imgproc_icc_transform(ZImage *image,
+                               const uint8_t *icc,
+                               size_t size,
+                               struct ZStatus *status);
 
 /**
  * Invert image pixels
@@ -581,6 +1467,90 @@ void zil_imgproc_invert(ZImage *image, struct ZStatus *status);
 void zil_imgproc_median_blur(ZImage *image, size_t radius, struct ZStatus *status);
 
 /**
+ * Reflect one half of an image onto the other
+ *
+ * \param mode: The half to keep
+ */
+void zil_imgproc_mirror(ZImage *image, enum ZMirrorMode mode, struct ZStatus *status);
+
+/**
+ * Add a border to an image
+ *
+ * \param image: Non-null image
+ * \param left: Pixels to add on the left
+ * \param top: Pixels to add at the top
+ * \param right: Pixels to add on the right
+ * \param bottom: Pixels to add at the bottom
+ * \param method: What to fill the border with
+ * \param fill: The color for `ZilPadConstant`, 4 floats (red, green, blue, alpha) from 0.0 to
+ * 1.0. Null for black
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_pad(ZImage *image,
+                     size_t left,
+                     size_t top,
+                     size_t right,
+                     size_t bottom,
+                     enum ZPadMethod method,
+                     const float *fill,
+                     struct ZStatus *status);
+
+/**
+ * Multiply the color channels by alpha, does nothing to images without alpha
+ */
+void zil_imgproc_premultiply_alpha(ZImage *image, struct ZStatus *status);
+
+/**
+ * Resize an image to exactly a width and height
+ *
+ * \param image: Non-null image
+ * \param width: The new width
+ * \param height: The new height
+ * \param method: The resampling filter
+ * \param status: Image operation reporter
+ *
+ * See `zil_imgproc_resize_fit` to keep the aspect ratio
+ */
+void zil_imgproc_resize(ZImage *image,
+                        size_t width,
+                        size_t height,
+                        enum ZResizeMethod method,
+                        struct ZStatus *status);
+
+/**
+ * Resize an image, with a choice of how it fits the width and height
+ *
+ * \param image: Non-null image
+ * \param width: The width of the box to fit, or what `fit` says it is
+ * \param height: The height of the box to fit, or what `fit` says it is
+ * \param fit: How the image fits the box, e.g. `ZilFitShrink` for thumbnails
+ * \param method: The resampling filter
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_resize_fit(ZImage *image,
+                            size_t width,
+                            size_t height,
+                            enum ZResizeFit fit,
+                            enum ZResizeMethod method,
+                            struct ZStatus *status);
+
+/**
+ * Rotate an image clockwise
+ *
+ * Multiples of 90 degrees are exact. For others the canvas grows to hold the rotated image
+ *
+ * \param image: Non-null image
+ * \param angle: The angle in degrees
+ * \param background: The color of the uncovered corners, 4 floats (red, green, blue, alpha)
+ * from 0.0 to 1.0. Null for black
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_rotate(ZImage *image,
+                        float angle,
+                        const float *background,
+                        struct ZStatus *status);
+
+/**
  * Carry out scharr operations
  * The matrix for scharr is
  *
@@ -600,6 +1570,31 @@ void zil_imgproc_median_blur(ZImage *image, size_t radius, struct ZStatus *statu
  * The window is a 3x3 window.
  */
 void zil_imgproc_scharr(ZImage *image, struct ZStatus *status);
+
+/**
+ * Sharpen with an unsharp mask
+ *
+ * \param sigma: The size of the details to sharpen, as for `zil_imgproc_gaussian_blur`
+ * \param threshold: Differences smaller than this are left alone, in the image's sample range
+ * \param percentage: The strength
+ */
+void zil_imgproc_sharpen(ZImage *image,
+                         float sigma,
+                         uint16_t threshold,
+                         uint8_t percentage,
+                         struct ZStatus *status);
+
+/**
+ * Like `zil_imgproc_append`, with a gap between the images
+ *
+ * \param offset: Pixels between the images, negative to overlap them
+ */
+void zil_imgproc_smush(ZImage *image,
+                       const ZImage *const *others,
+                       size_t count,
+                       enum ZJoinDirection direction,
+                       int32_t offset,
+                       struct ZStatus *status);
 
 /**
  * Carry out a sobel operator
@@ -629,6 +1624,21 @@ void zil_imgproc_scharr(ZImage *image, struct ZStatus *status);
 void zil_imgproc_sobel(ZImage *image, struct ZStatus *status);
 
 /**
+ * Replace each pixel with a statistic of the `(2 * radius + 1)` square around it
+ */
+void zil_imgproc_spatial(ZImage *image,
+                         size_t radius,
+                         enum ZSpatialOperation operation,
+                         struct ZStatus *status);
+
+/**
+ * Measure how similar two images are, with the structural similarity index (SSIM)
+ *
+ * \returns The mean of every channel, 1.0 if the images are identical. NaN on errors
+ */
+float zil_imgproc_ssim(const ZImage *a, const ZImage *b, struct ZStatus *status);
+
+/**
  * Linearly stretch the contrast of an image  in place, sending lower
  * values to `lower` and higher values  to `higher`
  *
@@ -641,6 +1651,25 @@ void zil_imgproc_sobel(ZImage *image, struct ZStatus *status);
 void zil_imgproc_stretch_contrast(ZImage *image, float lower, float higher, struct ZStatus *status);
 
 /**
+ * Compare every sample with a threshold
+ *
+ * \param threshold: In the image's sample range: 0-255, 0-65535 or 0.0-1.0
+ * \param method: What to do with samples above and below it
+ */
+void zil_imgproc_threshold(ZImage *image,
+                           float threshold,
+                           enum ZThresholdMethod method,
+                           struct ZStatus *status);
+
+/**
+ * Convert between gamma-encoded samples and linear light
+ */
+void zil_imgproc_transfer_curve(ZImage *image,
+                                enum ZTransferFunction function,
+                                enum ZTransferDirection direction,
+                                struct ZStatus *status);
+
+/**
  * Transpose an image
  *
  * This mirrors the image along the image top left to bottom-right
@@ -649,6 +1678,18 @@ void zil_imgproc_stretch_contrast(ZImage *image, float lower, float higher, stru
  * Done by swapping X and Y indices of the array representation
  */
 void zil_imgproc_transpose(ZImage *image, struct ZStatus *status);
+
+/**
+ * Cut away a border that has the color of the top left pixel
+ *
+ * \param fuzz: How different a color can be and still be cut away, 0.0 to 1.0
+ */
+void zil_imgproc_trim(ZImage *image, float fuzz, struct ZStatus *status);
+
+/**
+ * Divide the color channels by alpha, does nothing to images without alpha
+ */
+void zil_imgproc_unpremultiply_alpha(ZImage *image, struct ZStatus *status);
 
 /**
  * Read image contents of a file and return a pointer to the decoded bytes
@@ -810,6 +1851,18 @@ struct ZStatus *zil_status_new(void);
 bool zil_status_ok(const struct ZStatus *status);
 
 /**
+ * The channels operations may change, as text that `zil_zimg_set_channel_mask` accepts
+ *
+ * \returns The mask, `all` when none is set. Free it with `zil_free`. Null if the image is null
+ */
+char *zil_zimg_channel_mask(const ZImage *image);
+
+/**
+ * Get the number of channels an image has, 0 if it is null
+ */
+size_t zil_zimg_channels(const ZImage *image);
+
+/**
  * Create a new copy of the image independent from the previous
  * one and return it
  *
@@ -829,6 +1882,73 @@ enum ZImageColorspace zil_zimg_colorspace(ZImage *image, struct ZStatus *status)
 enum ZImageDepth zil_zimg_depth(ZImage *image, struct ZStatus *status);
 
 /**
+ * The number of EXIF fields an image has
+ */
+size_t zil_zimg_exif_len(const ZImage *image);
+
+/**
+ * The name of an EXIF field, such as `ExposureTime`
+ *
+ * \param image: The image
+ * \param index: The index of the field, less than `zil_zimg_exif_len`
+ *
+ * \returns The name, free it with `zil_free`. Null if there is no such field
+ */
+char *zil_zimg_exif_tag(const ZImage *image, size_t index);
+
+/**
+ * The value of an EXIF field as text, such as `1/200 s`
+ *
+ * \param image: The image
+ * \param tag: The name of the field, such as `ExposureTime`
+ *
+ * \returns The value, free it with `zil_free`. Null if there is no such field
+ */
+char *zil_zimg_exif_value(const ZImage *image, const char *tag);
+
+/**
+ * Create an image of a single color, or rather a single value for every channel
+ *
+ * \param value: The value, in the range of the depth: 0-255, 0-65535 or 0.0-1.0
+ * \param width: The image width
+ * \param height: The image height
+ * \param colorspace: The image colorspace
+ * \param depth: The image depth
+ *
+ * \returns The image, free it with `zil_zimg_free`. Null if the colorspace or depth is unknown
+ */
+ZImage *zil_zimg_fill(float value,
+                      size_t width,
+                      size_t height,
+                      enum ZImageColorspace colorspace,
+                      enum ZImageDepth depth);
+
+/**
+ * The format an image was decoded from, `ZilUnknownFormat` if it wasn't
+ */
+enum ZImageFormat zil_zimg_format(const ZImage *image);
+
+/**
+ * Get how long a frame is displayed, `numerator / denominator` seconds
+ *
+ * \param image: A non-null image instance
+ * \param frame: The index of the frame, from 0
+ * \param numerator: The numerator is written here, CANNOT be null
+ * \param denominator: The denominator is written here, CANNOT be null
+ * \param status: Reports whether it was successful
+ */
+void zil_zimg_frame_delay(const ZImage *image,
+                          size_t frame,
+                          size_t *numerator,
+                          size_t *denominator,
+                          struct ZStatus *status);
+
+/**
+ * The number of frames in an image: 1 for still images, more for animated ones, 0 if it is null
+ */
+size_t zil_zimg_frames_len(const ZImage *image);
+
+/**
  * Free an image
  *
  * This drops the image and associated memory buffers
@@ -836,15 +1956,42 @@ enum ZImageDepth zil_zimg_depth(ZImage *image, struct ZStatus *status);
 void zil_zimg_free(ZImage *image);
 
 /**
- * Create an image from f32 pixels, the depth will be a bit depth of 32 bits per pixel
+ * Create an image with any number of channels, which have no meaning such as red or alpha
  *
+ * \param pixels: Pointer to the first sample, interleaved. `uint8_t`, `uint16_t` or `float`
+ * samples depending on `depth`, they are copied
+ * \param length: Length of the pixel array in samples (not bytes), at least
+ * `width * height * bands`
+ * \param width: The image width
+ * \param height: The image height
+ * \param bands: The number of channels
+ * \param depth: The type of the samples
  *
- * \param pixels: Pointer to first pixel
- * \param length: Length of the pixel array
+ * \returns The image, free it with `zil_zimg_free`. Null if the array is too short, or
+ * the depth is unknown
+ */
+ZImage *zil_zimg_from_bands(const void *pixels,
+                            size_t length,
+                            size_t width,
+                            size_t height,
+                            uint32_t bands,
+                            enum ZImageDepth depth);
+
+/**
+ * Create an image from f32 pixels, the depth will be a bit depth of 32 bits per sample
+ *
+ * The pixels are expected to be interleaved, so if the image is in RGB, pixels should be in
+ * R,G,B,R,G,B
+ *
+ * \param pixels: Pointer to first sample, they are copied
+ * \param length: Length of the pixel array in samples (not bytes), at least
+ * `width * height * channels`
  * \param width: The image width
  * \param height: The image height
  * \param colorspace: The image colorspace
  *
+ * \returns The image, free it with `zil_zimg_free`. Null if the array is too short or the
+ * colorspace is unknown
  */
 ZImage *zil_zimg_from_f32(const float *pixels,
                           size_t length,
@@ -853,15 +2000,20 @@ ZImage *zil_zimg_from_f32(const float *pixels,
                           enum ZImageColorspace colorspace);
 
 /**
- * Create an image from u16 pixels, the depth will be a bit depth of 16 bits per pixel
+ * Create an image from u16 pixels, the depth will be a bit depth of 16 bits per sample
  *
+ * The pixels are expected to be interleaved, so if the image is in RGB, pixels should be in
+ * R,G,B,R,G,B
  *
- * \param pixels: Pointer to first pixel
- * \param length: Length of the pixel array
+ * \param pixels: Pointer to first sample, they are copied
+ * \param length: Length of the pixel array in samples (not bytes), at least
+ * `width * height * channels`
  * \param width: The image width
  * \param height: The image height
  * \param colorspace: The image colorspace
  *
+ * \returns The image, free it with `zil_zimg_free`. Null if the array is too short or the
+ * colorspace is unknown
  */
 ZImage *zil_zimg_from_u16(const uint16_t *pixels,
                           size_t length,
@@ -870,17 +2022,20 @@ ZImage *zil_zimg_from_u16(const uint16_t *pixels,
                           enum ZImageColorspace colorspace);
 
 /**
- * Create an image from u8 pixels, the depth will be a bit depth of eight bits per pixel
+ * Create an image from u8 pixels, the depth will be a bit depth of eight bits per sample
  *
- * The pixels are expected to be interleaved format, so if image is in
- * RGB, pixels should be in R,G,B,R,G,B
+ * The pixels are expected to be interleaved, so if the image is in RGB, pixels should be in
+ * R,G,B,R,G,B
  *
- * \param pixels: Pointer to first pixel
- * \param length: Length of the pixel array
+ * \param pixels: Pointer to first sample, they are copied
+ * \param length: Length of the pixel array in samples (not bytes), at least
+ * `width * height * channels`
  * \param width: The image width
  * \param height: The image height
  * \param colorspace: The image colorspace
  *
+ * \returns The image, free it with `zil_zimg_free`. Null if the array is too short or the
+ * colorspace is unknown
  */
 ZImage *zil_zimg_from_u8(const uint8_t *pixels,
                          size_t length,
@@ -897,12 +2052,33 @@ ZImage *zil_zimg_from_u8(const uint8_t *pixels,
  *
  * \returns the number of bytes needed to store the image or 0 in case image is null
  */
-size_t zil_zimg_get_out_buffer_size(ZImage *image, struct ZStatus *status);
+size_t zil_zimg_get_out_buffer_size(const ZImage *image, struct ZStatus *status);
 
 /**
  * Get image height from image
  */
 size_t zil_zimg_height(ZImage *image, struct ZStatus *status);
+
+/**
+ * The embedded ICC profile
+ *
+ * \param image: The image
+ * \param size: The size of the profile is written here, 0 if there is none. CANNOT be null
+ *
+ * \returns The profile, or null if there is none. It belongs to the image: don't free it, and
+ * don't use it after changing or freeing the image
+ */
+const uint8_t *zil_zimg_icc_profile(const ZImage *image, size_t *size);
+
+/**
+ * Whether the color channels are multiplied by alpha, see `zil_imgproc_premultiply_alpha`
+ */
+bool zil_zimg_is_premultiplied(const ZImage *image);
+
+/**
+ * How many times an animation plays, 0 for forever, or -1 if the image doesn't say
+ */
+int64_t zil_zimg_loop_count(const ZImage *image);
 
 /**
  * Create an empty dummy image struct
@@ -926,6 +2102,40 @@ ZImage *zil_zimg_new(void);
 void zil_zimg_open(const char *file, ZImage *image, struct ZStatus *status);
 
 /**
+ * Open an image from disk into memory, with options for the decoder
+ *
+ * \param file: A nul-terminated file containing an image
+ * \param image: After decoding, this will point to the image. Unchanged on errors
+ * \param options: Decoder options, null for the defaults
+ * \param status: Status information
+ */
+void zil_zimg_open_with_options(const char *file,
+                                ZImage *image,
+                                const struct ZDecoderOptions *options,
+                                struct ZStatus *status);
+
+/**
+ * The EXIF orientation, 1 to 8, or 0 if there is none. `zil_imgproc_auto_orient` applies it
+ */
+uint8_t zil_zimg_orientation(const ZImage *image);
+
+/**
+ * Add the first frame of another image to the end of an image, making it animated
+ *
+ * \param image: The image to add a frame to
+ * \param frame: The image to take the frame from, which is copied. It needs the same
+ * dimensions, depth and colorspace
+ * \param numerator: The frame is displayed for `numerator / denominator` seconds
+ * \param denominator: See `numerator`
+ * \param status: Reports whether it was successful, `image` is unchanged if not
+ */
+void zil_zimg_push_frame(ZImage *image,
+                         const ZImage *frame,
+                         size_t numerator,
+                         size_t denominator,
+                         struct ZStatus *status);
+
+/**
  * Decode an image already in memory
  *
  *
@@ -940,9 +2150,85 @@ void zil_zimg_read_from_memory(const uint8_t *input,
                                struct ZStatus *status);
 
 /**
+ * Decode an image already in memory, with options for the decoder
+ *
+ * \param input: Input memory containing encoded image bytes
+ * \param input_size: The size of input
+ * \param image: After decoding, this will point to the image. Unchanged on errors
+ * \param options: Decoder options, null for the defaults
+ * \param status: Status information
+ */
+void zil_zimg_read_from_memory_with_options(const uint8_t *input,
+                                            size_t input_size,
+                                            ZImage *image,
+                                            const struct ZDecoderOptions *options,
+                                            struct ZStatus *status);
+
+/**
+ * Limit later operations to some channels, like ImageMagick's `-channel`
+ *
+ * \param image: The image
+ * \param channels: Letters (`"R"`, `"GB"`, `"RGBA"`, `"CMYK"`), names (`"red"`, `"alpha"`,
+ * `"all"`, ...) or channel numbers (`"0,2"`). Null selects every channel again
+ * \param status: Reports whether `channels` was understood
+ */
+void zil_zimg_set_channel_mask(ZImage *image, const char *channels, struct ZStatus *status);
+
+/**
+ * Set how long a frame is displayed, `numerator / denominator` seconds
+ */
+void zil_zimg_set_frame_delay(ZImage *image,
+                              size_t frame,
+                              size_t numerator,
+                              size_t denominator,
+                              struct ZStatus *status);
+
+/**
+ * Embed an ICC profile, without converting any pixels. To convert them use
+ * `zil_imgproc_icc_transform`
+ *
+ * \param image: The image
+ * \param icc: The profile, which is copied. Null removes the embedded one
+ * \param size: The size of the profile in bytes
+ * \param status: Reports whether it was successful
+ */
+void zil_zimg_set_icc_profile(ZImage *image,
+                              const uint8_t *icc,
+                              size_t size,
+                              struct ZStatus *status);
+
+/**
+ * Set how many times an animation plays, 0 for forever
+ */
+void zil_zimg_set_loop_count(ZImage *image, uint32_t loop_count);
+
+/**
+ * How many bits a sample had in the file, such as 10 or 12, or 0 if that is not known. The
+ * samples of the image always use the full range of its depth
+ */
+uint8_t zil_zimg_source_bits(const ZImage *image);
+
+/**
  * Get the image width from the image
  */
 size_t zil_zimg_width(ZImage *image, struct ZStatus *status);
+
+/**
+ * Write the pixels of a frame to an array, like `zil_zimg_write_to_output`
+ *
+ * \param image: A non-null image instance
+ * \param frame: The index of the frame, from 0
+ * \param output: Where to write the pixels, interleaved
+ * \param output_size: The size of `output` in bytes, at least `zil_zimg_get_out_buffer_size`
+ * \param status: Reports whether it was successful
+ *
+ * \returns The number of bytes written, 0 on errors
+ */
+size_t zil_zimg_write_frame_to_output(const ZImage *image,
+                                      size_t frame,
+                                      uint8_t *output,
+                                      size_t output_size,
+                                      struct ZStatus *status);
 
 /**
  * \brief Write an image to disk
@@ -976,6 +2262,47 @@ void zil_zimg_write_to_disk_with_format(const char *output_file,
                                         struct ZStatus *status);
 
 /**
+ * \brief Write an image to disk, with options for the encoder
+ *
+ * \param output_file: Output file to write into
+ *
+ * \param image: The image we will be writing
+ *
+ * \param format: The image format to use for encoding, `ZilUnknownFormat` to use the file's
+ * extension
+ *
+ * \param options: Encoder options, null for the defaults
+ *
+ * \param status: Image operation status, query this to know if the operation succeeded
+ */
+void zil_zimg_write_to_disk_with_options(const char *output_file,
+                                         const ZImage *image,
+                                         enum ZImageFormat format,
+                                         const struct ZEncoderOptions *options,
+                                         struct ZStatus *status);
+
+/**
+ * \brief Encode an image into memory
+ *
+ * \param image: The image to encode
+ *
+ * \param format: The image format to use for encoding
+ *
+ * \param options: Encoder options, null for the defaults
+ *
+ * \param output_size: The size of the encoded image is written here, CANNOT be null
+ *
+ * \param status: Image operation status, query this to know if the operation succeeded
+ *
+ * \returns The encoded image, free it with `zil_free`. Null on errors
+ */
+uint8_t *zil_zimg_write_to_memory(const ZImage *image,
+                                  enum ZImageFormat format,
+                                  const struct ZEncoderOptions *options,
+                                  size_t *output_size,
+                                  struct ZStatus *status);
+
+/**
  * Write image bytes to output array of output size
  *
  * This writes interleaved raw pixels to buffer and returns bytes written
@@ -984,6 +2311,8 @@ void zil_zimg_write_to_disk_with_format(const char *output_file,
  * image type, provided you alias it here, i.e if you say for example want float hdr data
  *
  * convert pointer to u8 and multiply output size by sizeof float
+ *
+ * For animated images this is the first frame, see `zil_zimg_write_frame_to_output` for others
  */
 size_t zil_zimg_write_to_output(const ZImage *image,
                                 uint8_t *output,

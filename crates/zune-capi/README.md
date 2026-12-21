@@ -2,7 +2,8 @@
 C API bindings to the  `zune-image` library
 
 
-API header can be found in `include/zil.h`
+API header can be found in `include/zil.h`, and the [C guide](../../docs/usage/c.md) shows how to
+use it: opening and saving images, options, every operation, animations and metadata.
 
 ## Including it in your project
 
@@ -63,7 +64,7 @@ To generate the header file, you need `cbindgen`
 
 First `cd` into the directory
 
-Then Run `cargo install cbindgen` and then run `cbindgenn . -o ./include/zil.h`
+Then Run `cargo install cbindgen` and then run `cbindgen . -o ./include/zil.h`
 
 ### Windows
 To build the library on windows, it is recommended to use `stable-x86_64-pc-windows-gnu` and not `stable-x86_64-pc-windows-msvc`
