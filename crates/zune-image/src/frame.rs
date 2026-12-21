@@ -607,6 +607,11 @@ impl Frame {
     pub const fn denominator(&self) -> usize {
         self.denominator
     }
+    /// Set how long the frame is displayed, `numerator / denominator` seconds
+    pub fn set_duration(&mut self, numerator: usize, denominator: usize) {
+        self.numerator = numerator;
+        self.denominator = denominator;
+    }
 }
 
 #[allow(unused_imports)]
