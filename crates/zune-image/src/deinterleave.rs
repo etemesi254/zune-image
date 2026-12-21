@@ -31,6 +31,7 @@ use crate::deinterleave::deinterleave_impls::{
 use crate::errors::{ImageErrors, ImageOperationsErrors};
 
 mod avx2;
+mod neon;
 mod scalar;
 mod sse2;
 mod sse41;
@@ -58,7 +59,7 @@ fn deinterleave_generic<T: Default + Clone + Copy + 'static + Zeroable + Pod>(
     let mut channel_converts = vec![];
 
     for c in channels.iter_mut() {
-        channel_converts.push(c.reinterpret_as_mut::<T>().unwrap());
+        channel_converts.push(c.reinterpret_as_mut::<T>()?);
     }
     // then now convert them
     for (pos, pix_chunk) in interleaved_pixels
@@ -98,8 +99,8 @@ pub fn deinterleave_u8(
         let mut c1 = Channel::new_with_length::<u8>(size);
         let mut c2 = Channel::new_with_length::<u8>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<u8>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<u8>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<u8>()?;
+        let c2_mut = c2.reinterpret_as_mut::<u8>()?;
 
         for ((chunk, c1), c2) in interleaved_pixels.chunks_exact(2).zip(c1_mut).zip(c2_mut) {
             *c1 = chunk[0];
@@ -114,9 +115,9 @@ pub fn deinterleave_u8(
         let mut c2 = Channel::new_with_length::<u8>(size);
         let mut c3 = Channel::new_with_length::<u8>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<u8>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<u8>().unwrap();
-        let c3_mut = c3.reinterpret_as_mut::<u8>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<u8>()?;
+        let c2_mut = c2.reinterpret_as_mut::<u8>()?;
+        let c3_mut = c3.reinterpret_as_mut::<u8>()?;
 
         de_interleave_three_channels_u8(interleaved_pixels, c1_mut, c2_mut, c3_mut);
 
@@ -128,10 +129,10 @@ pub fn deinterleave_u8(
         let mut c3 = Channel::new_with_length::<u8>(size);
         let mut c4 = Channel::new_with_length::<u8>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<u8>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<u8>().unwrap();
-        let c3_mut = c3.reinterpret_as_mut::<u8>().unwrap();
-        let c4_mut = c4.reinterpret_as_mut::<u8>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<u8>()?;
+        let c2_mut = c2.reinterpret_as_mut::<u8>()?;
+        let c3_mut = c3.reinterpret_as_mut::<u8>()?;
+        let c4_mut = c4.reinterpret_as_mut::<u8>()?;
 
         deinterleave_four_channels_u8(interleaved_pixels, c1_mut, c2_mut, c3_mut, c4_mut);
 
@@ -168,8 +169,8 @@ pub fn deinterleave_u16(
         let mut c1 = Channel::new_with_length::<u16>(size);
         let mut c2 = Channel::new_with_length::<u16>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<u16>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<u16>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<u16>()?;
+        let c2_mut = c2.reinterpret_as_mut::<u16>()?;
 
         for ((chunk, c1), c2) in interleaved_pixels.chunks_exact(2).zip(c1_mut).zip(c2_mut) {
             *c1 = chunk[0];
@@ -184,9 +185,9 @@ pub fn deinterleave_u16(
         let mut c2 = Channel::new_with_length::<u16>(size);
         let mut c3 = Channel::new_with_length::<u16>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<u16>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<u16>().unwrap();
-        let c3_mut = c3.reinterpret_as_mut::<u16>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<u16>()?;
+        let c2_mut = c2.reinterpret_as_mut::<u16>()?;
+        let c3_mut = c3.reinterpret_as_mut::<u16>()?;
 
         de_interleave_three_channels_u16(interleaved_pixels, c1_mut, c2_mut, c3_mut);
 
@@ -198,10 +199,10 @@ pub fn deinterleave_u16(
         let mut c3 = Channel::new_with_length::<u16>(size);
         let mut c4 = Channel::new_with_length::<u16>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<u16>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<u16>().unwrap();
-        let c3_mut = c3.reinterpret_as_mut::<u16>().unwrap();
-        let c4_mut = c4.reinterpret_as_mut::<u16>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<u16>()?;
+        let c2_mut = c2.reinterpret_as_mut::<u16>()?;
+        let c3_mut = c3.reinterpret_as_mut::<u16>()?;
+        let c4_mut = c4.reinterpret_as_mut::<u16>()?;
 
         de_interleave_four_channels_u16(interleaved_pixels, c1_mut, c2_mut, c3_mut, c4_mut);
 
@@ -236,8 +237,8 @@ pub fn deinterleave_f32(
         let mut c1 = Channel::new_with_length::<f32>(size);
         let mut c2 = Channel::new_with_length::<f32>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<f32>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<f32>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<f32>()?;
+        let c2_mut = c2.reinterpret_as_mut::<f32>()?;
 
         for ((chunk, c1), c2) in interleaved_pixels.chunks_exact(2).zip(c1_mut).zip(c2_mut) {
             *c1 = chunk[0];
@@ -252,9 +253,9 @@ pub fn deinterleave_f32(
         let mut c2 = Channel::new_with_length::<f32>(size);
         let mut c3 = Channel::new_with_length::<f32>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<f32>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<f32>().unwrap();
-        let c3_mut = c3.reinterpret_as_mut::<f32>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<f32>()?;
+        let c2_mut = c2.reinterpret_as_mut::<f32>()?;
+        let c3_mut = c3.reinterpret_as_mut::<f32>()?;
 
         de_interleave_three_channels_f32(interleaved_pixels, c1_mut, c2_mut, c3_mut);
 
@@ -266,10 +267,10 @@ pub fn deinterleave_f32(
         let mut c3 = Channel::new_with_length::<f32>(size);
         let mut c4 = Channel::new_with_length::<f32>(size);
 
-        let c1_mut = c1.reinterpret_as_mut::<f32>().unwrap();
-        let c2_mut = c2.reinterpret_as_mut::<f32>().unwrap();
-        let c3_mut = c3.reinterpret_as_mut::<f32>().unwrap();
-        let c4_mut = c4.reinterpret_as_mut::<f32>().unwrap();
+        let c1_mut = c1.reinterpret_as_mut::<f32>()?;
+        let c2_mut = c2.reinterpret_as_mut::<f32>()?;
+        let c3_mut = c3.reinterpret_as_mut::<f32>()?;
+        let c4_mut = c4.reinterpret_as_mut::<f32>()?;
 
         de_interleave_four_channels_f32(interleaved_pixels, c1_mut, c2_mut, c3_mut, c4_mut);
 
@@ -324,5 +325,46 @@ mod tests {
     pub fn deinterleave_multiband_zero_array() {
         let img = array::from_fn::<_, 0, _>(|c| c as f32).to_vec();
         deinterleave_f32(&img, ColorSpace::MultiBand(NonZeroU32::new(16).unwrap())).unwrap();
+    }
+
+    /// Check that a de-interleave function puts every sample in its place, for lengths
+    /// with and without a remainder after the SIMD blocks
+    macro_rules! check_deinterleave {
+        ($function:ident, $type:ty, $convert:expr) => {
+            for colorspace in [ColorSpace::LumaA, ColorSpace::RGB, ColorSpace::RGBA] {
+                let components = colorspace.num_components();
+                for pixels in 1..=200_usize {
+                    let source: Vec<$type> = (0..pixels * components).map($convert).collect();
+                    let channels = $function(&source, colorspace).unwrap();
+                    assert_eq!(channels.len(), components);
+
+                    for (c, channel) in channels.iter().enumerate() {
+                        let expected: Vec<$type> =
+                            source.iter().skip(c).step_by(components).copied().collect();
+                        assert_eq!(
+                            channel.reinterpret_as::<$type>().unwrap(),
+                            expected,
+                            "{colorspace:?}, {pixels} pixels, channel {c}"
+                        );
+                    }
+                }
+            }
+        };
+    }
+
+    #[test]
+    fn deinterleave_values_u8() {
+        // 251 is prime, so the values don't repeat in step with the SIMD blocks
+        check_deinterleave!(deinterleave_u8, u8, |x| (x % 251) as u8);
+    }
+
+    #[test]
+    fn deinterleave_values_u16() {
+        check_deinterleave!(deinterleave_u16, u16, |x| (x * 71) as u16);
+    }
+
+    #[test]
+    fn deinterleave_values_f32() {
+        check_deinterleave!(deinterleave_f32, f32, |x| x as f32);
     }
 }
