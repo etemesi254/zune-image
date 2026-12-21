@@ -32,6 +32,7 @@ use wasm_bindgen::prelude::*;
 
 mod api;
 mod color;
+mod extra;
 mod geometry;
 mod header;
 mod input;
@@ -41,6 +42,7 @@ mod output;
 mod pipeline;
 
 pub use crate::api::{zune_fn, Zune};
+pub use crate::extra::{average, from_frames};
 /// With the `threads` feature, `initThreadPool(threads)` starts the Web Workers
 /// that image operations run on. Call it once, after `init()`, before using the
 /// library; until then operations run on the calling thread.

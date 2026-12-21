@@ -48,6 +48,8 @@ pub enum Target {
     BlackWhite,
     Grey16,
     Cmyk,
+    /// For raw output, as no encoder writes these
+    Other(ColorSpace),
 }
 
 /// A channel for `extractChannel`
@@ -113,6 +115,7 @@ pub enum Op {
     Threshold {
         threshold: f32,
         greyscale: bool,
+        method: ThresholdMethod,
     },
     Linear {
         a: Vec<f32>,
@@ -247,12 +250,13 @@ impl Op {
             Op::Threshold {
                 threshold,
                 greyscale,
+                method,
             } => {
                 if *greyscale {
                     to_grey(image)?;
                 }
                 let max = image.depth().white_level();
-                Threshold::new(threshold / 255.0 * max, ThresholdMethod::Binary).execute(image)
+                Threshold::new(threshold / 255.0 * max, *method).execute(image)
             }
             Op::Linear { a, b } => {
                 // one value applies to each color channel; arrays go channel
@@ -562,6 +566,12 @@ pub fn kernel(name: &str) -> Result<ResizeMethod, String> {
         "cubic" => ResizeMethod::CatmullRom,
         "mitchell" => ResizeMethod::Mitchell,
         "lanczos2" => ResizeMethod::Lanczos2,
+        // not in sharp
+        "bicubic" => ResizeMethod::Bicubic,
+        "bspline" => ResizeMethod::BSpline,
+        "hermite" => ResizeMethod::Hermite,
+        "sinc" => ResizeMethod::Sinc,
+        "box" => ResizeMethod::Box,
         // zune has no Magic Kernel Sharp; Lanczos 3 is the closest
         "lanczos3" | "mks2013" | "mks2021" => ResizeMethod::Lanczos3,
         other => return Err(format!("Unsupported kernel {other:?}")),

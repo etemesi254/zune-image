@@ -15,6 +15,7 @@
 
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
+use zune_image::channel_mask::ChannelMask;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
@@ -26,6 +27,7 @@ use zune_imageprocs::resize::{Resize, ResizeDimensions};
 use zune_imageprocs::rotate::Rotate;
 
 use crate::color::Rgba;
+use crate::extra::Step;
 use crate::geometry::{Canvas, ResizeSpec};
 use crate::ops::{add_alpha, composite, to_grey, ChannelSelect, Layer, Op, OpReport, Target};
 
@@ -67,6 +69,10 @@ pub struct Baton {
     pub extract_channel: Option<ChannelSelect>,
     pub colourspace: Option<Target>,
     pub negate: Option<Op>,
+    /// Operations sharp doesn't have, run in this order
+    pub extra: Vec<Step>,
+    /// The output's depth
+    pub depth: Option<BitDepth>,
 }
 
 /// What running a pipeline reports to the encoder
@@ -205,7 +211,12 @@ impl Baton {
         if let Some(alpha) = self.ensure_alpha {
             Op::EnsureAlpha(alpha).apply(image, &mut ops)?;
         }
-        to_output_colourspace(image, self.colourspace)?;
+        for step in &self.extra {
+            step(image)?;
+        }
+        // the mask is for the operations above
+        image.set_channel_mask(ChannelMask::ALL);
+        to_output_colourspace(image, self.colourspace, self.depth)?;
         if let Some(select) = self.extract_channel {
             Op::ExtractChannel(select).apply(image, &mut ops)?;
         }
@@ -250,9 +261,11 @@ fn crop_or_embed(image: &mut Image, spec: &ResizeSpec) -> Result<(), ImageErrors
     }
 }
 
-/// Output is 8-bit unless `toColourspace` asks for 16-bit or another
-/// colorspace
-fn to_output_colourspace(image: &mut Image, target: Option<Target>) -> Result<(), ImageErrors> {
+/// Output is 8-bit unless `toDepth` asks for another depth, or `toColourspace`
+/// for 16-bit
+fn to_output_colourspace(
+    image: &mut Image, target: Option<Target>, depth: Option<BitDepth>,
+) -> Result<(), ImageErrors> {
     let alpha = image.colorspace().has_alpha();
     let colorspace = match target {
         None => None,
@@ -263,16 +276,20 @@ fn to_output_colourspace(image: &mut Image, target: Option<Target>) -> Result<()
             Some(if alpha { ColorSpace::LumaA } else { ColorSpace::Luma })
         }
         Some(Target::Cmyk) => Some(ColorSpace::CMYK),
+        Some(Target::Other(colorspace)) => Some(colorspace),
     };
     if let Some(to) = colorspace {
+        if matches!(to, ColorSpace::HSL | ColorSpace::HSV) {
+            image.convert_depth(BitDepth::Float32)?;
+        }
         if image.colorspace() != to {
             image.convert_color(to)?;
         }
     }
-    let depth = match target {
+    let depth = depth.unwrap_or(match target {
         Some(Target::Rgb16 | Target::Grey16) => BitDepth::Sixteen,
         _ => BitDepth::Eight,
-    };
+    });
     if image.depth() != depth {
         image.convert_depth(depth)?;
     }

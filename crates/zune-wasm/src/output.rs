@@ -9,12 +9,13 @@
 //! Encoding the result: the output format and its options, and the `info`
 //! that comes back with the data.
 
+use std::rc::Rc;
+
 use serde::Serialize;
 use zune_core::bit_depth::BitDepth;
 use zune_core::options::{EncoderOptions, PngCompression};
 use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
-use zune_image::frame::Frame;
 use zune_image::image::Image;
 
 use crate::color::Rgba;
@@ -74,6 +75,10 @@ pub struct Output {
     pub format: Option<OutFormat>,
     pub options: FormatOptions,
     pub keep_metadata: bool,
+    /// A profile to embed
+    pub icc: Option<Rc<Vec<u8>>>,
+    /// The depth raw output has unless its options say otherwise
+    pub raw_depth: Option<BitDepth>,
 }
 
 /// What `toBuffer({ resolveWithObject: true })` reports
@@ -112,7 +117,7 @@ fn clamp_u8(v: f64, lo: f64, hi: f64) -> u8 {
 }
 
 /// Set each frame's delay, in milliseconds
-fn set_delays(image: &mut Image, delay: &Delay) -> Result<(), ImageErrors> {
+pub fn set_delays(image: &mut Image, delay: &Delay) -> Result<(), ImageErrors> {
     let count = image.frames_len();
     let delays: Vec<f64> = match delay {
         Delay::All(ms) => vec![*ms; count],
@@ -124,17 +129,8 @@ fn set_delays(image: &mut Image, delay: &Delay) -> Result<(), ImageErrors> {
             )))
         }
     };
-    let frames: Vec<Frame> = image
-        .frames_mut()
-        .iter_mut()
-        .zip(delays)
-        .map(|(frame, ms)| {
-            let channels = std::mem::take(frame.channels_vec());
-            Frame::new_with_duration(channels, ms.max(0.0).round() as usize, 1000)
-        })
-        .collect();
-    for (slot, frame) in image.frames_mut().iter_mut().zip(frames) {
-        *slot = frame;
+    for (frame, ms) in image.frames_mut().iter_mut().zip(delays) {
+        frame.set_duration(ms.max(0.0).round() as usize, 1000);
     }
     Ok(())
 }
@@ -149,6 +145,9 @@ pub fn encode(
     let (width, height) = image.dimensions();
     let pages = image.frames_len();
 
+    if let Some(icc) = &output.icc {
+        image.metadata_mut().set_icc_chunk(icc.to_vec());
+    }
     if pages > 1 {
         if let Some(loop_count) = o.loop_count {
             // as in sharp, 0 loops forever and n plays
@@ -173,7 +172,8 @@ pub fn encode(
     let (data, channels) = match format {
         OutFormat::Raw => {
             let depth = match o.depth.as_deref() {
-                None | Some("uchar") | Some("char") => BitDepth::Eight,
+                None => output.raw_depth.unwrap_or(BitDepth::Eight),
+                Some("uchar") | Some("char") => BitDepth::Eight,
                 Some("ushort") | Some("short") => BitDepth::Sixteen,
                 Some("float") => BitDepth::Float32,
                 Some(other) => {
@@ -219,7 +219,10 @@ pub fn encode(
                 ImageFormat::JPEG => {
                     options = options
                         .set_quality(clamp_u8(o.quality.unwrap_or(80.0), 1.0, 100.0))
-                        .set_jpeg_encode_progressive(o.progressive.unwrap_or(false));
+                        .set_jpeg_encode_progressive(o.progressive.unwrap_or(false))
+                        .set_jpeg_optimized_huffman_tables(
+                            o.optimise_coding.or(o.optimize_coding).unwrap_or(false),
+                        );
                 }
                 ImageFormat::PNG => {
                     options = options.set_png_compression_level(png_compression(
@@ -243,6 +246,9 @@ pub fn encode(
                     options = options.set_effort(clamp_u8(o.effort.unwrap_or(7.0), 1.0, 9.0));
                     if let Some(q) = o.quality {
                         options = options.set_quality(clamp_u8(q, 1.0, 100.0));
+                    }
+                    if let Some(nits) = o.intensity_target {
+                        options = options.set_intensity_target(nits);
                     }
                 }
                 _ => {}
