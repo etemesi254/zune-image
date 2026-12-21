@@ -160,6 +160,46 @@ impl ImageMetadata {
     pub fn exif_mut(&mut self) -> Option<&mut Vec<::exif::Field>> {
         self.exif.as_mut()
     }
+
+    /// The EXIF fields as text: tag name and value, with its unit, such as
+    /// `("ExposureTime", "1/200 s")`. Fields of the embedded thumbnail are left out.
+    ///
+    /// Empty if there is no EXIF data.
+    #[cfg(feature = "metadata")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "metadata")))]
+    pub fn exif_strings(&self) -> Vec<(String, String)> {
+        self.exif
+            .iter()
+            .flatten()
+            .filter(|field| field.ifd_num == ::exif::In::PRIMARY)
+            .map(|field| {
+                let mut value = field.display_value().with_unit(field).to_string();
+                // a lone string is displayed in quotes
+                if let ::exif::Value::Ascii(strings) = &field.value {
+                    if strings.len() == 1 && value.starts_with('"') {
+                        value = String::from_utf8_lossy(&strings[0]).into_owned();
+                    }
+                }
+                (field.tag.to_string(), value)
+            })
+            .collect()
+    }
+
+    /// The EXIF orientation, 1 to 8, if there is one. 1 is upright; `AutoOrient` in
+    /// zune-imageprocs applies the others.
+    #[cfg(feature = "metadata")]
+    #[cfg_attr(feature = "docs", doc(cfg(feature = "metadata")))]
+    pub fn orientation(&self) -> Option<u8> {
+        self.exif
+            .as_ref()?
+            .iter()
+            .find(|field| {
+                field.tag == ::exif::Tag::Orientation && field.ifd_num == ::exif::In::PRIMARY
+            })
+            .and_then(|field| field.value.get_uint(0))
+            .and_then(|value| u8::try_from(value).ok())
+            .filter(|value| (1..=8).contains(value))
+    }
     /// Get image dimensions as a tuple of width and height
     ///  
     /// # Example
