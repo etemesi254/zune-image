@@ -288,7 +288,7 @@ fn jfif_overrides_app14_and_app14_overrides_component_ids() {
     // libjpeg-turbo: a JFIF segment makes three components YCbCr, whatever APP14 says.
     let jfif = include_bytes!("../../../test-images/jpeg/app14/baseline_ycbcr.jpg");
     let expected = JpegDecoder::new(ZCursor::new(jfif)).decode().unwrap();
-    for transform in 0..=2 {
+    for transform in [0, 1, 2, 255] {
         let data = with_adobe_transform(jfif, transform);
         for strict in [false, true] {
             let options = DecoderOptions::default().set_strict_mode(strict);
@@ -325,7 +325,7 @@ fn single_component_is_luma_for_every_transform() {
         .decode()
         .unwrap();
 
-    for transform in 1..=2 {
+    for transform in [1, 2, 255] {
         let data = with_adobe_transform(data, transform);
         for strict in [false, true] {
             let mut decoder =
@@ -343,14 +343,16 @@ fn single_component_is_luma_for_every_transform() {
 
 #[test]
 fn unexpected_transform_is_ycbcr_or_ycck() {
-    // libjpeg-turbo warns about a transform that does not fit the component count, and
-    // assumes YCCK for four components and YCbCr for three.
+    // libjpeg-turbo warns about a transform that is unknown or does not fit the component
+    // count, and assumes YCCK for four components and YCbCr for three.
     let three = include_bytes!("../../../test-images/jpeg/app14/baseline_rgb.jpg");
     let four = include_bytes!("../../../test-images/jpeg/app14/baseline_cmyk.jpg");
 
     for (data, unexpected, assumed, colorspace) in [
         (four.as_slice(), 1, 2, ColorSpace::YCCK),
-        (three.as_slice(), 2, 1, ColorSpace::YCbCr)
+        (four.as_slice(), 255, 2, ColorSpace::YCCK),
+        (three.as_slice(), 2, 1, ColorSpace::YCbCr),
+        (three.as_slice(), 255, 1, ColorSpace::YCbCr)
     ] {
         let expected = JpegDecoder::new(ZCursor::new(&with_adobe_transform(data, assumed)))
             .decode()
@@ -360,8 +362,8 @@ fn unexpected_transform_is_ycbcr_or_ycck() {
             let options = DecoderOptions::default().set_strict_mode(strict);
             let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
             decoder.decode_headers().unwrap();
-            assert_eq!(decoder.input_colorspace(), Some(colorspace));
-            assert_eq!(decoder.decode().unwrap(), expected, "{colorspace:?}");
+            assert_eq!(decoder.input_colorspace(), Some(colorspace), "transform {unexpected}");
+            assert_eq!(decoder.decode().unwrap(), expected, "transform {unexpected}");
         }
     }
 }
