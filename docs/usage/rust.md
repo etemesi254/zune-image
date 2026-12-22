@@ -33,7 +33,7 @@ in this guide are not in them.
 | Crate             | What it has                                                          |
 |-------------------|----------------------------------------------------------------------|
 | `zune-image`      | `Image`, and opening and saving it. Each format is a Cargo feature, all are on by default |
-| `zune-imageprocs` | Resizing, filters and other operations. The `exif` feature is for `auto_orient` |
+| `zune-imageprocs` | Resizing, filters and other operations. The `exif` feature is for `auto_orient`, `draw`, `text` and `system-fonts` are for [drawing](#draw-shapes-and-text) |
 | `zune-core`       | Types both use: `ColorSpace`, `BitDepth`, and the options             |
 
 If you need one format only, use its crate directly, such as
@@ -390,6 +390,65 @@ let mut exposures = vec![a, b];
 AverageSequence::new().execute_multiple(&mut exposures)?;
 let average = exposures.remove(0);
 ```
+
+## Draw shapes and text
+
+This needs features of `zune-imageprocs`: `draw` for shapes, `text` for text and MVG, and
+`system-fonts` to find installed fonts by name.
+
+```rust
+use zune_imageprocs::composite::Gravity;
+use zune_imageprocs::draw::text::TextStyle;
+use zune_imageprocs::draw::{svg_path, Paint, Shape, Style};
+
+let red = [1.0, 0.0, 0.0, 1.0]; // red, green, blue, alpha
+let caption = TextStyle { size: 32.0, gravity: Some(Gravity::Bottom), ..TextStyle::default() };
+
+let mut image = Image::open("photo.jpg")?
+    .draw(Shape::Rectangle((20.0, 20.0), (180.0, 120.0)), Style::outlined(red, 4.0))?
+    .draw(Shape::Circle((100.0, 70.0), 30.0), Style::filled([1.0, 1.0, 1.0, 0.5]))?
+    // 12 pixels above the bottom edge
+    .draw_text("A caption", (0.0, 12.0), caption, Style::filled([1.0; 4]))?
+    // make a white background transparent, from the corner inwards
+    .flood_fill((0, 0), Paint::NONE, 0.1)?;
+
+// SVG paths, dashes, rotation and more are in `Shape` and `Style`
+if let Some(wave) = svg_path("M 10,80 Q 95,10 180,80 T 350,80")? {
+    let style = Style { dashes: vec![12.0, 6.0], ..Style::outlined(red, 3.0) };
+    image = image.draw(Shape::Path(wave), style)?;
+}
+```
+
+Coordinates are the centers of pixels, `(0, 0)` is the top left one.
+
+`draw_mvg` runs a drawing in ImageMagick's language, the one its `-draw` takes:
+
+```rust
+let badge = Image::fill(255_u8, ColorSpace::RGB, 128, 128).draw_mvg(
+    "fill tomato roundrectangle 8,8 119,119 24,24
+     fill none stroke white stroke-width 10 stroke-linecap round
+     path 'M 36,66 l 20,20 l 38,-44'",
+)?;
+```
+
+An `.mvg` file has such a drawing. It is not an image format, so `Image::open` can't read
+it. `Mvg::render` draws it on a new image, with the size of the `viewbox` in the file or one
+that you give:
+
+```rust
+use zune_imageprocs::draw::mvg::Mvg;
+
+let drawing = Mvg::new(std::fs::read_to_string("drawing.mvg")?);
+let white = [1.0; 4];
+let image = drawing.render(None, 1.0, white)?;
+let large = drawing.render(None, 2.0, white)?; // twice the size
+let fixed = drawing.render(Some((800, 600)), 1.0, white)?;
+```
+
+A drawing can't load images, use `Composite` for them.
+
+For everything else [tiny-skia](https://docs.rs/tiny-skia) can do, such as smooth gradients,
+draw on a `draw::Canvas` and blend it onto the image.
 
 ## Change only some channels
 

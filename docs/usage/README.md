@@ -140,6 +140,19 @@ of `FilterExt`, or the operation to `execute`.
 | Depth                 | `convert_depth`     | `convert_depth`    | `change_depth`           | `toDepth`                 |
 | Premultiply alpha     | `premultiply_alpha` | `premultiply_alpha`, `unpremultiply_alpha` | `premultiply_alpha`, `unpremultiply_alpha` | `premultiplyAlpha`, `unpremultiplyAlpha` |
 
+### Drawing
+
+Only in Rust and on the command line for now. In Rust it needs the features `draw`, `text`
+(for text and MVG) and `system-fonts` (to find installed fonts) of `zune-imageprocs`.
+
+| Operation             | Rust                | `zune magick`                            |
+|-----------------------|---------------------|------------------------------------------|
+| Shapes and SVG paths  | `draw`              | `-draw`                                  |
+| Text                  | `draw_text`         | `-annotate`, `-draw "text ..."`          |
+| Drawings in ImageMagick's language | `draw_mvg`, `Mvg::render` for a new image | `-draw`, `drawing.mvg` as input |
+| Paint an area of one color | `flood_fill`   | `-floodfill`, `-draw "color ..."`        |
+| Change a color        | `replace_color`     | `-opaque`, `-transparent`                |
+
 ### Several images
 
 | Operation             | Rust                | Python             | C                        | JavaScript                |
