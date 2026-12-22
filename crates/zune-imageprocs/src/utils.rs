@@ -6,6 +6,10 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 use crate::prelude::*;
+#[cfg(not(feature = "std"))]
+use spin::Mutex;
+#[cfg(feature = "std")]
+use std::sync::Mutex;
 use zune_core::colorspace::ColorSpace;
 use zune_image::channel::Channel;
 use zune_image::errors::ImageErrors;
@@ -95,7 +99,9 @@ pub(crate) fn as_mut_array<T: Copy, const N: usize>(array: &mut [T]) -> Option<&
 /// Grayscale images get the color's Rec. 709 luminance, and images without an
 /// alpha channel ignore the alpha component. Only RGB and grayscale layouts are
 /// supported.
-pub(crate) fn rgba_to_channels(colorspace: ColorSpace, rgba: [f32; 4]) -> Result<Vec<f32>, ImageErrors> {
+pub(crate) fn rgba_to_channels(
+    colorspace: ColorSpace, rgba: [f32; 4],
+) -> Result<Vec<f32>, ImageErrors> {
     let [r, g, b, a] = rgba.map(|x| x.clamp(0.0, 1.0));
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     Ok(match colorspace {
@@ -106,10 +112,90 @@ pub(crate) fn rgba_to_channels(colorspace: ColorSpace, rgba: [f32; 4]) -> Result
         ColorSpace::ARGB => vec![a, r, g, b],
         ColorSpace::Luma => vec![luma],
         ColorSpace::LumaA => vec![luma, a],
-        _ => {
-            return Err(ImageErrors::GenericString(format!(
-                "Filling with a color is not supported for {colorspace:?} images, convert to RGB first"
-            )))
-        }
+        _ => return Err(ImageErrors::GenericString(format!(
+            "Filling with a color is not supported for {colorspace:?} images, convert to RGB first"
+        ))),
     })
+}
+
+/// The positions of red, green and blue in `colorspace`, gray three times for gray
+/// images. `None` for colorspaces without them.
+pub(crate) fn rgb_positions(colorspace: ColorSpace) -> Option<[usize; 3]> {
+    match colorspace {
+        ColorSpace::Luma | ColorSpace::LumaA => Some([0; 3]),
+        ColorSpace::RGB | ColorSpace::RGBA => Some([0, 1, 2]),
+        ColorSpace::BGR | ColorSpace::BGRA => Some([2, 1, 0]),
+        ColorSpace::ARGB => Some([1, 2, 3]),
+        _ => None,
+    }
+}
+
+/// The colorspaces [`rgb_positions`] knows
+pub(crate) const RGB_COLORSPACES: &[ColorSpace] = &[
+    ColorSpace::Luma,
+    ColorSpace::LumaA,
+    ColorSpace::RGB,
+    ColorSpace::RGBA,
+    ColorSpace::BGR,
+    ColorSpace::BGRA,
+    ColorSpace::ARGB,
+];
+
+/// Brightness as Rec. 709 luma of the values as they are
+#[inline]
+pub(crate) fn luma(r: f32, g: f32, b: f32) -> f32 {
+    0.212_656 * r + 0.715_158 * g + 0.072_186 * b
+}
+
+/// What the region helpers of [`Image`] take as samples: `u8`, `u16` and `f32`
+pub(crate) trait Sample:
+    zune_image::traits::ZuneInts<Self>
+    + Default
+    + Copy
+    + 'static
+    + zune_image::channel::Pod
+    + Send
+    + Sync
+{
+}
+
+impl<T> Sample for T where
+    T: zune_image::traits::ZuneInts<T>
+        + Default
+        + Copy
+        + 'static
+        + zune_image::channel::Pod
+        + Send
+        + Sync
+{
+}
+
+/// A value that the strips of a region helper add to from several threads
+pub(crate) struct Shared<T>(Mutex<T>);
+
+impl<T> Shared<T> {
+    pub(crate) fn new(value: T) -> Shared<T> {
+        Shared(Mutex::new(value))
+    }
+
+    pub(crate) fn update(&self, f: impl FnOnce(&mut T)) {
+        #[cfg(feature = "std")]
+        let mut guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(feature = "std"))]
+        let mut guard = self.0.lock();
+        f(&mut guard);
+    }
+
+    pub(crate) fn into_inner(self) -> T {
+        #[cfg(feature = "std")]
+        return self
+            .0
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(feature = "std"))]
+        return self.0.into_inner();
+    }
 }
