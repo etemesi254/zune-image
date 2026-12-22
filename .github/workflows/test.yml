@@ -96,6 +96,9 @@ jobs:
           ${{ matrix.test-args }}
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
+      - name: Check full workspace on MSRV
+        if: matrix.name == 'linux-msrv'
+        run: cargo check --workspace --locked
 
   test-exhaustive:
     name: Exhaustive (${{ matrix.target }})
@@ -170,13 +173,3 @@ jobs:
           --exclude zune-inflate
           --exclude zune-tests
           ${{ matrix.test-args }}
-
-  msrv:
-    name: Workspace MSRV (1.93)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.93"
-      - run: cargo check --workspace --locked
