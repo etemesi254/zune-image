@@ -21,7 +21,9 @@ use zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::errors::DecodeErrors;
-use zune_jpeg::{JpegDecoder, JpegScale, NeverCancel, RawDecodeSession, RawImcuRowStatus};
+use zune_jpeg::{JpegDecoder, NeverCancel, RawDecodeSession, RawImcuRowStatus};
+#[cfg(feature = "scaled")]
+use zune_jpeg::JpegScale;
 
 /// A cursor over a byte slice with an adjustable visibility limit.
 ///
@@ -35,6 +37,7 @@ struct GrowableCursor<'a> {
     seek_log: Option<Rc<RefCell<Vec<usize>>>>
 }
 
+#[cfg(feature = "scaled")]
 #[test]
 fn scaled_output_retries_without_publishing_partial_pixels() {
     let fixtures: [&[u8]; 3] = [
@@ -80,6 +83,7 @@ fn scaled_output_retries_without_publishing_partial_pixels() {
     }
 }
 
+#[cfg(feature = "scaled")]
 #[test]
 fn configured_scale_retries_without_publishing_partial_pixels() {
     let data = include_bytes!("../../../test-images/jpeg/progressive_restart_420.jpg").as_slice();
@@ -110,6 +114,7 @@ fn configured_scale_retries_without_publishing_partial_pixels() {
     assert_eq!(decoder.decoded_output_bytes(), Some(length));
 }
 
+#[cfg(feature = "scaled")]
 #[test]
 fn switching_suspended_scaled_and_full_size_output_replays_scan() {
     let fixtures: [&[u8]; 2] = [
