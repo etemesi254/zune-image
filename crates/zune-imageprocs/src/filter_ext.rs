@@ -1111,6 +1111,85 @@ pub trait FilterExt: Sized {
     /// # Ok::<(), ImageErrors>(())
     /// ```
     fn trim(self, fuzz: f32) -> Result<Self, ImageErrors>;
+
+    /// Draws a shape, filled and outlined.
+    ///
+    /// Coordinates are pixel centers. See the [`draw`](crate::draw) module.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shape is not valid, such as a negative radius, or the image is
+    /// not RGB or grayscale.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::draw::{Shape, Style};
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::fill(255_u8, ColorSpace::RGB, 64, 64)
+    ///     .draw(Shape::Circle((32.0, 32.0), 20.0), Style::filled([1.0, 0.0, 0.0, 1.0]))?;
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    #[cfg(feature = "draw")]
+    fn draw(self, shape: crate::draw::Shape, style: crate::draw::Style) -> Result<Self, ImageErrors>;
+
+    /// Paints the area around a pixel that has the same color as it, give or take `fuzz`
+    /// (0 to 1). See [`FloodFill`](crate::draw::FloodFill) for more ways to do that.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is not RGB or grayscale.
+    #[cfg(feature = "draw")]
+    fn flood_fill(
+        self, position: (i64, i64), paint: crate::draw::Paint, fuzz: f32,
+    ) -> Result<Self, ImageErrors>;
+
+    /// Paints every pixel of a color, give or take `fuzz` (0 to 1). See
+    /// [`ReplaceColor`](crate::draw::ReplaceColor) for more ways to do that.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is not RGB or grayscale.
+    #[cfg(feature = "draw")]
+    fn replace_color(
+        self, color: [f32; 4], paint: crate::draw::Paint, fuzz: f32,
+    ) -> Result<Self, ImageErrors>;
+
+    /// Writes text, one or more lines.
+    ///
+    /// What the position means depends on the gravity in `look`. See
+    /// [`DrawText`](crate::draw::text::DrawText).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the font can't be found, or the image is not RGB or grayscale.
+    #[cfg(feature = "text")]
+    fn draw_text(
+        self, text: &str, position: (f64, f64), look: crate::draw::text::TextStyle,
+        style: crate::draw::Style,
+    ) -> Result<Self, ImageErrors>;
+
+    /// Runs a drawing in ImageMagick's language, as its `-draw` does. See
+    /// [`mvg`](crate::draw::mvg).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the drawing is not valid, or the image is not RGB or grayscale.
+    ///
+    /// # Example
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::fill(255_u8, ColorSpace::RGB, 64, 64)
+    ///     .draw_mvg("fill none stroke navy stroke-width 3 path 'M 8,50 Q 32,0 56,50'")?;
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    #[cfg(feature = "text")]
+    fn draw_mvg(self, drawing: &str) -> Result<Self, ImageErrors>;
 }
 
 impl FilterExt for Image {
@@ -1268,6 +1347,33 @@ impl FilterExt for Image {
     }
     fn trim(self, fuzz: f32) -> Result<Self, ImageErrors> {
         apply_op(self, crate::trim::Trim::new(fuzz))
+    }
+    #[cfg(feature = "draw")]
+    fn draw(self, shape: crate::draw::Shape, style: crate::draw::Style) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::draw::Draw::new(shape, style))
+    }
+    #[cfg(feature = "draw")]
+    fn flood_fill(
+        self, position: (i64, i64), paint: crate::draw::Paint, fuzz: f32,
+    ) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::draw::FloodFill::new(position, paint).with_fuzz(fuzz))
+    }
+    #[cfg(feature = "draw")]
+    fn replace_color(
+        self, color: [f32; 4], paint: crate::draw::Paint, fuzz: f32,
+    ) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::draw::ReplaceColor::new(color, paint).with_fuzz(fuzz))
+    }
+    #[cfg(feature = "text")]
+    fn draw_text(
+        self, text: &str, position: (f64, f64), look: crate::draw::text::TextStyle,
+        style: crate::draw::Style,
+    ) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::draw::text::DrawText::new(text, position, look).with_style(style))
+    }
+    #[cfg(feature = "text")]
+    fn draw_mvg(self, drawing: &str) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::draw::mvg::Mvg::new(drawing))
     }
 }
 

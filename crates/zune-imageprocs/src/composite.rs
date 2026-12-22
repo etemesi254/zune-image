@@ -104,6 +104,45 @@ pub enum CompositeMethod {
     Exclusion,
 }
 
+impl core::str::FromStr for CompositeMethod {
+    type Err = ImageErrors;
+
+    /// Parse ImageMagick's names, such as `over`, `dst-in` or `ColorDodge`
+    fn from_str(name: &str) -> Result<CompositeMethod, ImageErrors> {
+        Ok(match name.to_lowercase().replace(['-', '_'], "").as_str() {
+            "over" | "srcover" => CompositeMethod::Over,
+            "src" | "copy" | "replace" => CompositeMethod::Src,
+            "dst" => CompositeMethod::Dst,
+            "srcin" | "in" => CompositeMethod::SrcIn,
+            "srcout" | "out" => CompositeMethod::SrcOut,
+            "dstin" => CompositeMethod::DstIn,
+            "dstout" => CompositeMethod::DstOut,
+            "xor" => CompositeMethod::Xor,
+            "multiply" => CompositeMethod::Multiply,
+            "screen" => CompositeMethod::Screen,
+            "clear" => CompositeMethod::Clear,
+            "srcatop" | "atop" => CompositeMethod::SrcAtop,
+            "dstover" => CompositeMethod::DstOver,
+            "dstatop" => CompositeMethod::DstAtop,
+            "plus" => CompositeMethod::Add,
+            "overlay" => CompositeMethod::Overlay,
+            "darken" => CompositeMethod::Darken,
+            "lighten" => CompositeMethod::Lighten,
+            "colordodge" => CompositeMethod::ColorDodge,
+            "colorburn" => CompositeMethod::ColorBurn,
+            "hardlight" => CompositeMethod::HardLight,
+            "softlight" => CompositeMethod::SoftLight,
+            "difference" => CompositeMethod::Difference,
+            "exclusion" => CompositeMethod::Exclusion,
+            _ => {
+                return Err(ImageErrors::GenericString(format!(
+                    "compose method `{name}` is not supported"
+                )))
+            }
+        })
+    }
+}
+
 impl CompositeMethod {
     /// Whether this is a separable blend mode, composited with the W3C
     /// formula: `B(Cd, Cs)` where both images have content, each image's own
@@ -385,7 +424,7 @@ fn composite_two_images(
 ) -> Result<(), ImageErrors> {
     let (src_width, src_height) = src_image.dimensions();
     let colorspace = dst_image.colorspace();
-    let has_alpha = colorspace.has_alpha();
+    let alpha_position = colorspace.alpha_position();
 
     macro_rules! composite_frames {
         ($t:ty) => {{
@@ -422,7 +461,7 @@ fn composite_two_images(
                             x,
                             y,
                             method,
-                            has_alpha,
+                            alpha_position,
                         );
                     },
                 )?;
@@ -437,7 +476,8 @@ fn composite_two_images(
 #[allow(clippy::too_many_arguments)]
 fn composite_region<T>(
     region: &mut PlanarRegionMut<'_, T>, src_channels: &[&[T]], src_width: usize,
-    src_height: usize, start_x: usize, start_y: usize, method: CompositeMethod, has_alpha: bool,
+    src_height: usize, start_x: usize, start_y: usize, method: CompositeMethod,
+    alpha_idx: Option<usize>,
 ) where
     T: Copy + NumOps<T>,
     f32: From<T>,
@@ -463,9 +503,12 @@ fn composite_region<T>(
     }
 
     // Determine channel indexes
-    let num_color_channels =
-        if has_alpha { region.channels.len() - 1 } else { region.channels.len() };
-    let alpha_idx = if has_alpha { Some(region.channels.len() - 1) } else { None };
+    let color_channels = match alpha_idx {
+        // ARGB
+        Some(0) => 1..region.channels.len(),
+        Some(last) => 0..last,
+        None => 0..region.channels.len(),
+    };
 
     let inv_max = 1.0 / f32::from(T::MAX_VAL);
     let max_val = f32::from(T::MAX_VAL);
@@ -551,7 +594,7 @@ fn composite_region<T>(
                 } else {
                     (a_src * fa + a_dst * fb).min(1.0)
                 };
-                for c in 0..num_color_channels {
+                for c in color_channels.clone() {
                     let c_src = (f32::from(src_channels[c][s_idx]) * inv_max).clamp(0.0, 1.0);
                     let c_dst = (f32::from(region.channels[c][d_idx]) * inv_max).clamp(0.0, 1.0);
                     let premultiplied = if blend_mode {
@@ -1124,6 +1167,36 @@ mod tests {
             CompositeMethod::Xor,
         ] {
             assert_eq!(run(method, rgb_pixel(10, 20, 30), rgb_pixel(200, 100, 0)), [10, 20, 30], "{method:?}");
+        }
+    }
+
+    /// Alpha is the first channel in ARGB and the last in the others
+    #[test]
+    fn alpha_can_be_first_or_last() {
+        let pixel = |[r, g, b, a]: [u8; 4], colorspace| {
+            let mut image = rgba_pixel(r, g, b, a);
+            image.convert_color(colorspace).unwrap();
+            image
+        };
+        for method in [
+            CompositeMethod::Over,
+            CompositeMethod::Src,
+            CompositeMethod::DstIn,
+            CompositeMethod::SrcOut,
+            CompositeMethod::Xor,
+            CompositeMethod::Multiply,
+        ] {
+            let result = |colorspace| {
+                let dst = pixel([250, 120, 10, 200], colorspace);
+                let src = pixel([20, 90, 240, 100], colorspace);
+                let mut images = vec![dst, src];
+                Composite::new(method, (0, 0)).execute_multiple(&mut images).unwrap();
+                images[0].convert_color(ColorSpace::RGBA).unwrap();
+                images[0].flatten_to_u8()
+            };
+            let expected = result(ColorSpace::RGBA);
+            assert_eq!(result(ColorSpace::ARGB), expected, "{method:?}");
+            assert_eq!(result(ColorSpace::BGRA), expected, "{method:?}");
         }
     }
 

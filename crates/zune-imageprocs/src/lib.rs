@@ -192,11 +192,15 @@
 //! | `cms` | yes | `color_transform::ColorTransform`, via [moxcms](https://docs.rs/moxcms) |
 //! | `fx` | yes | `fx::Fx`, via [exmex](https://docs.rs/exmex) |
 //! | `exif` | no | `auto_orient::AutoOrient` |
+//! | `draw` | no | `draw::Canvas`, shapes, flood fill and a canvas, via [tiny-skia](https://docs.rs/tiny-skia) |
+//! | `text` | no | `draw::text` and `draw::mvg` (ImageMagick's drawing language), via [ttf-parser](https://docs.rs/ttf-parser). Turns on `draw` |
+//! | `system-fonts` | no | Installed fonts by name for text, via [fontdb](https://docs.rs/fontdb). Turns on `text` |
 //! | `log` | no | Trace logging through the `log` crate |
 //! | `portable-simd` | no | Routines written with portable SIMD. Needs nightly |
 //! | `benchmarks` | no | Built-in benchmarks. Needs nightly |
 //!
-//! `threads`, `cms`, `fx` and `exif` need the standard library, so they turn on `std`.
+//! `threads`, `cms`, `fx`, `exif` and `system-fonts` need the standard library, so they
+//! turn on `std`.
 //!
 //! # `no_std`
 //!
@@ -293,6 +297,18 @@ pub mod composite;
 pub mod contrast;
 pub mod convolve;
 pub mod crop;
+#[cfg(feature = "draw")]
+#[allow(
+    // coordinates are full of these
+    clippy::many_single_char_names,
+    clippy::cast_possible_wrap,
+    clippy::manual_midpoint,
+    clippy::float_cmp,
+    clippy::option_option,
+    clippy::unnecessary_wraps,
+    clippy::needless_pass_by_value
+)]
+pub mod draw;
 pub mod exposure;
 pub mod filter_ext;
 pub mod flip;

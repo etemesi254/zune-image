@@ -17,6 +17,9 @@ zune-core = { path = "../zune-core", version = "^0.5.1" }
 kamadak-exif = { version = "0.6.1", optional = true }
 moxcms = { version = "0.9.2", optional = true }
 exmex = { version = "0.21.0", optional = true }
+tiny-skia = { version = "0.12.0", optional = true, default-features = false, features = ["simd", "no-std-float"] }
+fontdb = { version = "0.24.0", optional = true }
+ttf-parser = { version = "0.25.1", optional = true, default-features = false, features = ["opentype-layout", "apple-layout", "variable-fonts", "glyph-names", "no-std-float"] }
 # float functions (floor, powf, ...) without std
 num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
 # the SSIM result's lock without std
@@ -31,7 +34,7 @@ default-features = false
 [features]
 # The standard library: threads, runtime SIMD detection, and the features below
 # that need it. Without it the crate works with `core` and `alloc`.
-std = ["zune-core/std", "zune-image/std", "num-traits/std"]
+std = ["zune-core/std", "zune-image/std", "num-traits/std", "tiny-skia?/std", "ttf-parser?/std"]
 avx2 = []
 sse2 = []
 sse3 = []
@@ -47,6 +50,12 @@ threads = ["std", "zune-image/threads"]
 default = ["std", "avx2", "sse2", "sse3", "sse41", "threads", "cms", "fx"]
 cms = ["std", "dep:moxcms"]
 fx = ["exmex"]
+# vector drawing, also without std
+draw = ["dep:tiny-skia"]
+# text for `draw`, and ImageMagick's drawing language
+text = ["draw", "dep:ttf-parser"]
+# installed fonts by name
+system-fonts = ["std", "text", "dep:fontdb"]
 exmex = ["std", "dep:exmex"]
 
 
