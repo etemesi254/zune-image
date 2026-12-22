@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 ############################
 # FAST BUILD (PR / PUSH)
 ############################
@@ -62,10 +66,7 @@ jobs:
 
   fast-macos:
     if: github.event_name != 'schedule'
-    runs-on: macos-latest
-    strategy:
-      matrix:
-        target: [x86_64, aarch64]
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
 
@@ -73,11 +74,19 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Build wheels
+      - name: Build wheels (x86_64)
         uses: PyO3/maturin-action@v1
         with:
           working-directory: crates/zune-python
-          target: ${{ matrix.target }}
+          target: x86_64
+          args: --release --out dist --find-interpreter
+          sccache: "true"
+
+      - name: Build wheels (aarch64)
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/zune-python
+          target: aarch64
           args: --release --out dist --find-interpreter
           sccache: "true"
 
