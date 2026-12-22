@@ -193,10 +193,17 @@ Options marked * differ from ImageMagick, see the note under them.",
         out,
         "\nFILES:
   Input formats are detected from the contents. xc:color and canvas:color create a
-  solid image of -size (default 1x1). The output format comes from the
+  solid image of -size (default 1x1). name.mvg and mvg:name are drawings in the language
+  of -draw, on an image of -size or of the first line starting with viewbox in the file,
+  filled with -background. They start with the settings before them, such as -fill, and
+  can't load images. Drawings can't be written. The output format comes from the
   extension, or a prefix such as png:out.dat. Use - for standard input, and a prefix
   for standard output (png:-). Several output images are written as name-0.ext,
-  name-1.ext, ..."
+  name-1.ext, ...
+
+  rgb:, rgba:, bgr:, bgra:, gray: and graya: (or the same extension) write the pixels
+  with no header, 8 or 16 bit (native byte order) as set by -depth. They cannot be
+  read."
     );
     out
 }

@@ -306,7 +306,15 @@ impl<T: ZByteReaderTrait> ZReader<T> {
     #[inline(always)]
     pub fn read_fixed_bytes_or_zero<const N: usize>(&mut self) -> [u8; N] {
         let mut byte_store: [u8; N] = [0; N];
-        let _ = self.inner.read_bytes(&mut byte_store);
+        let mut bytes_read = 0;
+        // one read may return less than asked for before the end of the input, as
+        // a `BufReader` does with what is left in its buffer
+        while bytes_read < N {
+            match self.inner.read_bytes(&mut byte_store[bytes_read..]) {
+                Ok(0) | Err(_) => break,
+                Ok(bytes) => bytes_read += bytes,
+            }
+        }
         byte_store
     }
 
@@ -400,9 +408,7 @@ macro_rules! get_single_type {
             {
                 const SIZE_OF_VAL: usize = core::mem::size_of::<$int_type>();
 
-                let mut space = [0; SIZE_OF_VAL];
-
-                let  _ =self.inner.read_bytes(&mut space);
+                let space = self.read_fixed_bytes_or_zero::<SIZE_OF_VAL>();
 
                 match mode {
                     Mode::BE => $int_type::from_be_bytes(space),
@@ -557,5 +563,32 @@ mod tests {
             reader.read_fixed_bytes_or_error::<5>().unwrap(),
             [1, 2, 3, 4, 5]
         );
+    }
+
+    /// Reads that fall across the end of a `BufReader`'s buffer come back in two
+    /// parts, and must still give the same values as a cursor
+    #[cfg(feature = "std")]
+    #[test]
+    fn reads_across_buffer_boundaries() {
+        let data: Vec<u8> = (1..=64).collect();
+        for capacity in 1..12 {
+            let source = std::io::Cursor::new(data.clone());
+            let mut buffered =
+                ZReader::new(std::io::BufReader::with_capacity(capacity, source));
+            let mut cursor = ZReader::new(ZCursor::new(&data));
+            for _ in 0..3 {
+                assert_eq!(
+                    buffered.read_fixed_bytes_or_zero::<4>(),
+                    cursor.read_fixed_bytes_or_zero::<4>()
+                );
+                assert_eq!(buffered.get_u16_be(), cursor.get_u16_be());
+                assert_eq!(buffered.get_u32_le(), cursor.get_u32_le());
+                assert_eq!(buffered.get_u64_be(), cursor.get_u64_be());
+                assert_eq!(buffered.read_u8(), cursor.read_u8());
+            }
+        }
+        // what is left at the end is kept, the rest is zero
+        let mut end = ZReader::new(std::io::BufReader::new(std::io::Cursor::new([7_u8, 8])));
+        assert_eq!(end.read_fixed_bytes_or_zero::<4>(), [7, 8, 0, 0]);
     }
 }

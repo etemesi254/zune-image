@@ -1,16 +1,22 @@
-use std::ffi::CStr;
+use std::ffi::c_void;
+use std::mem::size_of_val;
+use std::num::NonZeroU32;
 use std::ptr;
 
 use libc::c_char;
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
-use zune_core::options::DecoderOptions;
+use zune_core::options::{DecoderOptions, EncoderOptions};
+use zune_image::channel::{Channel, Pod};
+use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
 
 use crate::enums::{ZImageColorspace, ZImageDepth, ZImageFormat};
 use crate::errno::ZStatusType::{ZilDecodeErrors, ZilImageIsNull, ZilIoErrors};
 use crate::errno::{ZStatus, ZStatusType};
+use crate::options::{decoder_options, encoder_options, ZDecoderOptions, ZEncoderOptions};
+use crate::utils::{guard, image_ref, slice, string, to_malloc, Failure};
 use crate::ZImage;
 
 /// Get the image width from the image
@@ -61,6 +67,12 @@ extern "C" fn zil_zimg_colorspace(image: *mut ZImage, status: *mut ZStatus) -> Z
     unsafe { ZImageColorspace::from((*image).colorspace()) }
 }
 
+/// Get the number of channels an image has, 0 if it is null
+#[no_mangle]
+pub extern "C" fn zil_zimg_channels(image: *const ZImage) -> usize {
+    unsafe { image.as_ref() }.map_or(0, |image| image.colorspace().num_components())
+}
+
 /// Get output size, this returns the minimum array needed to hold a single
 /// interleaved frame of an image
 ///
@@ -69,20 +81,16 @@ extern "C" fn zil_zimg_colorspace(image: *mut ZImage, status: *mut ZStatus) -> Z
 ///
 /// \returns the number of bytes needed to store the image or 0 in case image is null
 #[no_mangle]
-extern "C" fn zil_zimg_get_out_buffer_size(image: *mut ZImage, status: *mut ZStatus) -> usize {
-    if image.is_null() {
-        if !status.is_null() {
-            unsafe { *status = ZStatus::new("Image null", ZilImageIsNull) };
-        }
-        return 0;
-    }
-    let image = unsafe { &*image };
+pub extern "C" fn zil_zimg_get_out_buffer_size(
+    image: *const ZImage, status: *mut ZStatus
+) -> usize {
+    guard(status, || Ok(frame_size(image_ref(image)?))).unwrap_or(0)
+}
 
+/// The size of one interleaved frame in bytes
+pub(crate) fn frame_size(image: &ZImage) -> usize {
     let (w, h) = image.dimensions();
-    let colorspace = image.colorspace().num_components();
-    let depth = image.depth().size_of();
-
-    w * h * colorspace * depth
+    w * h * image.colorspace().num_components() * image.depth().size_of()
 }
 
 /// Write image bytes to output array of output size
@@ -93,58 +101,57 @@ extern "C" fn zil_zimg_get_out_buffer_size(image: *mut ZImage, status: *mut ZSta
 /// image type, provided you alias it here, i.e if you say for example want float hdr data
 ///
 /// convert pointer to u8 and multiply output size by sizeof float
+///
+/// For animated images this is the first frame, see `zil_zimg_write_frame_to_output` for others
 #[no_mangle]
 pub extern "C" fn zil_zimg_write_to_output(
     image: *const ZImage, output: *mut u8, output_size: usize, status: *mut ZStatus
 ) -> usize {
-    if image.is_null() {
-        if !status.is_null() {
-            unsafe { *status = ZStatus::new("Image null", ZilImageIsNull) };
+    guard(status, || {
+        let image = image_ref(image)?;
+        if output.is_null() {
+            return Err(Failure::new(ZStatusType::ZilNotEnoughSpaceInDest, "The output is null"));
         }
-        return 0;
-    }
+        write_frame(image, 0, unsafe { std::slice::from_raw_parts_mut(output, output_size) })
+    })
+    .unwrap_or(0)
+}
 
-    let output_array = unsafe { std::slice::from_raw_parts_mut(output, output_size) };
-
-    let image = unsafe { &*image };
-    let image_colorspace = image.colorspace();
-    let channels = image.frames_ref()[0].channels_ref(image_colorspace, false);
-
-    let result = match image.depth() {
-        BitDepth::Eight => zune_image::utils::swizzle_channels(channels, output_array)
-            .map_err(ImageErrors::ChannelErrors),
-        BitDepth::Sixteen => {
-            let (a, b, c) = unsafe { output_array.align_to_mut::<u16>() };
-
-            if !a.is_empty() || !c.is_empty() {
-                Err(ImageErrors::GenericStr("Unaligned output"))
-            } else {
-                zune_image::utils::swizzle_channels(channels, b)
-                    .map_err(ImageErrors::ChannelErrors)
-            }
-        }
-        BitDepth::Float32 => {
-            let (a, b, c) = unsafe { output_array.align_to_mut::<f32>() };
-
-            if !a.is_empty() || !c.is_empty() {
-                Err(ImageErrors::GenericStr("Unaligned output"))
-            } else {
-                zune_image::utils::swizzle_channels(channels, b)
-                    .map_err(ImageErrors::ChannelErrors)
-            }
-        }
-        _ => Err(ImageErrors::GenericStr("Unknown depth"))
+/// Write the interleaved pixels of a frame, returning the bytes written
+pub(crate) fn write_frame(
+    image: &ZImage, frame: usize, output: &mut [u8]
+) -> Result<usize, Failure> {
+    let frame = image.frames_ref().get(frame).ok_or_else(|| {
+        let message = format!("There is no frame {frame}, the image has {}", image.frames_len());
+        Failure::new(ZStatusType::ZilGeneric, message)
+    })?;
+    let size = frame_size(image);
+    let Some(output) = output.get_mut(..size) else {
+        let message = format!("Expected buffer of size {size}, but found {}", output.len());
+        return Err(Failure::new(ZStatusType::ZilNotEnoughSpaceInDest, message));
     };
-    match result {
-        Ok(bytes) => bytes * image.depth().size_of(),
-        Err(err) => {
-            if !status.is_null() {
-                unsafe {
-                    *status = ZStatus::new(err.to_string(), ZStatusType::ZilImageOperationError)
-                }
-            }
-            0
+    let channels = frame.channels_ref(image.colorspace(), false);
+
+    fn write<T: Copy + Default + Pod>(
+        channels: &[Channel], output: &mut [u8]
+    ) -> Result<usize, Failure> {
+        // safety: every bit pattern is valid for the integer and float types used
+        let (a, samples, c) = unsafe { output.align_to_mut::<T>() };
+        if !a.is_empty() || !c.is_empty() {
+            return Err(ImageErrors::GenericStr("Unaligned output").into());
         }
+        if let [channel] = channels {
+            samples.copy_from_slice(channel.reinterpret_as().map_err(ImageErrors::from)?);
+        } else {
+            zune_image::utils::swizzle_channels(channels, samples).map_err(ImageErrors::from)?;
+        }
+        Ok(size_of_val(samples))
+    }
+    match image.depth() {
+        BitDepth::Eight => write::<u8>(channels, output),
+        BitDepth::Sixteen => write::<u16>(channels, output),
+        BitDepth::Float32 => write::<f32>(channels, output),
+        _ => Err(ImageErrors::GenericStr("Unknown depth").into())
     }
 }
 
@@ -176,31 +183,33 @@ pub extern "C" fn zil_zimg_free(image: *mut ZImage) {
 /// \param status: Status information
 #[no_mangle]
 pub extern "C" fn zil_zimg_open(file: *const c_char, image: *mut ZImage, status: *mut ZStatus) {
-    if image.is_null() {
-        if !status.is_null() {
-            unsafe { *status = ZStatus::new("Image null", ZilImageIsNull) };
-        }
-        return;
-    }
-    let c_str = unsafe { CStr::from_ptr(file) }.to_bytes();
+    zil_zimg_open_with_options(file, image, ptr::null(), status);
+}
 
-    match std::str::from_utf8(c_str) {
-        Ok(bytes) => match ZImage::open(bytes) {
-            Ok(im) => {
-                unsafe { *image = im };
-            }
-            Err(err) => {
-                if !status.is_null() {
-                    unsafe { *status = ZStatus::new(err.to_string(), ZilDecodeErrors) };
-                }
-            }
-        },
-        Err(err) => {
-            if !status.is_null() {
-                unsafe { *status = ZStatus::new(err.to_string(), ZilIoErrors) };
-            }
+/// Open an image from disk into memory, with options for the decoder
+///
+/// \param file: A nul-terminated file containing an image
+/// \param image: After decoding, this will point to the image. Unchanged on errors
+/// \param options: Decoder options, null for the defaults
+/// \param status: Status information
+#[no_mangle]
+pub extern "C" fn zil_zimg_open_with_options(
+    file: *const c_char, image: *mut ZImage, options: *const ZDecoderOptions,
+    status: *mut ZStatus
+) {
+    guard(status, || {
+        if image.is_null() {
+            return Err(Failure::new(ZilImageIsNull, "Image null"));
         }
-    }
+        let decoded = ZImage::open_with_options(string(file, "The file")?, decoder_options(options))
+            .map_err(|err| {
+                let code =
+                    if matches!(err, ImageErrors::IoError(_)) { ZilIoErrors } else { ZilDecodeErrors };
+                Failure::new(code, err.to_string())
+            })?;
+        unsafe { *image = decoded };
+        Ok(())
+    });
 }
 
 /// Decode an image already in memory
@@ -214,25 +223,38 @@ pub extern "C" fn zil_zimg_open(file: *const c_char, image: *mut ZImage, status:
 pub extern "C" fn zil_zimg_read_from_memory(
     input: *const u8, input_size: usize, image: *mut ZImage, status: *mut ZStatus
 ) {
-    if image.is_null() {
-        if !status.is_null() {
-            unsafe { *status = ZStatus::new("Image null", ZilImageIsNull) };
-        }
-        return;
-    }
-    let input_array = unsafe { std::slice::from_raw_parts(input, input_size) };
-    let buffer = ZCursor::new(input_array);
+    read_from_memory(input, input_size, image, DecoderOptions::new_fast(), status);
+}
 
-    match ZImage::read(buffer, DecoderOptions::new_fast()) {
-        Ok(im) => {
-            unsafe { *image = im };
+/// Decode an image already in memory, with options for the decoder
+///
+/// \param input: Input memory containing encoded image bytes
+/// \param input_size: The size of input
+/// \param image: After decoding, this will point to the image. Unchanged on errors
+/// \param options: Decoder options, null for the defaults
+/// \param status: Status information
+#[no_mangle]
+pub extern "C" fn zil_zimg_read_from_memory_with_options(
+    input: *const u8, input_size: usize, image: *mut ZImage, options: *const ZDecoderOptions,
+    status: *mut ZStatus
+) {
+    read_from_memory(input, input_size, image, decoder_options(options), status);
+}
+
+fn read_from_memory(
+    input: *const u8, input_size: usize, image: *mut ZImage, options: DecoderOptions,
+    status: *mut ZStatus
+) {
+    guard(status, || {
+        if image.is_null() {
+            return Err(Failure::new(ZilImageIsNull, "Image null"));
         }
-        Err(err) => {
-            if !status.is_null() {
-                unsafe { *status = ZStatus::new(err.to_string(), ZilDecodeErrors) };
-            }
-        }
-    };
+        let input = slice(input, input_size, "The input")?;
+        let decoded = ZImage::read(ZCursor::new(input), options)
+            .map_err(|err| Failure::new(ZilDecodeErrors, err.to_string()))?;
+        unsafe { *image = decoded };
+        Ok(())
+    });
 }
 
 /// \brief Write an image to disk
@@ -248,30 +270,7 @@ pub extern "C" fn zil_zimg_read_from_memory(
 pub extern "C" fn zil_zimg_write_to_disk(
     output_file: *const c_char, image: *const ZImage, status: *mut ZStatus
 ) {
-    if image.is_null() {
-        if !status.is_null() {
-            unsafe { *status = ZStatus::new("Image null", ZilImageIsNull) };
-        }
-        return;
-    }
-
-    let c_str = unsafe { CStr::from_ptr(output_file) }.to_bytes();
-
-    let image = unsafe { &*image };
-    match std::str::from_utf8(c_str) {
-        Ok(bytes) => {
-            if let Err(e) = image.save(bytes) {
-                if !status.is_null() {
-                    unsafe { *status = ZStatus::new(e.to_string(), ZilDecodeErrors) };
-                }
-            }
-        }
-        Err(err) => {
-            if !status.is_null() {
-                unsafe { *status = ZStatus::new(err.to_string(), ZilIoErrors) };
-            }
-        }
-    }
+    write_to_disk(output_file, image, None, EncoderOptions::default(), status);
 }
 
 /// \brief Write an image to disk
@@ -289,30 +288,75 @@ pub extern "C" fn zil_zimg_write_to_disk(
 pub extern "C" fn zil_zimg_write_to_disk_with_format(
     output_file: *const c_char, image: *const ZImage, format: ZImageFormat, status: *mut ZStatus
 ) {
-    if image.is_null() {
-        if !status.is_null() {
-            unsafe { *status = ZStatus::new("Image null", ZilImageIsNull) };
-        }
-        return;
-    }
+    write_to_disk(output_file, image, Some(format), EncoderOptions::default(), status);
+}
 
-    let c_str = unsafe { CStr::from_ptr(output_file) }.to_bytes();
+/// \brief Write an image to disk, with options for the encoder
+///
+/// \param output_file: Output file to write into
+///
+/// \param image: The image we will be writing
+///
+/// \param format: The image format to use for encoding, `ZilUnknownFormat` to use the file's
+/// extension
+///
+/// \param options: Encoder options, null for the defaults
+///
+/// \param status: Image operation status, query this to know if the operation succeeded
+#[no_mangle]
+pub extern "C" fn zil_zimg_write_to_disk_with_options(
+    output_file: *const c_char, image: *const ZImage, format: ZImageFormat,
+    options: *const ZEncoderOptions, status: *mut ZStatus
+) {
+    let format = (format != ZImageFormat::ZilUnknownFormat).then_some(format);
+    write_to_disk(output_file, image, format, encoder_options(options), status);
+}
 
-    let image = unsafe { &*image };
-    match std::str::from_utf8(c_str) {
-        Ok(bytes) => {
-            if let Err(e) = image.save_to(bytes, format.to_format()) {
-                if !status.is_null() {
-                    unsafe { *status = ZStatus::new(e.to_string(), ZilDecodeErrors) };
-                }
-            }
+fn write_to_disk(
+    file: *const c_char, image: *const ZImage, format: Option<ZImageFormat>,
+    options: EncoderOptions, status: *mut ZStatus
+) {
+    guard(status, || {
+        let image = image_ref(image)?;
+        let file = string(file, "The file")?;
+        match format {
+            Some(format) => image.save_to_with_options(file, format.to_format(), options)?,
+            None => image.save_with_options(file, options)?
         }
-        Err(err) => {
-            if !status.is_null() {
-                unsafe { *status = ZStatus::new(err.to_string(), ZilIoErrors) };
-            }
+        Ok(())
+    });
+}
+
+/// \brief Encode an image into memory
+///
+/// \param image: The image to encode
+///
+/// \param format: The image format to use for encoding
+///
+/// \param options: Encoder options, null for the defaults
+///
+/// \param output_size: The size of the encoded image is written here, CANNOT be null
+///
+/// \param status: Image operation status, query this to know if the operation succeeded
+///
+/// \returns The encoded image, free it with `zil_free`. Null on errors
+#[no_mangle]
+pub extern "C" fn zil_zimg_write_to_memory(
+    image: *const ZImage, format: ZImageFormat, options: *const ZEncoderOptions,
+    output_size: *mut usize, status: *mut ZStatus
+) -> *mut u8 {
+    guard(status, || {
+        if output_size.is_null() {
+            return Err(Failure::new(ZStatusType::ZilGeneric, "output_size is null"));
         }
-    }
+        let format: ImageFormat = format.to_format();
+        let bytes =
+            image_ref(image)?.write_to_vec_with_options(format, encoder_options(options))?;
+        let output = to_malloc(&bytes)?;
+        unsafe { *output_size = bytes.len() };
+        Ok(output)
+    })
+    .unwrap_or(ptr::null_mut())
 }
 
 /// Create a new copy of the image independent from the previous
@@ -335,120 +379,148 @@ extern "C" fn zil_zimg_clone(image: *const ZImage) -> *mut ZImage {
     new_img
 }
 
-/// Create an image from u8 pixels, the depth will be a bit depth of eight bits per pixel
+/// Create an image from u8 pixels, the depth will be a bit depth of eight bits per sample
 ///
-/// The pixels are expected to be interleaved format, so if image is in
-/// RGB, pixels should be in R,G,B,R,G,B
+/// The pixels are expected to be interleaved, so if the image is in RGB, pixels should be in
+/// R,G,B,R,G,B
 ///
-/// \param pixels: Pointer to first pixel
-/// \param length: Length of the pixel array
+/// \param pixels: Pointer to first sample, they are copied
+/// \param length: Length of the pixel array in samples (not bytes), at least
+/// `width * height * channels`
 /// \param width: The image width
 /// \param height: The image height
 /// \param colorspace: The image colorspace
 ///
+/// \returns The image, free it with `zil_zimg_free`. Null if the array is too short or the
+/// colorspace is unknown
 #[no_mangle]
 pub extern "C" fn zil_zimg_from_u8(
     pixels: *const u8, length: usize, width: usize, height: usize, colorspace: ZImageColorspace
 ) -> *mut ZImage {
-    let pixels = unsafe { std::slice::from_raw_parts(pixels, length) };
-
-    if let Some(size) = checked_mul(
-        width,
-        height,
-        1,
-        colorspace.to_colorspace().num_components()
-    ) {
-        if size <= length {
-            let pix = &pixels[..size];
-            let img = zil_zimg_new();
-            if img.is_null() {
-                return ptr::null_mut();
-            }
-            unsafe {
-                *img = ZImage::from_u8(pix, width, height, colorspace.to_colorspace());
-            }
-            return img;
-        }
-    }
-    ptr::null_mut()
+    from_pixels(pixels, length, width, height, colorspace.to_colorspace(), ZImage::from_u8)
 }
 
-/// Create an image from u16 pixels, the depth will be a bit depth of 16 bits per pixel
+/// Create an image from u16 pixels, the depth will be a bit depth of 16 bits per sample
 ///
+/// The pixels are expected to be interleaved, so if the image is in RGB, pixels should be in
+/// R,G,B,R,G,B
 ///
-/// \param pixels: Pointer to first pixel
-/// \param length: Length of the pixel array
+/// \param pixels: Pointer to first sample, they are copied
+/// \param length: Length of the pixel array in samples (not bytes), at least
+/// `width * height * channels`
 /// \param width: The image width
 /// \param height: The image height
 /// \param colorspace: The image colorspace
 ///
+/// \returns The image, free it with `zil_zimg_free`. Null if the array is too short or the
+/// colorspace is unknown
 #[no_mangle]
 pub extern "C" fn zil_zimg_from_u16(
     pixels: *const u16, length: usize, width: usize, height: usize, colorspace: ZImageColorspace
 ) -> *mut ZImage {
-    let pixels = unsafe { std::slice::from_raw_parts(pixels, length) };
-
-    if let Some(size) = checked_mul(
-        width,
-        height,
-        2,
-        colorspace.to_colorspace().num_components()
-    ) {
-        if size <= length {
-            let pix = &pixels[..size];
-            let img = zil_zimg_new();
-            if img.is_null() {
-                return ptr::null_mut();
-            }
-            unsafe {
-                *img = ZImage::from_u16(pix, width, height, colorspace.to_colorspace());
-            }
-            return img;
-        }
-    }
-    ptr::null_mut()
+    from_pixels(pixels, length, width, height, colorspace.to_colorspace(), ZImage::from_u16)
 }
 
-/// Create an image from f32 pixels, the depth will be a bit depth of 32 bits per pixel
+/// Create an image from f32 pixels, the depth will be a bit depth of 32 bits per sample
 ///
+/// The pixels are expected to be interleaved, so if the image is in RGB, pixels should be in
+/// R,G,B,R,G,B
 ///
-/// \param pixels: Pointer to first pixel
-/// \param length: Length of the pixel array
+/// \param pixels: Pointer to first sample, they are copied
+/// \param length: Length of the pixel array in samples (not bytes), at least
+/// `width * height * channels`
 /// \param width: The image width
 /// \param height: The image height
 /// \param colorspace: The image colorspace
 ///
+/// \returns The image, free it with `zil_zimg_free`. Null if the array is too short or the
+/// colorspace is unknown
 #[no_mangle]
 pub extern "C" fn zil_zimg_from_f32(
     pixels: *const f32, length: usize, width: usize, height: usize, colorspace: ZImageColorspace
 ) -> *mut ZImage {
-    let pixels = unsafe { std::slice::from_raw_parts(pixels, length) };
-
-    if let Some(size) = checked_mul(
-        width,
-        height,
-        4,
-        colorspace.to_colorspace().num_components()
-    ) {
-        if size <= length {
-            let pix = &pixels[..size];
-            let img = zil_zimg_new();
-            if img.is_null() {
-                return ptr::null_mut();
-            }
-            unsafe {
-                *img = ZImage::from_f32(pix, width, height, colorspace.to_colorspace());
-            }
-            return img;
-        }
-    }
-    ptr::null_mut()
+    from_pixels(pixels, length, width, height, colorspace.to_colorspace(), ZImage::from_f32)
 }
-fn checked_mul(
-    width: usize, height: usize, depth: usize, colorspace_components: usize
-) -> Option<usize> {
-    width
-        .checked_mul(height)?
-        .checked_mul(depth)?
-        .checked_mul(colorspace_components)
+
+/// Create an image with any number of channels, which have no meaning such as red or alpha
+///
+/// \param pixels: Pointer to the first sample, interleaved. `uint8_t`, `uint16_t` or `float`
+/// samples depending on `depth`, they are copied
+/// \param length: Length of the pixel array in samples (not bytes), at least
+/// `width * height * bands`
+/// \param width: The image width
+/// \param height: The image height
+/// \param bands: The number of channels
+/// \param depth: The type of the samples
+///
+/// \returns The image, free it with `zil_zimg_free`. Null if the array is too short, or
+/// the depth is unknown
+#[no_mangle]
+pub extern "C" fn zil_zimg_from_bands(
+    pixels: *const c_void, length: usize, width: usize, height: usize, bands: u32,
+    depth: ZImageDepth
+) -> *mut ZImage {
+    let Some(bands) = NonZeroU32::new(bands) else { return ptr::null_mut() };
+    let color = ColorSpace::MultiBand(bands);
+    match depth {
+        ZImageDepth::ZilU8 => {
+            from_pixels(pixels.cast(), length, width, height, color, ZImage::from_u8)
+        }
+        ZImageDepth::ZilU16 => {
+            from_pixels(pixels.cast(), length, width, height, color, ZImage::from_u16)
+        }
+        ZImageDepth::ZilF32 => {
+            from_pixels(pixels.cast(), length, width, height, color, ZImage::from_f32)
+        }
+        ZImageDepth::ZilUnknownDepth => ptr::null_mut()
+    }
+}
+
+fn from_pixels<T>(
+    pixels: *const T, length: usize, width: usize, height: usize, colorspace: ColorSpace,
+    create: fn(&[T], usize, usize, ColorSpace) -> ZImage
+) -> *mut ZImage {
+    let size = width
+        .checked_mul(height)
+        .and_then(|size| size.checked_mul(colorspace.num_components()));
+    match size {
+        Some(size) if size != 0 && size <= length => guard(ptr::null_mut(), || {
+            let pixels = slice(pixels, size, "The pixel array")?;
+            Ok(Box::into_raw(Box::new(create(pixels, width, height, colorspace))))
+        })
+        .unwrap_or(ptr::null_mut()),
+        _ => ptr::null_mut()
+    }
+}
+
+/// Create an image of a single color, or rather a single value for every channel
+///
+/// \param value: The value, in the range of the depth: 0-255, 0-65535 or 0.0-1.0
+/// \param width: The image width
+/// \param height: The image height
+/// \param colorspace: The image colorspace
+/// \param depth: The image depth
+///
+/// \returns The image, free it with `zil_zimg_free`. Null if the colorspace or depth is unknown
+#[no_mangle]
+pub extern "C" fn zil_zimg_fill(
+    value: f32, width: usize, height: usize, colorspace: ZImageColorspace, depth: ZImageDepth
+) -> *mut ZImage {
+    let colorspace = colorspace.to_colorspace();
+    if colorspace.num_components() == 0 {
+        return ptr::null_mut();
+    }
+    guard(ptr::null_mut(), || {
+        // casts to integers clamp
+        let image = match depth {
+            ZImageDepth::ZilU8 => ZImage::fill(value as u8, colorspace, width, height),
+            ZImageDepth::ZilU16 => ZImage::fill(value as u16, colorspace, width, height),
+            ZImageDepth::ZilF32 => ZImage::fill(value, colorspace, width, height),
+            ZImageDepth::ZilUnknownDepth => {
+                return Err(Failure::new(ZStatusType::ZilGeneric, "Unknown depth"))
+            }
+        };
+        Ok(Box::into_raw(Box::new(image)))
+    })
+    .unwrap_or(ptr::null_mut())
 }

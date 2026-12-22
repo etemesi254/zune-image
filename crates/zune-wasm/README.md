@@ -25,6 +25,8 @@ follow sharp, so sharp's documentation and habits carry over. The work
 itself is done by [zune-imageprocs](../zune-imageprocs) and the zune codecs,
 so results are zune's own: close to sharp's, not identical to them.
 
+The [JavaScript guide](../../docs/usage/javascript.md) has examples of everything it does.
+
 ## Contents
 
 - [Building](#building)
@@ -200,8 +202,9 @@ extends. The order is:
 9. affine, extend, median, threshold, dilate, erode, blur, convolve, recomb, modulate, sharpen;
 10. composite;
 11. linear, normalise, tint, removeAlpha, ensureAlpha;
-12. output colourspace and extractChannel;
-13. negate.
+12. [zune's own operations](#zunes-own-operations), in the order they were called;
+13. output colourspace and depth, and extractChannel;
+14. negate.
 
 The TypeScript declarations (`zune_wasm.d.ts`) type every method and option.
 
@@ -209,12 +212,13 @@ The TypeScript declarations (`zune_wasm.d.ts`) type every method and option.
 
 | Option | Supported |
 |---|---|
-| `raw: { width, height, channels, pageHeight }` | yes |
+| `raw: { width, height, channels, pageHeight }` | yes, also with `depth` (taken from `Uint16Array` and `Float32Array` inputs) and more than 4 channels |
 | `create: { width, height, channels, background, pageHeight }` | yes; `noise` is not |
 | `animated`, `pages`, `page` | yes |
 | `autoOrient` | yes |
 | `failOn` | `none` and `truncated` decode leniently; `warning` and `error` strictly |
 | `limitInputPixels` | yes, default 268402689 |
+| `jpegScale` | not in sharp: decode JPEGs at 1/8 to 7/8 of their size |
 
 ### Methods
 
@@ -225,7 +229,7 @@ Each row names the zune-imageprocs operation behind the method.
 | `metadata()` | the decoders' headers | format, size, dimensions, space, channels, depth, density, chroma subsampling, progressive, palette, bits per sample, alpha, orientation, pages, delay, loop, background, `icc`, `exif`, `xmp` |
 | `stats()` | | per-channel min, max, mean, stdev; opacity, entropy, sharpness, dominant color |
 | `clone()` | | |
-| `resize(width, height, options)` | `Resize`, `Crop`, `Pad` | `fit`, `position`, `background`, `kernel`, `withoutEnlargement`, `withoutReduction`. `entropy` and `attention` crop from the centre |
+| `resize(width, height, options)` | `Resize`, `Crop`, `Pad` | `fit`, `position`, `background`, `kernel`, `withoutEnlargement`, `withoutReduction`. Not in sharp: the fits `percentage` and `area`, and the kernels `box`, `bicubic`, `hermite`, `bspline` and `sinc`. `entropy` and `attention` crop from the centre |
 | `extend(...)` | `Pad` | `background` and `copy` |
 | `extract(region)` | `Crop` | |
 | `trim(options)` | `Trim`, `Crop` | `threshold` and `margin`, against the top-left pixel |
@@ -240,20 +244,45 @@ Each row names the zune-imageprocs operation behind the method.
 | `negate(options)` | `Invert`; `ColorMatrix` with alpha | |
 | `normalise(options)` / `normalize` | `StretchContrast` | between the `lower` and `upper` luminance percentiles |
 | `convolve(kernel)` | `Convolve` | square 3x3, 5x5 or 7x7 |
-| `threshold(value, options)` | `Threshold` | greyscale first unless `greyscale: false` |
+| `threshold(value, options)` | `Threshold` | greyscale first unless `greyscale: false`. Not in sharp: `method`, one of `binary`, `binaryInverse`, `truncate`, `toZero` |
 | `linear(a, b)`, `recomb(matrix)` | `ColorMatrix` | |
 | `modulate(options)` | `HsvAdjust`, `Brighten` | `brightness`, `saturation`, `hue`, `lightness` |
 | `tint(color)` | `ColorMatrix` | |
-| `greyscale()` / `grayscale`, `toColourspace` / `toColorspace` | colorspace conversion | `srgb`, `rgb16`, `b-w`, `grey16`, `cmyk` |
+| `greyscale()` / `grayscale`, `toColourspace` / `toColorspace` | colorspace conversion | `srgb`, `rgb16`, `b-w`, `grey16`, `cmyk`, and for raw output `bgr`, `bgra`, `argb`, `hsl`, `hsv` |
 | `removeAlpha`, `ensureAlpha`, `extractChannel` | colorspace conversion, `ColorMatrix` | |
 | `composite(images)` | `Composite` | all of sharp's `blend` modes, `gravity`, `top`/`left`, `tile`; `create` and `raw` inputs |
 | `toBuffer(options)` | the zune encoders | resolves with bytes, or `{ data, info }` with `resolveWithObject` |
 | `toUint8Array()`, `toBufferSync()` | | `{ data, info }`; `toBufferSync` without a promise |
 | `toFormat`, `jpeg`, `png`, `webp`, `gif`, `tiff`, `jxl`, `raw` | the zune encoders | see [formats](#formats) |
 | `keepMetadata`, `withMetadata`, `keepExif`, `keepIccProfile` | | metadata is stripped unless kept |
+| `toDepth(depth)` | | not in sharp: output with `uchar`, `ushort` or `float` samples |
+| `withIccProfile(bytes)` | | embeds a profile without converting pixels |
+| `ssim(image)` | `ssim` | not in sharp: resolves with how similar the result is to another image, 1 if identical |
 | `formats()`, `versions()` | | what the build reads and writes |
 | `concurrency()` | | the number of threads operations run on: 1, or the pool size with [threads](#threads) |
 | `initThreadPool(threads)` | | starts the thread pool, in [threads](#threads) builds only |
+
+### Zune's own operations
+
+Operations sharp has no method for. They run in the order they are called, after the
+steps that follow sharp, and can be called more than once.
+
+| Method | Done by | Notes |
+|---|---|---|
+| `exposure(exposure, blackPoint)`, `brighten(amount)`, `contrast(amount)`, `stretchContrast(lower, upper)` | the same | |
+| `colorMatrix(matrix)`, `fx(expression)` | the same | on samples from 0 to 1 |
+| `transferCurve(function, direction)` | `TransferCurve` | `toLinear` or `toGamma` |
+| `colorTransform(profile)`, `iccTransform(bytes)` | the same | also keep the metadata, for the profile |
+| `haldClut(image)` | `HaldClut` | |
+| `bilateral(diameter, sigmaColor, sigmaSpace)`, `boxBlur(radius)`, `sobel()`, `scharr()` | the same | |
+| `spatial(radius, operation)` | `SpatialOps` | `contrast`, `maximum`, `gradient`, `minimum`, `mean` |
+| `mirror(keep)`, `transpose()` | the same | |
+| `premultiplyAlpha()`, `unpremultiplyAlpha()` | `PremultiplyAlpha` | |
+| `blend(image, alpha)`, `append(images, direction)`, `smush(images, direction, offset)` | the same | the images are converted to match |
+| `channelMask(channels)` | | limits the operations of this table called after it |
+
+`average(images)` and `fromFrames(images, { delay, loop })` create a pipeline from
+several images.
 
 Methods that zune has no operation for throw an error that says so:
 `unflatten`, `clahe`, `boolean`, `bandbool`, `joinChannel`, `avif`, `heif`,
@@ -263,19 +292,20 @@ Methods that zune has no operation for throw an error that says so:
 
 | Format                           | Read          | Write         | Write options                                               |
 |----------------------------------|---------------|---------------|-------------------------------------------------------------|
-| JPEG                             | ✅             | ✅             | `quality` (80), `progressive`                               |
+| JPEG                             | ✅             | ✅             | `quality` (80), `progressive`, `optimiseCoding`             |
 | PNG, APNG                        | ✅             | ✅, animated   | `compressionLevel` (6)                                      |
 | GIF                              | ✅             | ✅, animated   | `effort` (7), `dither` (1, 0 turns it off), `loop`, `delay` |
 | TIFF                             | ✅, first page | ✅, lossless   | `effort` (4)                                                |
 | WebP                             | ✅             | lossless only | `effort`                                                    |
-| JPEG XL                          | ✅             | lossless only | `effort`                                                    |
+| JPEG XL                          | ✅             | lossless only | `effort`, `intensityTarget`                                 |
 | HEIF/HEIC, JPEG 2000, BMP, PSD   | ✅             | ✗             |                                                             |
 | QOI, PPM, Farbfeld, HDR, TGA     | ✅             | ✅             |                                                             |
 | raw pixels                       | ✅             | ✅             | `depth`: `uchar`, `ushort`, `float`                         |
 
 When no format is chosen, the output format is the input's if zune can write
 it, raw for raw input, and PNG otherwise. Output is 8-bit unless
-`toColourspace("rgb16")` or `toColourspace("grey16")` asks for 16-bit.
+`toColourspace("rgb16")` or `toColourspace("grey16")` asks for 16-bit, or `toDepth`
+for any other depth.
 
 ## Differences from sharp
 
@@ -300,9 +330,8 @@ The API follows sharp; the image processing is zune's. That means:
 
   Other values throw an error.
 - **Not available:** `unflatten`, `clahe`, `boolean`, `bandbool`,
-  `joinChannel`, smart crops, ICC colour conversion (profiles are kept or
-  stripped, never applied), AVIF/HEIF output, `create.noise` and text
-  input.
+  `joinChannel`, smart crops, AVIF/HEIF output, `create.noise` and text
+  input. ICC profiles are only applied by `colorTransform` and `iccTransform`.
 - **Threads:** `concurrency()` reports the thread count but cannot change it:
   the pool size is set once, by `initThreadPool` in a [threads](#threads)
   build. Builds without threads run on one thread.

@@ -131,3 +131,35 @@ fn test_luma_a_to_other_colors() {
     let [u8_im, u16_im, f32_im] = create_image(ColorSpace::LumaA);
     single_tests(&u8_im, &u16_im, &f32_im);
 }
+
+#[test]
+fn test_argb_to_other_colors() {
+    let [u8_im, u16_im, f32_im] = create_image(ColorSpace::ARGB);
+    single_tests(&u8_im, &u16_im, &f32_im);
+}
+
+/// Each channel has its own value, so a channel in the wrong place shows
+#[test]
+fn channels_keep_their_order() {
+    const LAYOUTS: [(ColorSpace, &[u8]); 5] = [
+        (ColorSpace::RGB, &[10, 20, 30]),
+        (ColorSpace::BGR, &[30, 20, 10]),
+        (ColorSpace::RGBA, &[10, 20, 30, 40]),
+        (ColorSpace::BGRA, &[30, 20, 10, 40]),
+        (ColorSpace::ARGB, &[40, 10, 20, 30])
+    ];
+    for (from, pixel) in LAYOUTS {
+        for (to, expected) in LAYOUTS {
+            let mut image = Image::from_u8(pixel, 1, 1, from);
+            image.convert_color(to).unwrap();
+            assert_eq!(image.colorspace(), to);
+
+            let mut expected = expected.to_vec();
+            if let (Some(alpha), false) = (to.alpha_position(), from.has_alpha()) {
+                // added, so opaque
+                expected[alpha] = 255;
+            }
+            assert_eq!(image.flatten_to_u8()[0], expected, "{from:?} to {to:?}");
+        }
+    }
+}

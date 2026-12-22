@@ -14,7 +14,8 @@ name = "zil_c"
 
 [dependencies]
 zune-image = { path = "../zune-image" }
-zune-imageprocs = { path = "../zune-imageprocs" }
+# exif: zil_imgproc_auto_orient does nothing without it
+zune-imageprocs = { path = "../zune-imageprocs", features = ["exif"] }
 zune-core = { path = "../zune-core" }
 libc = "0.2.147"
 

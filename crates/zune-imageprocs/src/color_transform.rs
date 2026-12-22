@@ -4,7 +4,7 @@
 #![cfg(feature = "cms")]
 
 use crate::prelude::*;
-use moxcms::{ColorProfile, Layout, TransformExecutor, TransformOptions};
+use moxcms::{CmsError, ColorProfile, DataColorSpace, Layout, TransformExecutor, TransformOptions};
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
 use zune_core::log::trace;
@@ -24,10 +24,14 @@ pub enum ColorProfiles {
     AdobeRgb,
     /// Display P3
     DisplayP3,
+    DisplayP3PQ,
     /// ITU-R BT.2020
     Bt2020,
     /// DCI-P3 (digital cinema)
     DciP3,
+    ACEScgLinear,
+    /// Generic LAb profile
+    LAB,
 }
 /// Transforms an image from its embedded ICC color profile to a target color profile.
 ///
@@ -47,7 +51,11 @@ pub enum ColorProfiles {
 ///
 /// * **Source profile:** The image's embedded ICC profile. If the image has none,
 ///   it is treated as sRGB.
-/// * **Supported Colorspaces:** Currently supports `RGB`, `RGBA`, and `Luma` (Grayscale).
+/// * **Supported Colorspaces:** Currently supports `RGB`, `RGBA`, and `Luma` and `LumaA`
+///   (Grayscale).
+/// * **Grayscale images:** They stay grayscale. Only a grayscale profile can describe them,
+///   so the one embedded is a grayscale version of the target profile, with the same tone
+///   curve. The same goes for the source: of an RGB profile only the tone curve is used.
 /// * **Multi-frame Support:** Automatically processes all frames in animated or
 ///   multi-frame images using reused buffers for optimal performance.
 #[derive(Debug, Clone, Copy)]
@@ -78,23 +86,24 @@ impl OperationsTrait for ColorTransform {
     }
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
-        let color_profile = source_profile(image)?;
-
         let dest_color_profile = match self.color {
             ColorProfiles::sRGB => ColorProfile::new_srgb(),
             ColorProfiles::AdobeRgb => ColorProfile::new_adobe_rgb(),
             ColorProfiles::DisplayP3 => ColorProfile::new_display_p3(),
+            ColorProfiles::DisplayP3PQ => ColorProfile::new_display_p3_pq(),
             ColorProfiles::Bt2020 => ColorProfile::new_bt2020(),
             ColorProfiles::DciP3 => ColorProfile::new_dci_p3(),
+            ColorProfiles::ACEScgLinear => ColorProfile::new_aces_cg_linear(),
+            ColorProfiles::LAB => ColorProfile::new_lab(),
         };
 
-        convert_profiles(image, &color_profile, &dest_color_profile, self.name())?;
-
+        let dest_color_profile = match_image(dest_color_profile, image)?;
         // Set up the new ICC chunk
         let new_profile = dest_color_profile
             .encode()
             .map_err(|e| ImageErrors::GenericString(e.to_string()))?;
 
+        convert_profiles(image, &dest_color_profile, self.name())?;
         image.metadata_mut().set_icc_chunk(new_profile);
 
         Ok(())
@@ -115,15 +124,39 @@ fn source_profile(image: &Image) -> Result<ColorProfile, ImageErrors> {
     }
 }
 
-/// Convert the pixels of `image` from `source` to `dest`. Does not touch the metadata.
+/// The profile itself for color images, and a grayscale version of it, with the same tone
+/// curve, for grayscale ones
+fn match_image(profile: ColorProfile, image: &Image) -> Result<ColorProfile, ImageErrors> {
+    if !image.colorspace().is_grayscale() || profile.color_space == DataColorSpace::Gray {
+        return Ok(profile);
+    }
+    // RGB profiles have a curve per channel, nearly always the same one
+    let Some(curve) = profile.green_trc else {
+        return Err(ImageErrors::GenericStr(
+            "The color profile has no tone curve, which grayscale images need",
+        ));
+    };
+    let mut gray = ColorProfile::new_gray_with_gamma(1.0);
+    gray.gray_trc = Some(curve);
+    gray.white_point = profile.white_point;
+    gray.media_white_point = profile.media_white_point;
+    gray.chromatic_adaptation = profile.chromatic_adaptation;
+    Ok(gray)
+}
+
+/// Convert the pixels of `image` from its own profile to `dest`. Does not touch the metadata.
+///
+/// `dest` has to be made for the image with [`match_image`]
 fn convert_profiles(
-    image: &mut Image, source: &ColorProfile, dest: &ColorProfile, name: &'static str,
+    image: &mut Image, dest: &ColorProfile, name: &'static str,
 ) -> Result<(), ImageErrors> {
+    let source = match_image(source_profile(image)?, image)?;
     let colorspace = image.colorspace();
     let layout_value = match colorspace {
         ColorSpace::RGB => Layout::Rgb,
         ColorSpace::RGBA => Layout::Rgba,
         ColorSpace::Luma => Layout::Gray,
+        ColorSpace::LumaA => Layout::GrayAlpha,
         _ => return Err(ImageErrors::GenericStr("Unsupported colorspace for transform")),
     };
 
@@ -182,7 +215,9 @@ fn convert_profiles(
 /// if it has none) is the source, and afterwards the destination profile is
 /// embedded in the image.
 ///
-/// Supports `RGB`, `RGBA` and `Luma` images.
+/// Supports `RGB`, `RGBA`, `Luma` and `LumaA` images. Grayscale images stay grayscale: if
+/// the destination is an RGB profile, a grayscale version of it with the same tone curve is
+/// used and embedded.
 #[derive(Debug, Clone)]
 pub struct IccTransform {
     profile: Vec<u8>,
@@ -209,11 +244,19 @@ impl OperationsTrait for IccTransform {
     }
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
-        let source = source_profile(image)?;
-        let dest = ColorProfile::new_from_slice(&self.profile)
-            .map_err(|e| ImageErrors::GenericString(e.to_string()))?;
-        convert_profiles(image, &source, &dest, self.name())?;
-        image.metadata_mut().set_icc_chunk(self.profile.clone());
+        let to_error = |e: CmsError| ImageErrors::GenericString(e.to_string());
+        let dest = ColorProfile::new_from_slice(&self.profile).map_err(to_error)?;
+        // embed the profile as it was given, unless the image needs another one
+        let is_changed =
+            image.colorspace().is_grayscale() && dest.color_space != DataColorSpace::Gray;
+        let dest = match_image(dest, image)?;
+        let icc = if is_changed {
+            dest.encode().map_err(to_error)?
+        } else {
+            self.profile.clone()
+        };
+        convert_profiles(image, &dest, self.name())?;
+        image.metadata_mut().set_icc_chunk(icc);
         Ok(())
     }
 
@@ -259,8 +302,77 @@ where
 }
 #[cfg(test)]
 mod tests {
+    use moxcms::{ColorProfile, DataColorSpace};
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+
+    use super::ColorProfiles;
+    use crate::FilterExt;
+
+    fn embedded(image: &Image) -> ColorProfile {
+        ColorProfile::new_from_slice(image.metadata().icc_chunk().unwrap()).unwrap()
+    }
+
+    /// A gray image must get the same values as the gray pixels of an RGB one, whatever its
+    /// depth, and a profile that is valid for it
     #[test]
-    fn test_cms() {
-        // TODO: Add a valid test case
+    fn grayscale_matches_rgb() {
+        for profile in [
+            ColorProfiles::sRGB,
+            ColorProfiles::AdobeRgb,
+            ColorProfiles::DisplayP3,
+            ColorProfiles::Bt2020,
+            ColorProfiles::ACEScgLinear,
+        ] {
+            for depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+                let convert = |colorspace| {
+                    let mut image = Image::fill(100_u8, colorspace, 2, 2);
+                    image.convert_depth(depth).unwrap();
+                    let mut image = image.color_transform(profile).unwrap();
+                    let icc = embedded(&image);
+                    image.convert_depth(BitDepth::Eight).unwrap();
+                    (image.flatten_to_u8()[0].clone(), icc.color_space)
+                };
+                let (rgb, rgb_profile) = convert(ColorSpace::RGB);
+                let (gray, gray_profile) = convert(ColorSpace::Luma);
+                assert!(gray[0].abs_diff(rgb[1]) <= 1, "{profile:?} {depth:?}: {gray:?} {rgb:?}");
+                assert_eq!(rgb_profile, DataColorSpace::Rgb);
+                assert_eq!(gray_profile, DataColorSpace::Gray);
+
+                let (gray_alpha, _) = convert(ColorSpace::LumaA);
+                assert_eq!(gray_alpha[..2], [gray[0], 100], "{profile:?} {depth:?}");
+            }
+        }
+    }
+
+    /// Images converted to gray keep the RGB profile they were opened with
+    #[test]
+    fn grayscale_with_an_rgb_profile_round_trips() {
+        let linear = ColorProfile::new_aces_cg_linear().encode().unwrap();
+        let gray = Image::fill(100_u8, ColorSpace::Luma, 2, 2);
+        let mut tagged = gray.clone();
+        tagged.metadata_mut().set_icc_chunk(linear.clone());
+
+        let srgb = tagged.color_transform(ColorProfiles::sRGB).unwrap();
+        assert_ne!(srgb.flatten_to_u8(), gray.flatten_to_u8());
+        let back = srgb.icc_transform(linear).unwrap();
+        assert!(back.flatten_to_u8()[0][0].abs_diff(100) <= 1);
+        assert_eq!(embedded(&back).color_space, DataColorSpace::Gray);
+    }
+
+    #[test]
+    fn profiles_are_embedded_as_given() {
+        let gray_icc = ColorProfile::new_gray_with_gamma(1.8).encode().unwrap();
+        let gray = Image::fill(100_u8, ColorSpace::Luma, 2, 2);
+        let gray = gray.icc_transform(gray_icc.clone()).unwrap();
+        assert_eq!(gray.metadata().icc_chunk(), Some(&gray_icc));
+
+        let rgb = || Image::fill(100_u8, ColorSpace::RGB, 2, 2);
+        let p3 = ColorProfile::new_display_p3().encode().unwrap();
+        let image = rgb().icc_transform(p3.clone()).unwrap();
+        assert_eq!(image.metadata().icc_chunk(), Some(&p3));
+        // color cannot go into a grayscale profile
+        assert!(rgb().icc_transform(gray_icc).is_err());
     }
 }

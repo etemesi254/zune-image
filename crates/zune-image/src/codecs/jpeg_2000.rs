@@ -5,15 +5,17 @@
 //! Images of up to 8 bits become 8 bit ones, others 16 bit, using the full range.
 #![cfg(feature = "jpeg_2000")]
 
-use crate::prelude::*;
 use crate::channel::Channel;
+use crate::codecs::ImageFormat;
 use crate::errors::ImageErrors;
 use crate::frame::Frame;
 use crate::image::Image;
+use crate::metadata::ImageMetadata;
+use crate::prelude::*;
 use crate::traits::DecoderTrait;
+use core::num::NonZeroU32;
 use hayro_jpeg2000;
 use hayro_jpeg2000::DecodeSettings;
-use core::num::{NonZero, NonZeroU32};
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZReader};
 use zune_core::colorspace::ColorSpace;
@@ -26,7 +28,30 @@ pub struct Jpeg2000Decoder<T: ZByteReaderTrait> {
     width: usize,
     height: usize,
     colorspace: ColorSpace,
+    /// the file, once read
+    data: Option<Vec<u8>>,
 }
+
+/// zune's colorspace for an image's
+fn to_colorspace(color: &hayro_jpeg2000::ColorSpace) -> ColorSpace {
+    let multi_band = |channels: u8| {
+        NonZeroU32::new(u32::from(channels)).map_or(ColorSpace::Unknown, ColorSpace::MultiBand)
+    };
+    match color {
+        hayro_jpeg2000::ColorSpace::Gray => ColorSpace::Luma,
+        hayro_jpeg2000::ColorSpace::RGB => ColorSpace::RGB,
+        hayro_jpeg2000::ColorSpace::CMYK => ColorSpace::CMYK,
+        hayro_jpeg2000::ColorSpace::Unknown { num_channels } => multi_band(*num_channels),
+        hayro_jpeg2000::ColorSpace::Icc { num_channels, .. } => match num_channels {
+            1 => ColorSpace::Luma,
+            2 => ColorSpace::LumaA,
+            3 => ColorSpace::RGB,
+            4 => ColorSpace::RGBA,
+            n => multi_band(*n),
+        },
+    }
+}
+
 impl<T: ZByteReaderTrait> Jpeg2000Decoder<T> {
     /// A decoder reading from `data`, with default options
     pub fn new(data: T) -> Self {
@@ -40,56 +65,51 @@ impl<T: ZByteReaderTrait> Jpeg2000Decoder<T> {
             width: 0,
             height: 0,
             colorspace: ColorSpace::Unknown,
+            data: None,
         }
+    }
+
+    fn settings(&self) -> DecodeSettings {
+        let mut settings = DecodeSettings::default();
+        settings.strict = self.options.strict_mode();
+        settings
+    }
+
+    /// Read the file, unless reading the headers already did
+    fn take_data(&mut self) -> Result<Vec<u8>, ImageErrors> {
+        if let Some(data) = self.data.take() {
+            return Ok(data);
+        }
+        let mut data = Vec::new();
+        self.decoder.read_all(&mut data)?;
+        Ok(data)
     }
 }
 impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
     fn decode(&mut self) -> Result<Image, ImageErrors> {
-        const MB: usize = 1 << 20;
-        let mut raw_bytes = Vec::with_capacity(10 * MB);
-        let data = self.decoder.read_all(&mut raw_bytes)?;
-
-        let mut settings = DecodeSettings::default();
-        settings.strict = self.options.strict_mode();
-
+        let raw_bytes = self.take_data()?;
+        let settings = self.settings();
         let actual_decoder = hayro_jpeg2000::Image::new(raw_bytes.as_ref(), &settings)?;
 
         let mut ctx = hayro_jpeg2000::DecoderContext::default();
         let bytes = actual_decoder.decode(&mut ctx)?;
-        let mut icc_bytes = None;
-
-        let color = match actual_decoder.color_space() {
-            hayro_jpeg2000::ColorSpace::Gray => ColorSpace::Luma,
-            hayro_jpeg2000::ColorSpace::RGB => ColorSpace::RGB,
-            hayro_jpeg2000::ColorSpace::CMYK => ColorSpace::CMYK,
-            hayro_jpeg2000::ColorSpace::Unknown { num_channels } => {
-                ColorSpace::MultiBand(NonZeroU32::new(u32::from(*num_channels)).unwrap())
-            }
+        let color = to_colorspace(actual_decoder.color_space());
+        if matches!(
+            actual_decoder.color_space(),
             hayro_jpeg2000::ColorSpace::Icc {
                 profile,
-                num_channels,
-            } => {
-                // todo, #[cae] (this is best effort),  we propagate ICC to the top to be used
-                // by any caller/subsequent operations that may make this into something that
-                // makes sense
-                let colorspace = match num_channels {
-                    1 => ColorSpace::Luma,
-                    2 => ColorSpace::LumaA,
-                    3 => ColorSpace::RGB,
-                    4 => ColorSpace::RGBA,
-                    _ => ColorSpace::MultiBand(NonZeroU32::new(u32::from(*num_channels)).unwrap()),
-                };
-                #[allow(unused_assignments)]
-                {
-                    icc_bytes = Some(profile);
-                }
-
-                self.colorspace = colorspace;
-                return Err(ImageErrors::ImageDecodeErrors(
-                    "Unsupported ICC color type".to_string(),
-                ));
+                num_channels
             }
-        };
+        ) {
+            // todo, #[cae] propagate the ICC profile to the top, to be used by any
+            // caller/subsequent operations that may make this into something that
+            // makes sense
+            self.colorspace = color;
+
+            return Err(ImageErrors::ImageDecodeErrors(
+                "Unsupported ICC color type".to_string(),
+            ));
+        }
         self.colorspace = color;
         self.width = actual_decoder.width() as usize;
         self.height = actual_decoder.height() as usize;
@@ -98,7 +118,8 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
         let source_bits = components.iter().map(|c| c.bit_depth()).max().unwrap_or(8);
         let depth = if source_bits > 8 { BitDepth::Sixteen } else { BitDepth::Eight };
         let length = self.width * self.height * depth.size_of();
-        let mut channels = vec![Channel::new_with_bit_type(length, depth.bit_type()); components.len()];
+        let mut channels =
+            vec![Channel::new_with_bit_type(length, depth.bit_type()); components.len()];
 
         for (output_channel, input_channel) in channels.iter_mut().zip(components) {
             // scale to the full range
@@ -128,19 +149,35 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
 
         img.metadata_mut().set_source_bits(Some(source_bits));
 
-        #[cfg(feature = "metadata")]
-        {
-            // add icc if present
-            if let Some(icc_ref) = icc_bytes {
-                img.metadata_mut().set_icc_chunk(icc_ref.to_vec());
-            }
-        }
-
         Ok(img)
     }
 
     fn dimensions(&self) -> Option<(usize, usize)> {
-        Some((self.width, self.height))
+        // zero until the headers are read
+        (self.width != 0).then_some((self.width, self.height))
+    }
+
+    fn read_headers(&mut self) -> Result<Option<ImageMetadata>, ImageErrors> {
+        let data = self.take_data()?;
+        let settings = self.settings();
+        let image = hayro_jpeg2000::Image::new(&data, &settings)?;
+
+        self.width = image.width() as usize;
+        self.height = image.height() as usize;
+        self.colorspace = to_colorspace(image.color_space());
+        let source_bits = image.original_bit_depth();
+
+        let metadata = ImageMetadata {
+            format: Some(ImageFormat::JPEG_2000),
+            colorspace: self.colorspace,
+            depth: if source_bits > 8 { BitDepth::Sixteen } else { BitDepth::Eight },
+            width: self.width,
+            height: self.height,
+            source_bits: Some(source_bits),
+            ..Default::default()
+        };
+        self.data = Some(data);
+        Ok(Some(metadata))
     }
 
     fn out_colorspace(&self) -> ColorSpace {
@@ -154,6 +191,6 @@ impl<T: ZByteReaderTrait> DecoderTrait for Jpeg2000Decoder<T> {
 
 impl From<hayro_jpeg2000::error::DecodeError> for ImageErrors {
     fn from(error: hayro_jpeg2000::error::DecodeError) -> Self {
-        return ImageErrors::ImageDecodeErrors(format!("{}", error));
+        ImageErrors::ImageDecodeErrors(format!("{}", error))
     }
 }

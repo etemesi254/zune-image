@@ -6,6 +6,7 @@ use crate::prelude::*;
 use crate::traits::NumOps;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::ColorSpace;
+use zune_image::channel_mask::ChannelMask;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::planar_regions::PlanarRegionMut;
@@ -17,7 +18,12 @@ use zune_image::traits::{OperationColorValues, OperationsTrait};
 /// [`execute_multiple`](OperationsTrait::execute_multiple). The top image of the stack
 /// is the Hald CLUT and is consumed; the image below it is recolored in place.
 /// The CLUT must be square with a side that is a perfect cube (e.g. `512×512` for a
-/// level-8 CLUT). Non-RGB images are converted to RGBA first.
+/// level-8 CLUT); its depth and colorspace may differ from those of the image.
+///
+/// Images in other colorspaces than RGB are converted to it for the lookup, and back
+/// afterwards. The exception is grayscale, which would lose the colors of the CLUT:
+/// `Luma` images become `RGB`, and `LumaA` ones `RGBA`. With a channel mask that leaves
+/// out some of the color channels they stay gray, as there are no such channels to keep.
 pub struct HaldClut;
 
 impl Default for HaldClut {
@@ -65,8 +71,17 @@ impl OperationsTrait for HaldClut {
             ));
         }
 
-        let clut_img = images.pop().unwrap();
+        let mut clut_img = images.pop().unwrap();
         let target_img = images.last_mut().unwrap();
+        // a gray image cannot hold the colors of the CLUT
+        let mask = target_img.channel_mask();
+        if mask.contains(ChannelMask::RGB) {
+            match target_img.colorspace() {
+                ColorSpace::Luma => target_img.convert_color(ColorSpace::RGB)?,
+                ColorSpace::LumaA => target_img.convert_color(ColorSpace::RGBA)?,
+                _ => {}
+            }
+        }
         // the lookup reads all three colour channels; only the channels the
         // target's mask selects keep the result
         target_img.apply_with_channel_mask(|target_img| -> Result<(), ImageErrors> {
@@ -103,6 +118,17 @@ impl OperationsTrait for HaldClut {
         let clut_depth = clut_img.depth();
         let target_depth = target_img.depth();
         let new_depth = clut_depth.bit_type().max(target_depth.bit_type());
+        // both images in the deeper of the two depths; the target is converted
+        // back below
+        if clut_depth.bit_type() == new_depth {
+            target_img.convert_depth(clut_depth)?;
+        } else {
+            clut_img.convert_depth(target_depth)?;
+        }
+        // whatever the target is, the table is read as plain RGB
+        if clut_img.colorspace() != ColorSpace::RGB {
+            clut_img.convert_color(ColorSpace::RGB)?;
+        }
 
         let working_cs = target_img.colorspace();
 
@@ -119,12 +145,12 @@ impl OperationsTrait for HaldClut {
         };
 
         for target_frame in target_img.frames_mut().iter_mut() {
-            let c_channels = clut_frame.channels_ref(working_cs, false);
+            let c_channels = clut_frame.channels_ref(ColorSpace::RGB, false);
 
             for_depth!(new_depth, self.name(), T => {
-                let clut_r = c_channels[r_idx].reinterpret_as::<T>()?;
-                let clut_g = c_channels[g_idx].reinterpret_as::<T>()?;
-                let clut_b = c_channels[b_idx].reinterpret_as::<T>()?;
+                let clut_r = c_channels[0].reinterpret_as::<T>()?;
+                let clut_g = c_channels[1].reinterpret_as::<T>()?;
+                let clut_b = c_channels[2].reinterpret_as::<T>()?;
 
                 // Call the frame-level primitive directly!
                 Image::par_process_frame_regions(
@@ -236,6 +262,7 @@ pub fn apply_hald_clut_region<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zune_core::bit_depth::BitDepth;
     use zune_core::colorspace::ColorSpace;
     use zune_image::image::Image;
     use zune_image::traits::OperationsTrait;
@@ -257,6 +284,61 @@ mod tests {
             result.is_err(),
             "Should error when only 1 image is in the stack"
         );
+    }
+
+    /// The CLUT is usually RGB, whatever the image is: alpha, gray, BGR and a
+    /// different depth all give the color of a 1x1 CLUT
+    #[test]
+    fn test_hald_clut_mixed_colorspaces_and_depths() {
+        let clut = Image::from_fn::<u8, _>(1, 1, ColorSpace::RGB, |_, _, px| {
+            px[..3].copy_from_slice(&[255, 0, 51]);
+        });
+        for (colorspace, expected) in [
+            (ColorSpace::RGB, vec![255, 0, 51]),
+            (ColorSpace::RGBA, vec![255, 0, 51, 9]),
+            (ColorSpace::BGR, vec![51, 0, 255]),
+        ] {
+            for depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+                for clut_depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+                    let mut target = Image::fill(9_u8, colorspace, 4, 4);
+                    target.convert_depth(depth).unwrap();
+                    let mut clut = clut.clone();
+                    clut.convert_depth(clut_depth).unwrap();
+                    let mut stack = vec![target, clut];
+                    HaldClut::new().execute_multiple(&mut stack).unwrap();
+                    assert_eq!(stack[0].depth(), depth);
+                    stack[0].convert_depth(BitDepth::Eight).unwrap();
+                    let pixels = &stack[0].flatten_to_u8()[0];
+                    assert_eq!(pixels[..expected.len()], expected, "{colorspace:?} {depth:?}");
+                }
+            }
+        }
+    }
+
+    /// Gray images take on the colors of the CLUT
+    #[test]
+    fn test_hald_clut_colors_gray_images() {
+        let clut = || {
+            Image::from_fn::<u8, _>(1, 1, ColorSpace::RGB, |_, _, px| {
+                px[..3].copy_from_slice(&[255, 0, 51]);
+            })
+        };
+        for (gray, color, expected) in [
+            (ColorSpace::Luma, ColorSpace::RGB, vec![255, 0, 51]),
+            (ColorSpace::LumaA, ColorSpace::RGBA, vec![255, 0, 51, 9]),
+        ] {
+            let mut stack = vec![Image::fill(9_u8, gray, 4, 4), clut()];
+            HaldClut::new().execute_multiple(&mut stack).unwrap();
+            assert_eq!(stack[0].colorspace(), color);
+            assert_eq!(stack[0].flatten_to_u8()[0][..expected.len()], expected);
+        }
+
+        // only the gray channel is selected, so there is nowhere to put colors
+        let mut masked = Image::fill(9_u8, ColorSpace::Luma, 4, 4);
+        masked.set_channel_mask(ChannelMask::GRAY);
+        let mut stack = vec![masked, clut()];
+        HaldClut::new().execute_multiple(&mut stack).unwrap();
+        assert_eq!(stack[0].colorspace(), ColorSpace::Luma);
     }
 
     /// Test that the operation rejects invalid CLUT dimensions

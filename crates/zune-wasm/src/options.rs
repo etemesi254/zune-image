@@ -11,7 +11,9 @@
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use js_sys::{Float32Array, Uint16Array};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 use crate::color::Rgba;
 
@@ -51,6 +53,7 @@ pub struct ConstructorOptions {
     pub animated: Option<bool>,
     pub raw: Option<RawOptions>,
     pub create: Option<CreateOptions>,
+    pub jpeg_scale: Option<f64>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -62,6 +65,30 @@ pub struct RawOptions {
     pub channels: u8,
     pub premultiplied: Option<bool>,
     pub page_height: Option<usize>,
+    pub depth: Option<String>,
+}
+
+impl RawOptions {
+    /// Take the depth from the type of the array, unless it is given
+    pub fn with_depth_of(mut self, input: &JsValue) -> RawOptions {
+        if self.depth.is_none() {
+            if input.is_instance_of::<Uint16Array>() {
+                self.depth = Some("ushort".to_string());
+            } else if input.is_instance_of::<Float32Array>() {
+                self.depth = Some("float".to_string());
+            }
+        }
+        self
+    }
+}
+
+/// Options of `fromFrames`
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationOptions {
+    pub delay: Option<Delay>,
+    #[serde(rename = "loop")]
+    pub loop_count: Option<f64>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -187,6 +214,7 @@ pub struct ConvolveKernel {
 pub struct ThresholdOptions {
     pub greyscale: Option<bool>,
     pub grayscale: Option<bool>,
+    pub method: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -229,6 +257,9 @@ pub struct FormatOptions {
     pub loop_count: Option<f64>,
     pub delay: Option<Delay>,
     pub depth: Option<String>,
+    pub optimise_coding: Option<bool>,
+    pub optimize_coding: Option<bool>,
+    pub intensity_target: Option<f32>,
     pub force: Option<bool>,
 }
 
@@ -241,7 +272,7 @@ pub struct ToBufferOptions {
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &'static str = r##"
 /** Image data: an encoded image, or raw pixels with the `raw` option. */
-export type ZuneInput = Uint8Array | ArrayBuffer | Uint8ClampedArray;
+export type ZuneInput = Uint8Array | ArrayBuffer | Uint8ClampedArray | Uint16Array | Float32Array;
 
 /** A CSS color string (`"#ff8800"`, `"rgba(255,136,0,0.5)"`, `"orange"`) or `{ r, g, b, alpha }` with channels 0-255 and alpha 0-1. */
 export type Color = string | { r?: number; g?: number; b?: number; alpha?: number };
@@ -249,8 +280,10 @@ export type Color = string | { r?: number; g?: number; b?: number; alpha?: numbe
 export interface RawOptions {
   width: number;
   height: number;
-  /** 1 (grey), 2 (grey + alpha), 3 (RGB) or 4 (RGBA) */
-  channels: 1 | 2 | 3 | 4;
+  /** 1 (grey), 2 (grey + alpha), 3 (RGB), 4 (RGBA), or up to 255 channels without a meaning */
+  channels: number;
+  /** Default: `"ushort"` for a `Uint16Array`, `"float"` for a `Float32Array`, else `"uchar"`. */
+  depth?: "uchar" | "ushort" | "float";
   premultiplied?: boolean;
   /** Height of each frame when the raw pixels hold several stacked vertically */
   pageHeight?: number;
@@ -277,16 +310,21 @@ export interface ZuneOptions {
   page?: number;
   /** Read every frame, the same as `pages: -1`. */
   animated?: boolean;
+  /** Decode JPEGs at a fraction of their size, in eighths: 0.125 to 1. Faster than resizing. */
+  jpegScale?: number;
   raw?: RawOptions;
   create?: CreateOptions;
 }
 
-export type Fit = "cover" | "contain" | "fill" | "inside" | "outside";
+/** `percentage` (`width` and `height` are percentages) and `area` (`width` is the number of pixels) are not in sharp. */
+export type Fit = "cover" | "contain" | "fill" | "inside" | "outside" | "percentage" | "area";
 export type Position =
   | "centre" | "center" | "top" | "right top" | "right" | "right bottom" | "bottom" | "left bottom" | "left" | "left top"
   | "north" | "northeast" | "east" | "southeast" | "south" | "southwest" | "west" | "northwest"
   | "entropy" | "attention";
-export type Kernel = "nearest" | "linear" | "cubic" | "mitchell" | "lanczos2" | "lanczos3" | "mks2013" | "mks2021";
+/** `box`, `bicubic`, `hermite`, `bspline` and `sinc` are not in sharp. */
+export type Kernel = "nearest" | "linear" | "cubic" | "mitchell" | "lanczos2" | "lanczos3" | "mks2013" | "mks2021"
+  | "box" | "bicubic" | "hermite" | "bspline" | "sinc";
 
 export interface ResizeOptions {
   width?: number | null;
@@ -385,6 +423,22 @@ export interface ThresholdOptions {
   /** Convert to single-channel greyscale first. Default true. */
   greyscale?: boolean;
   grayscale?: boolean;
+  /** Default `"binary"`; the others are not in sharp. `truncate` lowers what is above the threshold to it, `toZero` makes what is below it black. */
+  method?: "binary" | "binaryInverse" | "truncate" | "toZero";
+}
+
+export type SpatialOperation = "contrast" | "maximum" | "gradient" | "minimum" | "mean";
+export type TransferFunction =
+  | "srgb" | "rec709" | "gamma22" | "gamma28" | "smpte428" | "log100" | "log100sqrt10" | "bt1361" | "smpte240"
+  | "iec61966" | "linear" | "pq" | "hlg";
+export type ColorProfile =
+  | "srgb" | "adobe-rgb" | "display-p3" | "display-p3-pq" | "bt2020" | "dci-p3" | "acescg" | "lab";
+
+export interface AnimationOptions {
+  /** Milliseconds each frame is shown, for all or one per frame. Default 100. */
+  delay?: number | number[];
+  /** Times to play the animation, 0 (the default) for forever. */
+  loop?: number;
 }
 
 export interface ModulateOptions {
@@ -419,12 +473,12 @@ export interface OverlayOptions {
   autoOrient?: boolean;
 }
 
-export interface JpegOptions { quality?: number; progressive?: boolean; chromaSubsampling?: string; mozjpeg?: boolean; force?: boolean }
+export interface JpegOptions { quality?: number; progressive?: boolean; optimiseCoding?: boolean; optimizeCoding?: boolean; chromaSubsampling?: string; mozjpeg?: boolean; force?: boolean }
 export interface PngOptions { compressionLevel?: number; progressive?: boolean; adaptiveFiltering?: boolean; palette?: boolean; quality?: number; effort?: number; colours?: number; colors?: number; dither?: number; force?: boolean }
 export interface WebpOptions { quality?: number; lossless?: boolean; effort?: number; loop?: number; delay?: number | number[]; force?: boolean }
 export interface TiffOptions { effort?: number; force?: boolean }
 export interface GifOptions { effort?: number; dither?: number; loop?: number; delay?: number | number[]; colours?: number; colors?: number; reuse?: boolean; progressive?: boolean; force?: boolean }
-export interface JxlOptions { quality?: number; distance?: number; lossless?: boolean; effort?: number; loop?: number; delay?: number | number[]; force?: boolean }
+export interface JxlOptions { intensityTarget?: number; quality?: number; distance?: number; lossless?: boolean; effort?: number; loop?: number; delay?: number | number[]; force?: boolean }
 export interface RawOutputOptions { depth?: "uchar" | "ushort" | "float" }
 export type FormatName = "jpeg" | "jpg" | "png" | "webp" | "gif" | "tiff" | "tga" | "jxl" | "qoi" | "ppm" | "bmp" | "hdr" | "farbfeld" | "raw";
 export type FormatOptions = JpegOptions & PngOptions & WebpOptions & GifOptions & TiffOptions & JxlOptions & RawOutputOptions;
@@ -482,7 +536,16 @@ export interface Metadata {
   pageHeight?: number;
   loop?: number;
   delay?: number[];
+  bitsPerSample?: number;
+  chromaSubsampling?: string;
+  density?: number;
+  resolutionUnit?: "inch" | "cm";
+  background?: { r: number; g: number; b: number };
   icc?: Uint8Array;
+  exif?: Uint8Array;
+  xmp?: Uint8Array;
+  xmpAsString?: string;
+  /** The size after `autoOrient()` */
   autoOrient: { width: number; height: number };
 }
 

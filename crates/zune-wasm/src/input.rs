@@ -9,13 +9,14 @@
 //! Where pixels come from: encoded bytes, raw pixels or a blank image; and
 //! what `metadata()` and `stats()` report about them.
 
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use serde::Serialize;
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
-use zune_core::options::DecoderOptions;
+use zune_core::options::{DecoderOptions, JpegScale};
 use zune_image::codecs::ImageFormat;
 use zune_image::errors::ImageErrors;
 use zune_image::frame::Frame;
@@ -34,6 +35,7 @@ pub enum Source {
     Encoded(Rc<Vec<u8>>),
     Raw(Rc<Vec<u8>>, RawOptions),
     Create(CreateOptions),
+    Image(Rc<Image>),
 }
 
 /// An input and how to read it
@@ -47,6 +49,8 @@ pub struct Input {
     pub pages: i64,
     pub page: usize,
     pub auto_orient: bool,
+    /// Eighths of the size to decode JPEGs at
+    pub jpeg_scale: Option<JpegScale>,
 }
 
 fn colorspace_for_channels(channels: u8) -> Result<ColorSpace, String> {
@@ -55,13 +59,17 @@ fn colorspace_for_channels(channels: u8) -> Result<ColorSpace, String> {
         2 => ColorSpace::LumaA,
         3 => ColorSpace::RGB,
         4 => ColorSpace::RGBA,
-        n => return Err(format!("Expected 1, 2, 3 or 4 channels but received {n}")),
+        n => match NonZeroU32::new(u32::from(n)) {
+            Some(bands) => ColorSpace::MultiBand(bands),
+            None => return Err("Expected at least 1 channel but received 0".to_string()),
+        },
     })
 }
 
 /// Split pixels stacked vertically into frames of `page_height` rows
 fn split_pages(
-    pixels: &[u8], width: usize, height: usize, colorspace: ColorSpace, page_height: Option<usize>,
+    pixels: &[u8], width: usize, height: usize, colorspace: ColorSpace, depth: BitDepth,
+    page_height: Option<usize>,
 ) -> Result<Image, String> {
     let page_height = page_height.unwrap_or(height);
     if page_height == 0 || !height.is_multiple_of(page_height) {
@@ -69,17 +77,28 @@ fn split_pages(
             "Expected pageHeight to divide the height {height} but received {page_height}"
         ));
     }
-    let page_bytes = width * page_height * colorspace.num_components();
+    let page_bytes = width * page_height * colorspace.num_components() * depth.size_of();
     let frames: Vec<Frame> = pixels
         .chunks_exact(page_bytes)
-        .map(|page| Frame::from_u8(page, colorspace, 0, 1))
+        .map(|page| match depth {
+            BitDepth::Sixteen => {
+                let samples: Vec<u16> =
+                    page.chunks_exact(2).map(|s| u16::from_ne_bytes([s[0], s[1]])).collect();
+                Frame::from_u16(&samples, colorspace, 0, 1)
+            }
+            BitDepth::Float32 => {
+                let samples: Vec<f32> = page
+                    .chunks_exact(4)
+                    .map(|s| f32::from_ne_bytes([s[0], s[1], s[2], s[3]]))
+                    .collect();
+                Frame::from_f32(&samples, colorspace, 0, 1)
+            }
+            _ => Frame::from_u8(page, colorspace, 0, 1),
+        })
         .collect();
-    if frames.len() == 1 {
-        return Ok(Image::from_u8(pixels, width, height, colorspace));
-    }
     Ok(Image::new_frames(
         frames,
-        BitDepth::Eight,
+        depth,
         width,
         page_height,
         colorspace,
@@ -113,6 +132,23 @@ impl Input {
                 "Expected -1 or a positive integer for pages but received {pages}"
             ));
         }
+        let jpeg_scale = match options.jpeg_scale.map(|scale| scale * 8.0) {
+            None => None,
+            Some(8.0) => None,
+            Some(1.0) => Some(JpegScale::Eighth),
+            Some(2.0) => Some(JpegScale::Quarter),
+            Some(3.0) => Some(JpegScale::ThreeEighths),
+            Some(4.0) => Some(JpegScale::Half),
+            Some(5.0) => Some(JpegScale::FiveEighths),
+            Some(6.0) => Some(JpegScale::ThreeQuarters),
+            Some(7.0) => Some(JpegScale::SevenEighths),
+            Some(other) => {
+                return Err(format!(
+                    "Expected jpegScale to be a multiple of 1/8 up to 1 but received {}",
+                    other / 8.0
+                ))
+            }
+        };
         Ok(Input {
             source,
             strict,
@@ -120,6 +156,7 @@ impl Input {
             pages,
             page: options.page.unwrap_or(0) as usize,
             auto_orient: options.auto_orient.unwrap_or(false),
+            jpeg_scale,
         })
     }
 
@@ -133,6 +170,7 @@ impl Input {
             .png_set_decode_animated(animated)
             .gif_set_decode_animated(animated)
             .jxl_set_decode_animated(animated)
+            .jpeg_set_scale(self.jpeg_scale)
     }
 
     fn check_limit(&self, width: usize, height: usize) -> Result<(), ImageErrors> {
@@ -156,7 +194,7 @@ impl Input {
     }
 
     pub fn is_raw(&self) -> bool {
-        !matches!(self.source, Source::Encoded(_))
+        matches!(self.source, Source::Raw(..) | Source::Create(_))
     }
 
     /// Decode the input, keeping the frames asked for
@@ -184,7 +222,18 @@ impl Input {
                 self.check_limit(raw.width, raw.height)?;
                 let colorspace =
                     colorspace_for_channels(raw.channels).map_err(ImageErrors::GenericString)?;
-                let expected = raw.width * raw.height * usize::from(raw.channels);
+                let depth = match raw.depth.as_deref() {
+                    None | Some("uchar") => BitDepth::Eight,
+                    Some("ushort") => BitDepth::Sixteen,
+                    Some("float") => BitDepth::Float32,
+                    Some(other) => {
+                        return Err(ImageErrors::GenericString(format!(
+                            "Unsupported raw depth {other:?}"
+                        )))
+                    }
+                };
+                let expected =
+                    raw.width * raw.height * usize::from(raw.channels) * depth.size_of();
                 if data.len() != expected {
                     return Err(ImageErrors::GenericString(format!(
                         "Expected {expected} bytes of raw pixels for {}x{}x{} but received {}",
@@ -194,7 +243,7 @@ impl Input {
                         data.len()
                     )));
                 }
-                split_pages(data, raw.width, raw.height, colorspace, raw.page_height)
+                split_pages(data, raw.width, raw.height, colorspace, depth, raw.page_height)
                     .map_err(ImageErrors::GenericString)?
             }
             Source::Create(create) => {
@@ -223,10 +272,12 @@ impl Input {
                     create.width,
                     create.height,
                     colorspace,
+                    BitDepth::Eight,
                     create.page_height,
                 )
                 .map_err(ImageErrors::GenericString)?
             }
+            Source::Image(image) => Image::clone(image),
         };
         self.select_pages(image)
     }

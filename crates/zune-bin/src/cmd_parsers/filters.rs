@@ -10,9 +10,9 @@ use log::debug;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::affine::AffineTransform;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
+use zune_imageprocs::blur::Blur;
 use zune_imageprocs::box_blur::BoxBlur;
 use zune_imageprocs::color_transform::{ColorProfiles, ColorTransform};
-use zune_imageprocs::blur::Blur;
 use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::median::MedianBlur;
 use zune_imageprocs::scharr::Scharr;
@@ -53,14 +53,20 @@ pub fn parse_options(
             let percentage = chunk[2].clamp(0.0, 100.0) as u8;
 
             debug!("Parsed unsharpen filter with sigma={sigma_f32} and threshold={threshold_u16} at {}", idx_chunk[0]);
-            parsed_ops.push((idx_chunk[0], Box::new(Sharpen::new(sigma_f32, threshold_u16 as u16, percentage))));
+            parsed_ops.push((
+                idx_chunk[0],
+                Box::new(Sharpen::new(sigma_f32, threshold_u16 as u16, percentage)),
+            ));
         }
     } else if argument == "mean-blur" {
         let values = args.get_many::<usize>(argument).unwrap();
         let indices = args.indices_of(argument).unwrap();
         for (radius, idx) in values.zip(indices) {
             debug!("Parsed mean blur filter with radius {radius} at {idx}");
-            parsed_ops.push((idx, Box::new(SpatialOps::new(*radius, SpatialOperations::Mean))));
+            parsed_ops.push((
+                idx,
+                Box::new(SpatialOps::new(*radius, SpatialOperations::Mean)),
+            ));
         }
     } else if argument == "sobel" {
         if let Some(indices) = args.indices_of(argument) {
@@ -94,8 +100,9 @@ pub fn parse_options(
                 let weights = values
                     .iter()
                     .map(|x| {
-                        x.parse::<f32>()
-                            .map_err(|_| format!("Could not parse convolve value {x:?} as a number"))
+                        x.parse::<f32>().map_err(|_| {
+                            format!("Could not parse convolve value {x:?} as a number")
+                        })
                     })
                     .collect::<Result<Vec<f32>, String>>()?;
                 convolve_from_weights(weights, 1.0)?
@@ -118,8 +125,11 @@ pub fn parse_options(
                 "rgb" => ColorProfiles::sRGB,
                 "adobe-rgb" => ColorProfiles::AdobeRgb,
                 "display-p3" => ColorProfiles::DisplayP3,
+                "display-p3-pq" => ColorProfiles::DisplayP3PQ,
                 "bt-2020" => ColorProfiles::Bt2020,
                 "dci-p3" => ColorProfiles::DciP3,
+                "lab" => ColorProfiles::LAB,
+                "aces-sg-linear" => ColorProfiles::ACEScgLinear,
                 _ => return Err(format!("Unknown color profile: {value}")),
             };
             debug!("Parsed color transform operation at {idx}");
@@ -133,7 +143,9 @@ pub fn parse_options(
             debug!("Parsed affine transform operation at {}", idx_chunk[0]);
             parsed_ops.push((
                 idx_chunk[0],
-                Box::new(AffineTransform::new(*chunk[0], *chunk[1], *chunk[2], *chunk[3], *chunk[4], *chunk[5]))
+                Box::new(AffineTransform::new(
+                    *chunk[0], *chunk[1], *chunk[2], *chunk[3], *chunk[4], *chunk[5],
+                )),
             ));
         }
     } else if argument == "bilateral" {

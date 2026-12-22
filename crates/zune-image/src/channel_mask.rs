@@ -222,6 +222,31 @@ impl Default for ChannelMask {
     }
 }
 
+/// The mask as text that [`ChannelMask::parse`] reads back: `all`, letters such as
+/// `RGA`, or channel numbers when it has extra channels
+impl fmt::Display for ChannelMask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_all() {
+            return f.write_str("all");
+        }
+        if self.0 >> Self::EXTRA_SHIFT != 0 {
+            // extra channels have no letter, so list every channel by number
+            let mut separator = "";
+            for bit in (0..32).filter(|bit| self.0 >> bit & 1 == 1) {
+                write!(f, "{separator}{bit}")?;
+                separator = ",";
+            }
+            return Ok(());
+        }
+        for (bit, letter) in ['R', 'G', 'B', 'K', 'A'].into_iter().enumerate() {
+            if self.0 >> bit & 1 == 1 {
+                write!(f, "{letter}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Debug for ChannelMask {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_all() {
@@ -276,6 +301,16 @@ mod tests {
         assert_eq!(ChannelMask::parse("all").unwrap(), ChannelMask::ALL);
         assert!(ChannelMask::parse("RX").is_err());
         assert!(ChannelMask::parse("").is_err());
+    }
+
+    #[test]
+    fn display_round_trips() {
+        let mixed = ChannelMask::RED.union(ChannelMask::extra(2));
+        for mask in [ChannelMask::ALL, ChannelMask::RGB, ChannelMask::ALPHA, mixed] {
+            assert_eq!(ChannelMask::parse(&mask.to_string()).unwrap(), mask);
+        }
+        assert_eq!(ChannelMask::RGB.union(ChannelMask::ALPHA).to_string(), "RGBA");
+        assert_eq!(mixed.to_string(), "0,7");
     }
 
     #[test]

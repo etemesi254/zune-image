@@ -12,7 +12,7 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 
 /// The position of the source image on the destination
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Gravity {
     /// Place the image so that it seems like it's from the
@@ -26,6 +26,14 @@ pub enum Gravity {
     BottomLeft,
     /// Place the image so that it appears from the bottom right of the canvas
     BottomRight,
+    /// Place the image in the middle of the top edge of the canvas
+    Top,
+    /// Place the image in the middle of the left edge of the canvas
+    Left,
+    /// Place the image in the middle of the right edge of the canvas
+    Right,
+    /// Place the image in the middle of the bottom edge of the canvas
+    Bottom,
 }
 
 pub fn calculate_gravity(src_image: &Image, dst_image: &Image, gravity: Gravity) -> (usize, usize) {
@@ -51,6 +59,16 @@ pub fn calculate_gravity(src_image: &Image, dst_image: &Image, gravity: Gravity)
         Gravity::BottomRight => (
             dst_width.saturating_sub(src_width),
             dst_height.saturating_sub(src_height),
+        ),
+        Gravity::Top => (dst_width.saturating_sub(src_width) / 2, 0),
+        Gravity::Bottom => (
+            dst_width.saturating_sub(src_width) / 2,
+            dst_height.saturating_sub(src_height),
+        ),
+        Gravity::Left => (0, dst_height.saturating_sub(src_height) / 2),
+        Gravity::Right => (
+            dst_width.saturating_sub(src_width),
+            dst_height.saturating_sub(src_height) / 2,
         ),
     };
 }

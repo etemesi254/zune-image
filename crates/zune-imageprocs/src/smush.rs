@@ -109,6 +109,15 @@ impl OperationsTrait for Smush {
         let depth = first.depth();
         let bit_type = depth.bit_type();
 
+        if images.iter().any(|i| i.depth() != depth) {
+            return Err(ImageErrors::GenericStr("Image depths do not match for smush"));
+        }
+        if images.iter().any(|i| i.colorspace() != colorspace) {
+            return Err(ImageErrors::GenericStr(
+                "Image colorspaces do not match for smush",
+            ));
+        }
+
         // 1. Calculate new dimensions
         let mut out_w = first.width();
         let mut out_h = first.height();

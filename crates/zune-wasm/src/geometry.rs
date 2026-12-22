@@ -26,6 +26,10 @@ pub enum Fit {
     Inside,
     /// The smallest size with both dimensions at least the target
     Outside,
+    /// The target is in percent of the size (not in sharp)
+    Percentage,
+    /// The target width is the number of pixels in total (not in sharp)
+    Area,
 }
 
 impl Fit {
@@ -36,6 +40,8 @@ impl Fit {
             "fill" => Fit::Fill,
             "inside" => Fit::Inside,
             "outside" => Fit::Outside,
+            "percentage" => Fit::Percentage,
+            "area" => Fit::Area,
             other => return Err(format!("Unsupported fit {other:?}")),
         })
     }
@@ -133,6 +139,7 @@ impl Fit {
             Fit::Fill => Canvas::IgnoreAspect,
             Fit::Inside => Canvas::Max,
             Fit::Outside => Canvas::Min,
+            Fit::Percentage | Fit::Area => Canvas::IgnoreAspect,
         }
     }
 }
@@ -143,6 +150,18 @@ impl ResizeSpec {
     pub fn shrink(&self, width: usize, height: usize) -> (f64, f64) {
         let (tw, th) = (self.width, self.height);
         let (w, h) = (width as f64, height as f64);
+        match self.fit {
+            Fit::Percentage => {
+                let x = tw.or(th).map_or(1.0, |p| 100.0 / p as f64);
+                let y = th.or(tw).map_or(1.0, |p| 100.0 / p as f64);
+                return (x.min(w), y.min(h));
+            }
+            Fit::Area => {
+                let s = tw.or(th).map_or(1.0, |area| (w * h / area as f64).sqrt());
+                return (s.min(w), s.min(h));
+            }
+            _ => {}
+        }
         let canvas = self.fit.canvas();
         let (mut hs, mut vs) = (1.0_f64, 1.0_f64);
         match (tw, th) {
@@ -239,6 +258,13 @@ mod tests {
             spec(Some(100), None, Fit::Cover).scaled(400, 300),
             (100, 75)
         );
+    }
+
+    #[test]
+    fn percentage_and_area() {
+        assert_eq!(spec(Some(50), None, Fit::Percentage).scaled(640, 480), (320, 240));
+        assert_eq!(spec(Some(50), Some(200), Fit::Percentage).scaled(64, 48), (32, 96));
+        assert_eq!(spec(Some(4800), None, Fit::Area).scaled(640, 480), (80, 60));
     }
 
     #[test]

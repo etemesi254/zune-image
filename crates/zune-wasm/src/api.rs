@@ -15,10 +15,12 @@ use std::rc::Rc;
 use js_sys::{Array, ArrayBuffer, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use zune_core::colorspace::ColorSpace;
 use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::auto_orient::AutoOrient;
+use zune_imageprocs::threshold::ThresholdMethod;
 
 use crate::color::Rgba;
 use crate::geometry::{ExtendMode, Fit, ResizeSpec};
@@ -31,7 +33,7 @@ use crate::options::{
     TrimOptions,
 };
 use crate::output::{encode, Info, OutFormat, Output};
-use crate::pipeline::Baton;
+use crate::pipeline::{Baton, Report};
 
 // Argument types, declared as imported JS types so the generated TypeScript
 // names them (and marks optional ones with `?`); values pass through as is
@@ -110,16 +112,16 @@ extern "C" {
 }
 
 /// An optional argument as a `JsValue`, `undefined` when left out
-fn optional<T: Into<JsValue>>(value: Option<T>) -> JsValue {
+pub fn optional<T: Into<JsValue>>(value: Option<T>) -> JsValue {
     value.map(Into::into).unwrap_or(JsValue::UNDEFINED)
 }
 
 /// What a pipeline does: its input, operations and output
 #[derive(Clone)]
-struct State {
-    input: Input,
-    baton: Baton,
-    output: Output,
+pub struct State {
+    pub input: Input,
+    pub baton: Baton,
+    pub output: Output,
 }
 
 /// An image processing pipeline, with an API in the style of sharp.
@@ -133,16 +135,16 @@ pub struct Zune {
     state: Rc<RefCell<State>>,
 }
 
-fn err(message: impl AsRef<str>) -> JsError {
+pub fn err(message: impl AsRef<str>) -> JsError {
     JsError::new(message.as_ref())
 }
 
-fn image_err(e: ImageErrors) -> JsError {
+pub fn image_err(e: ImageErrors) -> JsError {
     JsError::new(&format!("{e:?}").trim_end().replace("\n", " "))
 }
 
 /// The bytes of a `Uint8Array`, `ArrayBuffer` or other typed array
-fn bytes_of(value: &JsValue) -> Option<Vec<u8>> {
+pub fn bytes_of(value: &JsValue) -> Option<Vec<u8>> {
     if let Some(array) = value.dyn_ref::<Uint8Array>() {
         return Some(array.to_vec());
     }
@@ -171,7 +173,7 @@ fn opt_number(value: &JsValue, name: &str) -> Result<Option<f64>, JsError> {
     }
 }
 
-fn positive_integer(v: f64, name: &str) -> Result<usize, JsError> {
+pub fn positive_integer(v: f64, name: &str) -> Result<usize, JsError> {
     if v.fract() == 0.0 && (1.0..=100_000_000.0).contains(&v) {
         Ok(v as usize)
     } else {
@@ -181,7 +183,7 @@ fn positive_integer(v: f64, name: &str) -> Result<usize, JsError> {
     }
 }
 
-fn non_negative_integer(v: f64, name: &str) -> Result<usize, JsError> {
+pub fn non_negative_integer(v: f64, name: &str) -> Result<usize, JsError> {
     if v.fract() == 0.0 && (0.0..=100_000_000.0).contains(&v) {
         Ok(v as usize)
     } else {
@@ -191,7 +193,7 @@ fn non_negative_integer(v: f64, name: &str) -> Result<usize, JsError> {
     }
 }
 
-fn in_range(v: f64, lo: f64, hi: f64, name: &str) -> Result<f32, JsError> {
+pub fn in_range(v: f64, lo: f64, hi: f64, name: &str) -> Result<f32, JsError> {
     if v.is_finite() && v >= lo && v <= hi {
         Ok(v as f32)
     } else {
@@ -207,7 +209,7 @@ fn flag(value: Option<bool>) -> bool {
 }
 
 /// Read a composite / joinChannel input: bytes, or `{ create: ... }`
-fn read_overlay(
+pub fn read_overlay(
     input: &JsValue, raw: Option<options::RawOptions>, animated: bool,
 ) -> Result<Image, JsError> {
     let mut constructor = ConstructorOptions {
@@ -217,7 +219,7 @@ fn read_overlay(
     };
     let source = if let Some(bytes) = bytes_of(input) {
         match constructor.raw.take() {
-            Some(raw) => Source::Raw(Rc::new(bytes), raw),
+            Some(raw) => Source::Raw(Rc::new(bytes), raw.with_depth_of(input)),
             None => Source::Encoded(Rc::new(bytes)),
         }
     } else if input.is_object() {
@@ -240,6 +242,14 @@ fn read_overlay(
 }
 
 impl Zune {
+    pub fn from_input(input: Input) -> Zune {
+        Zune::from_state(State {
+            input,
+            baton: Baton::default(),
+            output: Output::default(),
+        })
+    }
+
     fn from_state(state: State) -> Zune {
         Zune {
             state: Rc::new(RefCell::new(state)),
@@ -247,7 +257,7 @@ impl Zune {
     }
 
     /// Change the pipeline's options and return it
-    fn with(&self, f: impl FnOnce(&mut State)) -> Zune {
+    pub fn with(&self, f: impl FnOnce(&mut State)) -> Zune {
         f(&mut self.state.borrow_mut());
         self.clone()
     }
@@ -265,14 +275,19 @@ impl Zune {
         self.clone()
     }
 
+    /// Decode the input and apply the operations
+    pub fn process(&self) -> Result<(Image, Report), ImageErrors> {
+        let state = self.state.borrow().clone();
+        let mut image = state.input.decode()?;
+        let report = state.baton.run(&mut image, state.input.auto_orient)?;
+        Ok((image, report))
+    }
+
     /// Run the pipeline: decode, apply the operations, encode
     fn run(&self) -> Result<(Vec<u8>, Info), JsError> {
-        let state = self.state.borrow().clone();
-        let mut image = state.input.decode().map_err(image_err)?;
-        let report = state
-            .baton
-            .run(&mut image, state.input.auto_orient)
-            .map_err(image_err)?;
+        let (image, report) = self.process().map_err(image_err)?;
+        let mut state = self.state.borrow().clone();
+        state.output.raw_depth = state.baton.depth;
         let default_format = if state.input.is_raw() {
             OutFormat::Raw
         } else {
@@ -300,7 +315,7 @@ impl Zune {
 }
 
 /// Settle a result as a promise
-fn promise(result: Result<JsValue, JsError>) -> Promise {
+pub fn promise(result: Result<JsValue, JsError>) -> Promise {
     match result {
         Ok(value) => Promise::resolve(&value),
         Err(e) => Promise::reject(&JsValue::from(e)),
@@ -342,7 +357,7 @@ impl Zune {
         let mut opts: ConstructorOptions = options::parse(&options, "options")?;
         let source = match bytes_of(&input) {
             Some(bytes) => match opts.raw.take() {
-                Some(raw) => Source::Raw(Rc::new(bytes), raw),
+                Some(raw) => Source::Raw(Rc::new(bytes), raw.with_depth_of(&input)),
                 None => Source::Encoded(Rc::new(bytes)),
             },
             None if !(input.is_undefined() || input.is_null()) => {
@@ -363,11 +378,7 @@ impl Zune {
             },
         };
         let input = Input::new(source, &opts).map_err(err)?;
-        Ok(Zune::from_state(State {
-            input,
-            baton: Baton::default(),
-            output: Output::default(),
-        }))
+        Ok(Zune::from_input(input))
     }
 
     /// A copy of this pipeline, with the same input and operations so far;
@@ -760,11 +771,19 @@ impl Zune {
         let options = optional(options);
         let t = in_range(threshold.unwrap_or(128.0), 0.0, 255.0, "threshold")?;
         let o: ThresholdOptions = options::parse(&options, "threshold options")?;
+        let method = match o.method.as_deref() {
+            None | Some("binary") => ThresholdMethod::Binary,
+            Some("binaryInverse") => ThresholdMethod::BinaryInv,
+            Some("truncate") => ThresholdMethod::ThreshTrunc,
+            Some("toZero") => ThresholdMethod::ThreshToZero,
+            Some(other) => return Err(err(format!("Unsupported threshold method {other:?}"))),
+        };
         Ok(self.slot(
             |b| &mut b.threshold,
             Some(Op::Threshold {
                 threshold: t,
                 greyscale: flag(o.greyscale.or(o.grayscale)),
+                method,
             }),
         ))
     }
@@ -879,8 +898,9 @@ impl Zune {
         self.pipeline_colourspace(colorspace)
     }
 
-    /// Set the output colorspace: `srgb`, `rgb`, `rgb16`, `b-w`, `grey16` or
-    /// `cmyk`
+    /// Set the output colorspace: `srgb`, `rgb`, `rgb16`, `b-w`, `grey16`,
+    /// `cmyk`, or for `raw()` output `bgr`, `bgra`, `argb`, `hsl` or `hsv`
+    /// (use `toDepth("float")` with the last two)
     #[wasm_bindgen(js_name = toColourspace)]
     pub fn to_colourspace(&self, colourspace: String) -> Result<Zune, JsError> {
         let target = match colourspace.as_str() {
@@ -889,6 +909,11 @@ impl Zune {
             "b-w" => Target::BlackWhite,
             "grey16" => Target::Grey16,
             "cmyk" => Target::Cmyk,
+            "bgr" => Target::Other(ColorSpace::BGR),
+            "bgra" => Target::Other(ColorSpace::BGRA),
+            "argb" => Target::Other(ColorSpace::ARGB),
+            "hsl" => Target::Other(ColorSpace::HSL),
+            "hsv" => Target::Other(ColorSpace::HSV),
             other => return Err(err(format!("Unsupported colourspace {other:?}"))),
         };
         Ok(self.with(|s| s.baton.colourspace = Some(target)))

@@ -22,10 +22,10 @@ use zune_core::bit_depth::BitType;
 use zune_core::colorspace::{ColorSpace, ALL_COLORSPACES};
 
 use crate::core_filters::colorspace::conversion_functions::{
-    convert_adding_opaque_alpha, convert_cmyk_to_rgb, convert_hsl_to_rgb, convert_hsv_to_rgb,
-    convert_luma_to_rgb, convert_rgb_bgr, convert_rgb_to_argb, convert_rgb_to_cmyk,
-    convert_rgb_to_grayscale, convert_rgb_to_hsl, convert_rgb_to_hsv,
-    convert_rgba_to_argb_or_vice_versa, pop_channel
+    convert_adding_opaque_alpha, convert_argb_to_rgba, convert_cmyk_to_rgb, convert_hsl_to_rgb,
+    convert_hsv_to_rgb, convert_luma_to_rgb, convert_rgb_bgr, convert_rgb_to_argb,
+    convert_rgb_to_cmyk, convert_rgb_to_grayscale, convert_rgb_to_hsl, convert_rgb_to_hsv,
+    convert_rgba_to_argb, pop_channel
 };
 use crate::errors::ImageErrors;
 use crate::image::Image;
@@ -92,7 +92,7 @@ impl OperationsTrait for ColorspaceConv {
                 ColorSpace::RGB => pop_channel(image),
                 ColorSpace::BGR => convert_rgb_bgr(from, self.to, image)?,
                 ColorSpace::BGRA => convert_rgb_bgr(from, self.to, image)?,
-                ColorSpace::ARGB => convert_rgba_to_argb_or_vice_versa(image)?,
+                ColorSpace::ARGB => convert_rgba_to_argb(image),
                 ColorSpace::LumaA => convert_rgb_to_grayscale(image, self.to, self.to.has_alpha())?,
                 ColorSpace::Luma => convert_rgb_to_grayscale(image, self.to, self.to.has_alpha())?,
                 ColorSpace::HSV => convert_rgb_to_hsv(image)?,
@@ -155,7 +155,7 @@ impl OperationsTrait for ColorspaceConv {
 
             ColorSpace::ARGB => {
                 // convert to RGBA
-                convert_rgba_to_argb_or_vice_versa(image)?;
+                convert_argb_to_rgba(image);
                 image.set_colorspace(ColorSpace::RGBA);
                 image.convert_color(self.to)?;
             }

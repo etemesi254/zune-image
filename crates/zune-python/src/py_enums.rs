@@ -95,6 +95,13 @@ impl ImageFormat {
     pub fn has_decoder(&self) -> bool {
         self.to_imageformat().has_decoder()
     }
+    /// The format images with a file extension such as `"png"` are saved in, or
+    /// `None` if it has no encoder
+    #[staticmethod]
+    pub fn from_extension(extension: &str) -> Option<ImageFormat> {
+        let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+        ZImageFormat::encoder_for_extension(extension).map(ImageFormat::from)
+    }
 }
 
 impl From<ZImageFormat> for ImageFormat {
@@ -137,7 +144,9 @@ pub enum ColorSpace {
     HSL,
     HSV,
     ARGB,
-    YCCK
+    YCCK,
+    /// Any number of channels without a meaning
+    MultiBand
 }
 
 impl ColorSpace {
@@ -155,7 +164,10 @@ impl ColorSpace {
             ColorSpace::HSV => ZColorSpace::HSV,
             ColorSpace::ARGB => ZColorSpace::ARGB,
             ColorSpace::YCCK => ZColorSpace::YCCK,
-            ColorSpace::Unexposed | ColorSpace::Unknown => ZColorSpace::Unknown
+            // the number of bands is not part of the enum
+            ColorSpace::Unexposed | ColorSpace::MultiBand | ColorSpace::Unknown => {
+                ZColorSpace::Unknown
+            }
         }
     }
 }
@@ -175,6 +187,7 @@ impl From<ZColorSpace> for ColorSpace {
             ZColorSpace::BGRA => ColorSpace::BGRA,
             ZColorSpace::HSL => ColorSpace::HSL,
             ZColorSpace::HSV => ColorSpace::HSV,
+            ZColorSpace::MultiBand(_) => ColorSpace::MultiBand,
             _ => ColorSpace::Unknown
         }
     }
@@ -284,7 +297,10 @@ pub enum ResizeFit {
     /// Like `FitWithin`, but only ever enlarges
     EnlargeToFit,
     /// Width and height are percentages of the current size
-    Percentage
+    Percentage,
+    /// The width is the number of pixels in total, keeping the aspect ratio. The
+    /// height is ignored and can be left out
+    Area
 }
 
 impl ResizeFit {
@@ -295,7 +311,8 @@ impl ResizeFit {
             ResizeFit::Fill => ResizeDimensions::Fill(width, height),
             ResizeFit::ShrinkToFit => ResizeDimensions::ShrinkToFit(width, height),
             ResizeFit::EnlargeToFit => ResizeDimensions::EnlargeToFit(width, height),
-            ResizeFit::Percentage => ResizeDimensions::Percentage(width, height)
+            ResizeFit::Percentage => ResizeDimensions::Percentage(width, height),
+            ResizeFit::Area => ResizeDimensions::Area(width)
         }
     }
 }
@@ -370,7 +387,37 @@ pub enum CompositeMethod {
     /// Multiply the two, which darkens
     Multiply,
     /// Inverse of multiply, which lightens
-    Screen
+    Screen,
+    /// Clear the image where the source lies
+    Clear,
+    /// The source on top, only where the image is
+    SrcAtop,
+    /// The image over the source
+    DstOver,
+    /// The image on top, only where the source is
+    DstAtop,
+    /// Add the two, clamping at white
+    Add,
+    /// Add as much of the source as the image has transparency for
+    Saturate,
+    /// Multiply or screen, depending on the image
+    Overlay,
+    /// The darker of the two
+    Darken,
+    /// The lighter of the two
+    Lighten,
+    /// Brighten the image to reflect the source
+    ColorDodge,
+    /// Darken the image to reflect the source
+    ColorBurn,
+    /// Multiply or screen, depending on the source
+    HardLight,
+    /// A softer hard light
+    SoftLight,
+    /// The absolute difference
+    Difference,
+    /// Like difference, with lower contrast
+    Exclusion
 }
 
 impl CompositeMethod {
@@ -385,7 +432,22 @@ impl CompositeMethod {
             CompositeMethod::SrcOut => ZCompositeMethod::SrcOut,
             CompositeMethod::Xor => ZCompositeMethod::Xor,
             CompositeMethod::Multiply => ZCompositeMethod::Multiply,
-            CompositeMethod::Screen => ZCompositeMethod::Screen
+            CompositeMethod::Screen => ZCompositeMethod::Screen,
+            CompositeMethod::Clear => ZCompositeMethod::Clear,
+            CompositeMethod::SrcAtop => ZCompositeMethod::SrcAtop,
+            CompositeMethod::DstOver => ZCompositeMethod::DstOver,
+            CompositeMethod::DstAtop => ZCompositeMethod::DstAtop,
+            CompositeMethod::Add => ZCompositeMethod::Add,
+            CompositeMethod::Saturate => ZCompositeMethod::Saturate,
+            CompositeMethod::Overlay => ZCompositeMethod::Overlay,
+            CompositeMethod::Darken => ZCompositeMethod::Darken,
+            CompositeMethod::Lighten => ZCompositeMethod::Lighten,
+            CompositeMethod::ColorDodge => ZCompositeMethod::ColorDodge,
+            CompositeMethod::ColorBurn => ZCompositeMethod::ColorBurn,
+            CompositeMethod::HardLight => ZCompositeMethod::HardLight,
+            CompositeMethod::SoftLight => ZCompositeMethod::SoftLight,
+            CompositeMethod::Difference => ZCompositeMethod::Difference,
+            CompositeMethod::Exclusion => ZCompositeMethod::Exclusion
         }
     }
 }
@@ -534,7 +596,13 @@ pub enum ColorProfile {
     /// ITU-R BT.2020
     Bt2020,
     /// DCI-P3 (digital cinema)
-    DciP3
+    DciP3,
+    /// Display P3 with the PQ transfer function
+    DisplayP3PQ,
+    /// ACEScg, linear
+    ACEScgLinear,
+    /// CIE L*a*b*
+    LAB
 }
 
 impl ColorProfile {
@@ -544,7 +612,10 @@ impl ColorProfile {
             ColorProfile::AdobeRgb => ColorProfiles::AdobeRgb,
             ColorProfile::DisplayP3 => ColorProfiles::DisplayP3,
             ColorProfile::Bt2020 => ColorProfiles::Bt2020,
-            ColorProfile::DciP3 => ColorProfiles::DciP3
+            ColorProfile::DciP3 => ColorProfiles::DciP3,
+            ColorProfile::DisplayP3PQ => ColorProfiles::DisplayP3PQ,
+            ColorProfile::ACEScgLinear => ColorProfiles::ACEScgLinear,
+            ColorProfile::LAB => ColorProfiles::LAB
         }
     }
 }
