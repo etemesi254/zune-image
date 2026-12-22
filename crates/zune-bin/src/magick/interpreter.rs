@@ -25,7 +25,9 @@ use zune_image::channel_mask::ChannelMask;
 use zune_image::codecs::ImageFormat;
 use zune_image::core_filters::colorspace::ColorspaceConv;
 use zune_image::core_filters::depth::Depth;
+use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
+use zune_image::metadata::AlphaState;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::auto_orient::AutoOrient;
 use zune_imageprocs::average::AverageSequence;
@@ -34,6 +36,9 @@ use zune_imageprocs::color_matrix::ColorMatrix;
 use zune_imageprocs::color_transform::IccTransform;
 use zune_imageprocs::composite::{Composite, CompositeMethod};
 use zune_imageprocs::crop::Crop;
+use zune_imageprocs::draw::mvg::{self, Mvg};
+use zune_imageprocs::draw::text::DrawText;
+use zune_imageprocs::draw::{Affine, FloodFill, Paint, ReplaceColor, Style};
 use zune_imageprocs::flip::{Flip, FlipDirection};
 use zune_imageprocs::fx::Fx;
 use zune_imageprocs::gamma::Gamma;
@@ -42,6 +47,7 @@ use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
 use zune_imageprocs::median::MedianBlur;
 use zune_imageprocs::pad::{Pad, PadMethod};
+use zune_imageprocs::premul_alpha::PremultiplyAlpha;
 use zune_imageprocs::resize::{Resize, ResizeDimensions, ResizeMethod};
 use zune_imageprocs::rotate::Rotate;
 use zune_imageprocs::sharpen::Sharpen;
@@ -68,6 +74,10 @@ struct Settings {
     /// Channels later operators may change, from `-channel`
     channel: ChannelMask,
     compose: CompositeMethod,
+    /// From `-density`, `None` until it is given
+    density: Option<f64>,
+    /// What -draw and -annotate start with
+    draw: mvg::Settings,
     filter: Option<ResizeMethod>,
     fuzz: f32,
     geometry: (i64, i64),
@@ -86,6 +96,8 @@ impl Default for Settings {
             bordercolor: [223.0 / 255.0, 223.0 / 255.0, 223.0 / 255.0, 1.0],
             channel: ChannelMask::ALL,
             compose: CompositeMethod::Over,
+            density: None,
+            draw: mvg::Settings::default(),
             filter: None,
             fuzz: 0.0,
             geometry: (0, 0),
@@ -102,7 +114,6 @@ pub struct Interpreter {
     /// One list of images per level of parentheses
     stack: Vec<Vec<Image>>,
     settings: Settings,
-    decoder: DecoderOptions,
     /// Whether anything was written by `-write`
     written: bool,
 }
@@ -197,7 +208,6 @@ impl Interpreter {
         Interpreter {
             stack: vec![vec![]],
             settings: Settings::default(),
-            decoder: DecoderOptions::new_cmd(),
             written: false,
         }
     }
@@ -300,11 +310,43 @@ impl Interpreter {
         match name {
             // ---- settings ----
             "background" => s.background = if plus { d.background } else { parse_color(arg)? },
-            "bordercolor" => s.bordercolor = if plus { d.bordercolor } else { parse_color(arg)? },
+            "bordercolor" => {
+                s.bordercolor = if plus { d.bordercolor } else { parse_color(arg)? };
+                s.draw.border = s.bordercolor;
+            }
             "channel" => s.channel = if plus { d.channel } else { parse_channel(arg)? },
             "compose" => s.compose = if plus { d.compose } else { parse_compose(arg)? },
+            "fill" => {
+                let paint = if plus {
+                    d.draw.style.fill
+                } else {
+                    match parse_color(arg) {
+                        Ok(color) => Paint::color(color),
+                        // a file is used as a tile
+                        Err(_) if Path::new(strip_format_prefix(arg)).is_file() => {
+                            tile_paint(self.read(arg)?)?
+                        }
+                        Err(e) => return Err(e),
+                    }
+                };
+                self.settings.draw.style.fill = paint;
+            }
+            "tile" => {
+                let paint = if plus { d.draw.style.fill } else { tile_paint(self.read(arg)?)? };
+                self.settings.draw.style.fill = paint;
+            }
+            "antialias" => {
+                s.draw.style.antialias = !plus;
+                s.draw.text.antialias = !plus;
+            }
+            "affine" => {
+                s.draw.style.transform = if plus { Affine::IDENTITY } else { parse_affine(arg)? }
+            }
             "filter" => s.filter = if plus { None } else { Some(parse_filter(arg)?) },
-            "fuzz" => s.fuzz = if plus { 0.0 } else { parse_quantum(arg, "fuzz")? as f32 },
+            "fuzz" => {
+                s.fuzz = if plus { 0.0 } else { parse_quantum(arg, "fuzz")? as f32 };
+                s.draw.fuzz = s.fuzz;
+            }
             "size" => {
                 s.size = if plus {
                     None
@@ -317,7 +359,10 @@ impl Interpreter {
                     Some((w, h))
                 }
             }
-            "gravity" => s.gravity = if plus { d.gravity } else { Gravity::parse(arg)? },
+            "gravity" => {
+                s.gravity = if plus { d.gravity } else { Gravity::parse(arg)? };
+                set_draw(&mut s.draw, "gravity", if plus { "none" } else { arg })?;
+            }
             "geometry" => {
                 s.geometry = if plus {
                     (0, 0)
@@ -352,7 +397,15 @@ impl Interpreter {
                     log::set_max_level(log::LevelFilter::Info)
                 }
             }
-            "define" | "density" | "units" | "respect-parentheses" | "repage" => {
+            _ if DRAW_SETTINGS.iter().any(|(option, ..)| *option == name) => {
+                for (_, keyword, default) in DRAW_SETTINGS.iter().filter(|(o, ..)| *o == name) {
+                    set_draw(&mut s.draw, keyword, if plus { default } else { arg })?;
+                }
+                if name == "density" {
+                    s.density = (!plus).then_some(s.draw.text.density);
+                }
+            }
+            "define" | "units" | "respect-parentheses" | "repage" => {
                 info!(
                     "ignoring {}{name}, it has no effect",
                     if plus { '+' } else { '-' }
@@ -542,31 +595,10 @@ impl Interpreter {
     }
 
     fn read(&self, spec: &str) -> Res<Image> {
-        // solid color images, e.g. -size 100x100 xc:red
-        for prefix in ["xc:", "canvas:"] {
-            if let Some(color) = spec.strip_prefix(prefix) {
-                let color = if color.is_empty() { [1.0; 4] } else { parse_color(color)? };
-                let (w, h) = self.settings.size.unwrap_or((1, 1));
-                return solid(w, h, color);
-            }
+        match mvg_path(spec) {
+            Some(path) => read_mvg(path, &self.settings),
+            None => read_image(spec, self.settings.size),
         }
-        let path = strip_format_prefix(spec);
-        let data = if path == "-" {
-            let mut data = vec![];
-            std::io::stdin()
-                .read_to_end(&mut data)
-                .map_err(|e| format!("cannot read standard input: {e}"))?;
-            data
-        } else {
-            if path.ends_with(']') && path.contains('[') && !Path::new(path).exists() {
-                return Err(format!(
-                    "frame and size selection like `{spec}` is not supported"
-                ));
-            }
-            std::fs::read(path).map_err(|e| format!("unable to open image `{path}`: {e}"))?
-        };
-        Image::read(Cursor::new(data), self.decoder)
-            .map_err(|e| format!("unable to read image `{spec}`: {e}"))
     }
 
     fn write(&self, spec: &str, images: &[Image]) -> Res {
@@ -591,6 +623,9 @@ impl Interpreter {
                 (ext.to_lowercase(), spec)
             }
         };
+        if let Some(colorspace) = raw_colorspace(&format_name) {
+            return write_raw(path, images, colorspace);
+        }
         let format = ImageFormat::encoder_for_extension(&format_name)
             .filter(ImageFormat::has_encoder)
             .ok_or_else(|| format!("no encoder for the `{format_name}` format"))?;
@@ -644,13 +679,157 @@ impl Interpreter {
     }
 }
 
-const FORMAT_PREFIXES: &[&str] = &[
-    "png", "jpg", "jpeg", "jxl", "qoi", "ppm", "pgm", "pbm", "pam", "pfm", "bmp", "hdr", "ff",
-    "farbfeld", "psd", "gif", "heic", "heif", "webp", "tif", "tiff", "tga",
+/// The `-density` that draws an MVG file at its own size
+const MVG_DENSITY: f64 = 96.0;
+
+/// Read a file, or make a solid color image of `size`
+fn read_image(spec: &str, size: Option<(usize, usize)>) -> Res<Image> {
+    // solid color images, e.g. -size 100x100 xc:red
+    for prefix in ["xc:", "canvas:"] {
+        if let Some(color) = spec.strip_prefix(prefix) {
+            let color = if color.is_empty() { [1.0; 4] } else { parse_color(color)? };
+            let (w, h) = size.unwrap_or((1, 1));
+            return solid(w, h, color);
+        }
+    }
+    let data = read_data(strip_format_prefix(spec))?;
+    Image::read(Cursor::new(data), DecoderOptions::new_cmd())
+        .map_err(|e| format!("unable to read image `{spec}`: {e}"))
+}
+
+/// The file of `mvg:file` or `file.mvg`. Drawings are text, so they can't be detected from
+/// their contents like images.
+fn mvg_path(spec: &str) -> Option<&str> {
+    match spec.split_once(':') {
+        Some((prefix, path)) if prefix.eq_ignore_ascii_case("mvg") && !path.is_empty() => {
+            Some(path)
+        }
+        Some((prefix, _)) if is_format_prefix(prefix) || matches!(prefix, "xc" | "canvas") => None,
+        _ => Path::new(spec).extension()?.eq_ignore_ascii_case("mvg").then_some(spec),
+    }
+}
+
+/// Draw a file in ImageMagick's drawing language on a new image. The size is `-size` or the
+/// view box in the file.
+fn read_mvg(path: &str, settings: &Settings) -> Res<Image> {
+    let source = String::from_utf8(read_data(path)?)
+        .map_err(|_| format!("unable to read drawing `{path}`: it is not UTF-8 text"))?;
+    // ImageMagick scales the whole drawing with -density, its text has no density of its own
+    let scale = settings.density.unwrap_or(MVG_DENSITY) / MVG_DENSITY;
+    let mut draw = settings.draw.clone();
+    draw.text.density = 72.0;
+    Mvg::new(source)
+        .with_settings(draw)
+        .render(settings.size, scale, settings.background)
+        .map_err(|e| format!("unable to read drawing `{path}`: {e}"))
+}
+
+/// The contents of a file, or of standard input for `-`
+fn read_data(path: &str) -> Res<Vec<u8>> {
+    if path == "-" {
+        let mut data = vec![];
+        std::io::stdin()
+            .read_to_end(&mut data)
+            .map_err(|e| format!("cannot read standard input: {e}"))?;
+        Ok(data)
+    } else {
+        if path.ends_with(']') && path.contains('[') && !Path::new(path).exists() {
+            return Err(format!(
+                "frame and size selection like `{path}` is not supported"
+            ));
+        }
+        std::fs::read(path).map_err(|e| format!("unable to open image `{path}`: {e}"))
+    }
+}
+
+/// `image`, repeated
+fn tile_paint(image: Image) -> Res<Paint> {
+    Paint::tile(&image).map_err(|e| e.to_string())
+}
+
+/// Options that are settings of the drawing language: the option, what the language calls
+/// it, and its value for `+option`
+const DRAW_SETTINGS: &[(&str, &str, &str)] = &[
+    ("stroke", "stroke", "none"),
+    ("strokewidth", "stroke-width", "1"),
+    ("font", "font", "none"),
+    ("family", "font-family", "none"),
+    ("style", "font-style", "normal"),
+    ("weight", "font-weight", "normal"),
+    ("stretch", "font-stretch", "normal"),
+    ("pointsize", "font-size", "12"),
+    ("density", "density", "72"),
+    ("undercolor", "text-undercolor", "none"),
+    ("box", "text-undercolor", "none"),
+    ("kerning", "kerning", "0"),
+    ("interword-spacing", "word-spacing", "0"),
+    ("interline-spacing", "interline-spacing", "0"),
+    ("encoding", "encoding", "none"),
+    ("direction", "direction", "undefined"),
 ];
 
+fn set_draw(settings: &mut mvg::Settings, keyword: &str, value: &str) -> Res {
+    settings.set(keyword, value).map_err(|e| e.to_string())
+}
+
+/// `sx,rx,ry,sy[,tx,ty]`
+fn parse_affine(arg: &str) -> Res<Affine> {
+    let values: Vec<f64> = parse_number_list(arg)?.into_iter().map(f64::from).collect();
+    let (tx, ty) = match values[..] {
+        [_, _, _, _] => (0.0, 0.0),
+        [_, _, _, _, tx, ty] => (tx, ty),
+        _ => return Err(format!("expected sx,rx,ry,sy[,tx,ty], got {} numbers", values.len())),
+    };
+    Ok(Affine { sx: values[0], rx: values[1], ry: values[2], sy: values[3], tx, ty })
+}
+
+const FORMAT_PREFIXES: &[&str] = &[
+    "png", "jpg", "jpeg", "jxl", "qoi", "ppm", "pgm", "pbm", "pam", "pfm", "bmp", "hdr", "ff",
+    "farbfeld", "psd", "gif", "heic", "heif", "webp", "tif", "tiff", "tga", "mvg",
+];
+
+/// Headerless pixel formats: the samples in this order, and nothing else
+fn raw_colorspace(name: &str) -> Option<ColorSpace> {
+    Some(match name {
+        "rgb" => ColorSpace::RGB,
+        "rgba" => ColorSpace::RGBA,
+        "bgr" => ColorSpace::BGR,
+        "bgra" => ColorSpace::BGRA,
+        "gray" => ColorSpace::Luma,
+        "graya" => ColorSpace::LumaA,
+        _ => return None,
+    })
+}
+
+/// Write headerless pixels. Several images follow each other in one file, as in
+/// ImageMagick. 16 bit samples are in native byte order.
+fn write_raw(path: &str, images: &[Image], colorspace: ColorSpace) -> Res {
+    let mut data = vec![];
+    for image in images {
+        let mut image = image.clone();
+        if colorspace.is_grayscale() {
+            to_gray(&mut image)?;
+        }
+        convert(&mut image, colorspace)?;
+        if image.depth() == BitDepth::Sixteen {
+            for frame in image.flatten_to_u16() {
+                data.extend(frame.iter().flat_map(|v| v.to_ne_bytes()));
+            }
+        } else {
+            data.extend(image.flatten_to_u8().into_iter().flatten());
+        }
+    }
+    let result = if path == "-" {
+        std::io::stdout().lock().write_all(&data)
+    } else {
+        std::fs::write(path, &data)
+    };
+    result.map_err(|e| format!("unable to write `{path}`: {e}"))
+}
+
 fn is_format_prefix(prefix: &str) -> bool {
-    FORMAT_PREFIXES.contains(&prefix.to_lowercase().as_str())
+    let prefix = prefix.to_lowercase();
+    FORMAT_PREFIXES.contains(&prefix.as_str()) || raw_colorspace(&prefix).is_some()
 }
 
 /// `png:file` → `file`. The format is detected from the contents when reading.
@@ -810,33 +989,7 @@ fn flatten(images: Vec<Image>, settings: &Settings) -> Res<Image> {
 }
 
 fn parse_compose(s: &str) -> Res<CompositeMethod> {
-    Ok(match s.to_lowercase().replace(['-', '_'], "").as_str() {
-        "over" | "srcover" => CompositeMethod::Over,
-        "src" | "copy" | "replace" => CompositeMethod::Src,
-        "dst" => CompositeMethod::Dst,
-        "srcin" | "in" => CompositeMethod::SrcIn,
-        "srcout" | "out" => CompositeMethod::SrcOut,
-        "dstin" => CompositeMethod::DstIn,
-        "dstout" => CompositeMethod::DstOut,
-        "xor" => CompositeMethod::Xor,
-        "multiply" => CompositeMethod::Multiply,
-        "screen" => CompositeMethod::Screen,
-        "clear" => CompositeMethod::Clear,
-        "srcatop" | "atop" => CompositeMethod::SrcAtop,
-        "dstover" => CompositeMethod::DstOver,
-        "dstatop" => CompositeMethod::DstAtop,
-        "plus" => CompositeMethod::Add,
-        "overlay" => CompositeMethod::Overlay,
-        "darken" => CompositeMethod::Darken,
-        "lighten" => CompositeMethod::Lighten,
-        "colordodge" => CompositeMethod::ColorDodge,
-        "colorburn" => CompositeMethod::ColorBurn,
-        "hardlight" => CompositeMethod::HardLight,
-        "softlight" => CompositeMethod::SoftLight,
-        "difference" => CompositeMethod::Difference,
-        "exclusion" => CompositeMethod::Exclusion,
-        _ => return Err(format!("compose method `{s}` is not supported")),
-    })
+    s.parse().map_err(|e: ImageErrors| e.to_string())
 }
 
 fn parse_filter(s: &str) -> Res<ResizeMethod> {
@@ -946,6 +1099,15 @@ fn prepare_for_fill(image: &mut Image, color: Rgba) -> Res {
         convert(image, to)?;
     }
     Ok(())
+}
+
+/// Run one of the drawing operations, which work on RGB and grayscale images
+fn exec_draw(op: &dyn OperationsTrait, image: &mut Image) -> Res {
+    if !op.supported_colorspaces().contains(&image.colorspace()) {
+        let alpha = image.colorspace().has_alpha();
+        convert(image, if alpha { ColorSpace::RGBA } else { ColorSpace::RGB })?;
+    }
+    op.execute(image).map_err(|e| e.to_string())
 }
 
 /// Bring images to a common colorspace and depth, so they can be combined
@@ -1405,6 +1567,8 @@ fn operator(
                 exec(&ColorMatrix::new(m), image)?;
                 convert(image, ColorSpace::Luma)?;
             }
+            "associate" => exec(&PremultiplyAlpha::new(AlphaState::PreMultiplied), image)?,
+            "disassociate" => exec(&PremultiplyAlpha::new(AlphaState::NonPreMultiplied), image)?,
             _ => return Err(format!("alpha type `{arg}` is not supported")),
         },
         "depth" => {
@@ -1428,6 +1592,59 @@ fn operator(
                 &Pad::new(bw, bh, PadMethod::Constant).with_fill_rgba(settings.bordercolor),
                 image,
             )?;
+        }
+        "draw" => {
+            let script = match arg.strip_prefix('@') {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| format!("unable to read `{path}`: {e}"))?,
+                None => arg.to_string(),
+            };
+            let mvg = Mvg::new(script).with_settings(settings.draw.clone());
+            exec_draw(&mvg, image)?;
+        }
+        "annotate" => {
+            let (angles, offset) = split_offset(arg)?;
+            // one angle rotates, two also skew
+            let (x, y) = match angles.split_once(['x', 'X']) {
+                Some((x, y)) => (parse_f64(x, "angle")?, parse_f64(y, "angle")?),
+                None if angles.is_empty() => (0.0, 0.0),
+                None => (parse_f64(angles, "angle")?, parse_f64(angles, "angle")?),
+            };
+            let (dx, dy) = offset.unwrap_or((0, 0));
+            // ImageMagick drops the space before the text
+            let text = mvg::expand_escapes(&args[1], image.dimensions());
+            let look = settings.draw.text.clone();
+            let style = Style {
+                transform: Affine::axis_rotation(x, y),
+                ..settings.draw.style.clone()
+            };
+            let op = DrawText::new(text.trim_start(), (dx as f64, dy as f64), look);
+            exec_draw(&op.with_style(style), image)?;
+        }
+        "opaque" | "transparent" => {
+            // -opaque changes a color to -fill, -transparent makes it transparent.
+            // + does it to every other color
+            let color = parse_color(arg)?;
+            let mut op = if name == "opaque" {
+                ReplaceColor::new(color, settings.draw.style.fill.clone())
+            } else {
+                ReplaceColor::new(color, Paint::NONE).alpha_only()
+            };
+            if plus {
+                op = op.inverted();
+            }
+            exec_draw(&op.with_fuzz(settings.fuzz), image)?;
+        }
+        "floodfill" => {
+            // fills around the position with -fill: what has the given color, or with +
+            // everything up to it
+            let position = split_offset(arg)?
+                .1
+                .ok_or_else(|| format!("expected a position like +10+20, got `{arg}`"))?;
+            let color = parse_color(&args[1])?;
+            let op = FloodFill::new(position, settings.draw.style.fill.clone())
+                .with_fuzz(settings.fuzz);
+            exec_draw(&if plus { op.up_to(color) } else { op.of_color(color) }, image)?;
         }
         "extent" => extent(image, arg, settings)?,
         "convolve" => {
