@@ -9,14 +9,16 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = process.env.ZUNE_WASM_PKG ?? path.join(here, "../../pkg-node");
 const require = createRequire(import.meta.url);
-const { zune, Zune, formats, versions, concurrency } = require(path.resolve(pkg, "zune_wasm.js"));
+const { zune, Zune, formats, versions, concurrency, fromDrawing, addFont, fonts, clearFonts } = require(
+  path.resolve(pkg, "zune_wasm.js"),
+);
 
 const images = path.join(here, "../../../../test-images");
 const read = (name) => readFileSync(path.join(images, name));
@@ -219,6 +221,79 @@ describe("colour and channels", () => {
       const i = await info(build(zune(jpeg)));
       assert.deepEqual([i.width, i.height], [388, 477]);
     }
+  });
+});
+
+describe("zune operations", () => {
+  test("filters keep the size", async () => {
+    const pipelines = [
+      zune(jpeg).level(0.1, 0.9, 1.2),
+      zune(jpeg).level(0.1, 0.9, 1, true),
+      zune(jpeg).autoLevel(),
+      zune(jpeg).equalize(true),
+      zune(jpeg).edge(),
+      zune(jpeg).emboss(1, 1),
+      zune(jpeg).despeckle(),
+      zune(jpeg).bilateralBlur(7),
+      zune(jpeg).roll(-10, 20),
+    ];
+    for (const p of pipelines) {
+      const i = await info(p.png());
+      assert.deepEqual([i.width, i.height], [388, 477]);
+    }
+  });
+
+  test("splice and chop change the size", async () => {
+    const s = await info(zune(jpeg).splice(10, 3, 5, 5, "red"));
+    assert.deepEqual([s.width, s.height], [398, 480]);
+    const c = await info(zune(jpeg).chop(10, 3, 5, 5));
+    assert.deepEqual([c.width, c.height], [378, 474]);
+    await assert.rejects(zune(jpeg).chop(1000, 0, 0, 0).toBuffer(), /nothing/);
+  });
+
+  test("roll wraps around", async () => {
+    const a = await raw(solid(4, 1, "black").composite([{ input: { create: { width: 1, height: 1, channels: 3, background: "white" } }, left: 0, top: 0 }]).roll(1, 0));
+    assert.deepEqual([...a.data].filter((_, i) => i % 3 === 0), [0, 255, 0, 0]);
+  });
+});
+
+describe("drawing", () => {
+  // a font that is usually installed, to test text with
+  const fontFile = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
+  ].find((file) => existsSync(file));
+
+  test("draw runs ImageMagick's drawing language in call order", async () => {
+    const { data, info: i } = await raw(solid(20, 10, "white").draw("fill red rectangle 0,0 4,9").flop());
+    assert.deepEqual([i.width, i.height], [20, 10]);
+    // drawn on the left, then flopped to the right
+    assert.deepEqual([...data.subarray(0, 3)], [255, 255, 255]);
+    assert.deepEqual([...data.subarray(19 * 3, 20 * 3)], [255, 0, 0]);
+    await assert.rejects(solid(4, 4, "white").draw("fill red nonsense 1,1").toBuffer(), /nonsense/);
+  });
+
+  test("fromDrawing makes an image of the viewbox or the size given", async () => {
+    const i = await info(fromDrawing("viewbox 0 0 30 20 circle 15,10 15,2"));
+    assert.deepEqual([i.width, i.height, i.channels], [30, 20, 4]);
+    const scaled = await info(fromDrawing("circle 5,5 5,1", { width: 10, height: 10, scale: 2, background: "white" }));
+    assert.deepEqual([scaled.width, scaled.height, scaled.channels], [20, 20, 3]);
+    assert.throws(() => fromDrawing("circle 5,5 5,1"), /size/);
+  });
+
+  test("text uses the fonts added", { skip: !fontFile && "no font installed to test with" }, async () => {
+    clearFonts();
+    assert.throws(() => solid(100, 40, "white").text("Hi"), /font/);
+    const added = addFont(readFileSync(fontFile));
+    assert.ok(added.family.length > 0 && added.weight >= 100, JSON.stringify(added));
+    assert.equal(fonts().length, 1);
+    const { data } = await raw(solid(100, 40, "white").text("Hi", { left: 5, top: 30, size: 24, fill: "black" }));
+    assert.ok(data.some((v) => v < 128), "some text was drawn");
+    assert.throws(() => solid(10, 10, "white").text("Hi", { font: "No Such Font" }), new RegExp(added.fullName));
+    clearFonts();
+    assert.equal(fonts().length, 0);
   });
 });
 

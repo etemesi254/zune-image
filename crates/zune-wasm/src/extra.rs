@@ -27,6 +27,7 @@ use zune_image::metadata::AlphaState;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::append::{Append, AppendDirection};
 use zune_imageprocs::average::AverageSequence;
+use zune_imageprocs::bilateral_blur::BilateralBlur;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
 use zune_imageprocs::blend::Blend;
 use zune_imageprocs::box_blur::BoxBlur;
@@ -34,24 +35,31 @@ use zune_imageprocs::brighten::Brighten;
 use zune_imageprocs::color_matrix::ColorMatrix;
 use zune_imageprocs::color_transform::{ColorProfiles, ColorTransform, IccTransform};
 use zune_imageprocs::contrast::Contrast;
+use zune_imageprocs::despeckle::Despeckle;
+use zune_imageprocs::edge::{Edge, Emboss};
+use zune_imageprocs::equalize::Equalize;
 use zune_imageprocs::exposure::Exposure;
 use zune_imageprocs::fx::Fx;
 use zune_imageprocs::hald_clut::HaldClut;
+use zune_imageprocs::level::{AutoLevel, Level};
 use zune_imageprocs::mirror::{Mirror, MirrorMode};
 use zune_imageprocs::premul_alpha::PremultiplyAlpha;
+use zune_imageprocs::roll::Roll;
 use zune_imageprocs::scharr::Scharr;
 use zune_imageprocs::smush::{Smush, SmushDirection};
 use zune_imageprocs::sobel::Sobel;
 use zune_imageprocs::spatial::SpatialOps;
 use zune_imageprocs::spatial_ops::SpatialOperations;
+use zune_imageprocs::splice::{Chop, Splice};
 use zune_imageprocs::stretch_contrast::StretchContrast;
 use zune_imageprocs::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
 use zune_imageprocs::transpose::Transpose;
 
 use crate::api::{
-    bytes_of, err, image_err, in_range, non_negative_integer, optional, positive_integer, promise,
+    bytes_of, ColorArg, err, image_err, in_range, non_negative_integer, optional, positive_integer, promise,
     read_overlay, Zune,
 };
+use crate::color::Rgba;
 use crate::input::{Input, Source};
 use crate::options::{self, ConstructorOptions, Delay};
 use crate::output::set_delays;
@@ -159,18 +167,18 @@ fn run_stack(
 }
 
 impl Zune {
-    fn step(
+    pub(crate) fn step(
         &self, step: impl Fn(&mut Image) -> Result<(), ImageErrors> + 'static,
     ) -> Result<Zune, JsError> {
         Ok(self.with(|s| s.baton.extra.push(Rc::new(step))))
     }
 
-    fn operation(&self, op: impl OperationsTrait + 'static) -> Result<Zune, JsError> {
+    pub(crate) fn operation(&self, op: impl OperationsTrait + 'static) -> Result<Zune, JsError> {
         self.step(move |image| op.execute(image))
     }
 
     /// A pipeline that starts from an image in memory
-    fn from_image(image: Image) -> Result<Zune, JsError> {
+    pub(crate) fn from_image(image: Image) -> Result<Zune, JsError> {
         let options = ConstructorOptions { animated: Some(true), ..Default::default() };
         Ok(Zune::from_input(
             Input::new(Source::Image(Rc::new(image)), &options).map_err(err)?,
@@ -214,6 +222,43 @@ impl Zune {
             let scale = image.depth().white_level() / 255.0;
             StretchContrast::new(lower * scale, upper * scale).execute(image)
         })
+    }
+
+    /// Zune operation: make `black` black and `white` white (0 to 1) and
+    /// stretch the values between them, with a `gamma` (default 1). With
+    /// `inverse` it does the opposite: black becomes `black` and white
+    /// `white`. ImageMagick's `-level` and `+level`.
+    pub fn level(
+        &self, black: f64, white: f64, gamma: Option<f64>, inverse: Option<bool>,
+    ) -> Result<Zune, JsError> {
+        let gamma = gamma.unwrap_or(1.0);
+        if !(black.is_finite() && white.is_finite() && gamma.is_finite() && gamma > 0.0) {
+            return Err(err("Expected finite black and white points and a positive gamma"));
+        }
+        let level = if inverse.unwrap_or(false) {
+            Level::inverse(black, white, gamma)
+        } else {
+            Level::new(black, white, gamma)
+        };
+        self.operation(level)
+    }
+
+    /// Zune operation: stretch the darkest value to black and the lightest to
+    /// white, all channels together or, with `perChannel`, each on its own.
+    /// ImageMagick's `-auto-level`.
+    #[wasm_bindgen(js_name = autoLevel)]
+    pub fn auto_level(
+        &self, #[wasm_bindgen(js_name = "perChannel")] per_channel: Option<bool>,
+    ) -> Result<Zune, JsError> {
+        self.operation(AutoLevel::new().per_channel(per_channel.unwrap_or(false)))
+    }
+
+    /// Zune operation: histogram equalization, of the brightness or, with
+    /// `perChannel`, of each channel. ImageMagick's `-equalize`.
+    pub fn equalize(
+        &self, #[wasm_bindgen(js_name = "perChannel")] per_channel: Option<bool>,
+    ) -> Result<Zune, JsError> {
+        self.operation(Equalize::new().per_channel(per_channel.unwrap_or(false)))
     }
 
     /// Zune operation: transform the colors with a matrix of 4 rows (red,
@@ -347,6 +392,95 @@ impl Zune {
     /// Zune operation: Scharr edge detection
     pub fn scharr(&self) -> Result<Zune, JsError> {
         self.operation(Scharr::new())
+    }
+
+    /// Zune operation: find edges in a `2 * ceil(radius) + 1` window (default
+    /// radius 1). ImageMagick's `-edge`.
+    pub fn edge(&self, radius: Option<f64>) -> Result<Zune, JsError> {
+        let radius = in_range(radius.unwrap_or(1.0), 0.0, 127.0, "radius")?;
+        self.operation(Edge::new(f64::from(radius)))
+    }
+
+    /// Zune operation: make the image look raised (defaults: radius 1,
+    /// sigma 1). ImageMagick's `-emboss`.
+    pub fn emboss(&self, radius: Option<f64>, sigma: Option<f64>) -> Result<Zune, JsError> {
+        let radius = in_range(radius.unwrap_or(1.0), 0.0, 127.0, "radius")?;
+        let sigma = in_range(sigma.unwrap_or(1.0), 0.0, 1000.0, "sigma")?;
+        self.operation(Emboss::new(f64::from(radius), f64::from(sigma)))
+    }
+
+    /// Zune operation: reduce speckle noise and keep edges. ImageMagick's
+    /// `-despeckle`.
+    pub fn despeckle(&self) -> Result<Zune, JsError> {
+        self.operation(Despeckle::new())
+    }
+
+    /// Zune operation: smooth flat areas and keep edges, comparing the
+    /// brightness of whole pixels in a `width` x `height` window (`height`
+    /// defaults to `width`). `intensitySigma` is in 8-bit levels and defaults
+    /// to the window's diagonal; `spatialSigma` is in pixels and defaults to a
+    /// quarter of it. ImageMagick's `-bilateral-blur`.
+    #[wasm_bindgen(js_name = bilateralBlur)]
+    pub fn bilateral_blur(
+        &self, width: f64, height: Option<f64>,
+        #[wasm_bindgen(js_name = "intensitySigma")] intensity_sigma: Option<f64>,
+        #[wasm_bindgen(js_name = "spatialSigma")] spatial_sigma: Option<f64>,
+    ) -> Result<Zune, JsError> {
+        let width = positive_integer(width, "width")?;
+        let height = match height {
+            Some(h) => positive_integer(h, "height")?,
+            None => width,
+        };
+        let diagonal = ((width * width + height * height) as f64).sqrt();
+        let intensity = in_range(intensity_sigma.unwrap_or(diagonal), 0.0, 1e6, "intensitySigma")?;
+        let spatial = in_range(spatial_sigma.unwrap_or(0.25 * diagonal), 0.0, 1e6, "spatialSigma")?;
+        self.operation(
+            BilateralBlur::new(width, height).with_sigmas(f64::from(intensity), f64::from(spatial)),
+        )
+    }
+
+    /// Zune operation: move the image `x` pixels right and `y` down (negative
+    /// for left and up), wrapping around. ImageMagick's `-roll`.
+    pub fn roll(&self, x: f64, y: f64) -> Result<Zune, JsError> {
+        let whole = |v: f64, name: &str| {
+            if v.fract() == 0.0 && v.abs() <= 1e15 {
+                Ok(v as i64)
+            } else {
+                Err(err(format!("Expected an integer for {name} but received {v}")))
+            }
+        };
+        self.operation(Roll::new(whole(x, "x")?, whole(y, "y")?))
+    }
+
+    /// Zune operation: insert `width` columns at `left` and `height` rows at
+    /// `top`, of `background` (default white). ImageMagick's `-splice`.
+    pub fn splice(
+        &self, width: f64, height: f64, left: f64, top: f64, background: Option<ColorArg>,
+    ) -> Result<Zune, JsError> {
+        let color = match background {
+            None => Rgba::WHITE,
+            Some(c) => serde_wasm_bindgen::from_value(c.into())
+                .map_err(|e| err(format!("Invalid background: {e}")))?,
+        };
+        let splice = Splice::new(
+            non_negative_integer(width, "width")?,
+            non_negative_integer(height, "height")?,
+            non_negative_integer(left, "left")?,
+            non_negative_integer(top, "top")?,
+        )
+        .with_color(color.0);
+        self.operation(splice)
+    }
+
+    /// Zune operation: remove `width` columns from `left` and `height` rows
+    /// from `top`. ImageMagick's `-chop`.
+    pub fn chop(&self, width: f64, height: f64, left: f64, top: f64) -> Result<Zune, JsError> {
+        self.operation(Chop::new(
+            non_negative_integer(width, "width")?,
+            non_negative_integer(height, "height")?,
+            non_negative_integer(left, "left")?,
+            non_negative_integer(top, "top")?,
+        ))
     }
 
     /// Zune operation: replace each pixel with a statistic of the

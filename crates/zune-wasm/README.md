@@ -274,15 +274,48 @@ steps that follow sharp, and can be called more than once.
 | `transferCurve(function, direction)` | `TransferCurve` | `toLinear` or `toGamma` |
 | `colorTransform(profile)`, `iccTransform(bytes)` | the same | also keep the metadata, for the profile |
 | `haldClut(image)` | `HaldClut` | |
+| `level(black, white, gamma, inverse)`, `autoLevel(perChannel)`, `equalize(perChannel)` | `Level`, `AutoLevel`, `Equalize` | black and white from 0 to 1; ImageMagick's `-level`, `+level`, `-auto-level` and `-equalize` |
 | `bilateral(diameter, sigmaColor, sigmaSpace)`, `boxBlur(radius)`, `sobel()`, `scharr()` | the same | |
+| `edge(radius)`, `emboss(radius, sigma)`, `despeckle()` | the same | ImageMagick's `-edge`, `-emboss` and `-despeckle` |
+| `bilateralBlur(width, height, intensitySigma, spatialSigma)` | `BilateralBlur` | ImageMagick's `-bilateral-blur`; compares the brightness of whole pixels |
 | `spatial(radius, operation)` | `SpatialOps` | `contrast`, `maximum`, `gradient`, `minimum`, `mean` |
 | `mirror(keep)`, `transpose()` | the same | |
+| `roll(x, y)`, `splice(width, height, left, top, background)`, `chop(width, height, left, top)` | the same | ImageMagick's `-roll`, `-splice` and `-chop`; splice is white by default |
 | `premultiplyAlpha()`, `unpremultiplyAlpha()` | `PremultiplyAlpha` | |
 | `blend(image, alpha)`, `append(images, direction)`, `smush(images, direction, offset)` | the same | the images are converted to match |
 | `channelMask(channels)` | | limits the operations of this table called after it |
+| `draw(mvg)` | `Mvg` | shapes, paths and text in ImageMagick's drawing language, as in `magick -draw`; the `image` primitive is not supported |
+| `text(text, { left, top, gravity, align, font, weight, style, size, fill, stroke, strokeWidth, background, letterSpacing, lineSpacing })` | `DrawText` | lines split at `\n`; without `gravity`, `top` is the baseline |
 
 `average(images)` and `fromFrames(images, { delay, loop })` create a pipeline from
-several images.
+several images, and `fromDrawing(mvg, { width, height, background, scale })` one from a
+drawing, of the size given or of its `viewbox`.
+
+#### Fonts
+
+WebAssembly has no font files or installed fonts, so text, in `text()` or in a drawing,
+uses the fonts given to `addFont(bytes)`. It returns the font's names; `fonts()` lists the
+fonts added and `clearFonts()` removes them. They are kept for every pipeline.
+
+```js
+addFont(await (await fetch("/fonts/Inter-Regular.ttf")).arrayBuffer());
+addFont(await (await fetch("/fonts/Inter-Bold.ttf")).arrayBuffer());
+
+const card = await zune(photo)
+  .text("Hello", { gravity: "southeast", left: 12, top: 12, size: 32, fill: "white" })
+  .text("small print", { font: "Inter", weight: "bold", left: 12, top: 20, size: 12 })
+  .draw("fill none stroke white stroke-width 4 roundrectangle 8,8 200,100 12,12")
+  .png()
+  .toBuffer();
+```
+
+`font` is a font's full name (`"Inter Bold"`), PostScript name (`"Inter-Bold"`) or family
+(`"Inter"`, its regular font). With `weight` or `style` it is the family to pick from.
+Without `font`, text uses the added font closest to a regular one. The same names work for
+`font` and `font-family` in drawings.
+
+Drawing adds tiny-skia and ttf-parser to the module; build with
+`--no-default-features --features console_error_panic_hook` to leave it out.
 
 Methods that zune has no operation for throw an error that says so:
 `unflatten`, `clahe`, `boolean`, `bandbool`, `joinChannel`, `avif`, `heif`,
