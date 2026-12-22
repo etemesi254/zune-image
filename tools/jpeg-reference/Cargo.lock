@@ -139,11 +139,11 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.5"
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.16-rc3"
+version = "0.5.17"
 dependencies = [
  "zune-core",
 ]
