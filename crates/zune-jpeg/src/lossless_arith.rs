@@ -140,11 +140,12 @@ impl LosslessArithmetic {
                 byte = reader.read_u8_err()?;
             }
             if byte != 0 {
-                return Marker::from_u8(byte)
-                    .filter(|marker| !matches!(marker, Marker::UNKNOWN(_)))
-                    .ok_or(DecodeErrors::FormatStatic(
+                return match Marker::from_u8(byte) {
+                    Marker::UNKNOWN(_) => Err(DecodeErrors::FormatStatic(
                         "Invalid lossless arithmetic marker"
-                    ));
+                    )),
+                    marker => Ok(marker)
+                };
             }
         }
         Err(DecodeErrors::FormatStatic(

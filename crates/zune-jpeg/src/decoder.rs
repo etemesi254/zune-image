@@ -3035,32 +3035,26 @@ where
             // like OxFF(some marker data)
             if last_byte == 0xFF {
                 let marker = Marker::from_u8(m);
-                if let Some(n) = marker {
-                    if bytes_before_marker > 3 {
-                        if self.options.strict_mode()
-                        /*No reason to use this*/
-                        {
-                            return Err(DecodeErrors::FormatStatic(
-                                "[strict-mode]: Extra bytes between headers"
-                            ));
-                        }
-
-                        error!(
-                            "Extra bytes {} before marker 0xFF{:X}",
-                            bytes_before_marker - 3,
-                            m
-                        );
+                if bytes_before_marker > 3 {
+                    if self.options.strict_mode()
+                    /*No reason to use this*/
+                    {
+                        return Err(DecodeErrors::FormatStatic(
+                            "[strict-mode]: Extra bytes between headers"
+                        ));
                     }
 
-                    bytes_before_marker = 0;
+                    error!(
+                        "Extra bytes {} before marker 0xFF{:X}",
+                        bytes_before_marker - 3,
+                        m
+                    );
+                }
 
-                    if let MarkerStep::EnteredScan = self.handle_known_marker(n)? {
-                        return Ok(());
-                    }
-                } else {
-                    bytes_before_marker = 0;
-                    warn!("Marker 0xFF{m:X} not known");
-                    self.skip_unknown_marker()?;
+                bytes_before_marker = 0;
+
+                if let MarkerStep::EnteredScan = self.handle_known_marker(marker)? {
+                    return Ok(());
                 }
             }
             last_byte = m;
@@ -3151,14 +3145,6 @@ where
         })
     }
 
-    // Skip a marker we don't recognise, then checkpoint past it so we don't
-    // need to re-skip on retry.
-    fn skip_unknown_marker(&mut self) -> Result<(), DecodeErrors> {
-        self.check_cancelled()?;
-        self.skip_marker_payload()?;
-        self.checkpoint_headers()?;
-        Ok(())
-    }
     pub(crate) fn parse_marker_inner(&mut self, m: Marker) -> Result<(), DecodeErrors> {
         self.check_cancelled()?;
         // Marker parsers are atomic: they read the full marker body into the

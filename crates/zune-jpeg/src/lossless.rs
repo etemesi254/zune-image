@@ -187,11 +187,13 @@ impl LosslessBits {
         while byte == 0xff {
             byte = reader.read_u8_err()?;
         }
-        Marker::from_u8(byte)
-            .filter(|marker| !matches!(marker, Marker::UNKNOWN(_)))
-            .ok_or(DecodeErrors::FormatStatic(
+
+        match Marker::from_u8(byte) {
+            Marker::UNKNOWN(_) => Err(DecodeErrors::FormatStatic(
                 "Invalid marker after lossless JPEG entropy"
-            ))
+            )),
+            marker => Ok(marker)
+        }
     }
 }
 
