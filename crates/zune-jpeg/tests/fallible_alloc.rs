@@ -96,9 +96,10 @@ fn decode_scaled_into_returns_error_on_oom() {
     let mut output = vec![0u8; output_size];
 
     let (result, rejected) = {
-        // Larger than small fixed-size state (e.g. Box<ScaledDecodeState>),
-        // smaller than ScaledPlane::samples for 2029.jpg at half scale.
-        let guard = AllocCapGuard::new(8 * 1024);
+        // Larger than small fixed-size state (e.g. Box<ScanDecodeState> with
+        // arithmetic tables enabled), smaller than ScaledPlane::samples for
+        // 2029.jpg at half scale.
+        let guard = AllocCapGuard::new(16 * 1024);
         let result = decoder.decode_scaled_into(JpegScale::Half, &mut output);
         (result, guard.rejected())
     };
@@ -139,8 +140,8 @@ fn decode_into_returns_error_on_oom() {
 
     let (result, rejected) = {
         // Smaller than MCU row/upsampling buffers for a 2500px-wide image,
-        // larger than small fixed-size decoder structs.
-        let guard = AllocCapGuard::new(8 * 1024);
+        // larger than fixed-size decoder state structs (including under arith).
+        let guard = AllocCapGuard::new(16 * 1024);
         let result = decoder.decode_into(&mut output);
         (result, guard.rejected())
     };
