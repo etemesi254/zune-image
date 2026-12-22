@@ -506,6 +506,7 @@ pub struct JpegDecoder<T> {
     raw_pull_state:                         RawPullState,
     /// Sequential converted scanline progress shared across borrowing sessions.
     scanline_state:                         ScanlineState,
+    #[cfg(feature = "scaled")]
     pub(crate) scaled_output:              Option<Box<crate::scaled::ScaledDecodeState>>
 }
 
@@ -541,6 +542,7 @@ pub(crate) enum McuDecodeOutput<'planes, 'buf> {
     Pixels(&'planes mut [u8]),
     RawPlanes(RawPlanesSink<'planes, 'buf>),
     Scanlines(ConvertedScanlineSink<'planes>),
+    #[cfg(feature = "scaled")]
     Scaled(&'planes mut crate::scaled::ScaledOutput)
 }
 
@@ -553,7 +555,9 @@ impl McuDecodeOutput<'_, '_> {
         match self {
             Self::Pixels(pixels) => Some(pixels),
             Self::Scanlines(sink) => Some(sink.pixels),
-            Self::RawPlanes(_) | Self::Scaled(_) => None
+            Self::RawPlanes(_) => None,
+            #[cfg(feature = "scaled")]
+            Self::Scaled(_) => None
         }
     }
 
@@ -561,14 +565,18 @@ impl McuDecodeOutput<'_, '_> {
         match self {
             Self::RawPlanes(sink) => sink.requested_stripe,
             Self::Scanlines(sink) => Some(sink.requested_stripe),
-            Self::Pixels(_) | Self::Scaled(_) => None
+            Self::Pixels(_) => None,
+            #[cfg(feature = "scaled")]
+            Self::Scaled(_) => None
         }
     }
 
     pub(crate) const fn requested_raw_stripe(&self) -> Option<usize> {
         match self {
             Self::RawPlanes(sink) => sink.requested_stripe,
-            Self::Pixels(_) | Self::Scanlines(_) | Self::Scaled(_) => None
+            Self::Pixels(_) | Self::Scanlines(_) => None,
+            #[cfg(feature = "scaled")]
+            Self::Scaled(_) => None
         }
     }
 
@@ -1158,9 +1166,9 @@ where
 
         let (rows_written, source_complete) = match output {
             McuDecodeOutput::Scanlines(sink) => (sink.rows_written, sink.source_complete),
-            McuDecodeOutput::Pixels(_)
-            | McuDecodeOutput::RawPlanes(_)
-            | McuDecodeOutput::Scaled(_) => unreachable!()
+            McuDecodeOutput::Pixels(_) | McuDecodeOutput::RawPlanes(_) => unreachable!(),
+            #[cfg(feature = "scaled")]
+            McuDecodeOutput::Scaled(_) => unreachable!()
         };
         if let Err(error) = decode_result {
             if error.is_recoverable_eof() {
@@ -1429,9 +1437,9 @@ where
 
         let sink = match output {
             McuDecodeOutput::RawPlanes(sink) => sink,
-            McuDecodeOutput::Pixels(_)
-            | McuDecodeOutput::Scanlines(_)
-            | McuDecodeOutput::Scaled(_) => unreachable!()
+            McuDecodeOutput::Pixels(_) | McuDecodeOutput::Scanlines(_) => unreachable!(),
+            #[cfg(feature = "scaled")]
+            McuDecodeOutput::Scaled(_) => unreachable!()
         };
         if sink.source_complete {
             self.decoder.raw_pull_state.buffered_source_complete = true;
@@ -2002,6 +2010,7 @@ where
         self.dnl_image
     }
 
+    #[cfg(feature = "scaled")]
     pub(crate) fn scan_starts_with_unknown_height(&self) -> bool {
         self.scan_state
             .as_ref()
@@ -2301,6 +2310,7 @@ where
             pending_dnl_stream_position: None,
             raw_pull_state:              RawPullState::default(),
             scanline_state:              ScanlineState::default(),
+            #[cfg(feature = "scaled")]
             scaled_output:               None
         }
     }
@@ -2313,12 +2323,19 @@ where
     /// See DecodeErrors for an explanation
     pub fn decode(&mut self) -> Result<Vec<u8>, DecodeErrors> {
         if self.options.jpeg_get_scale().is_some() {
-            self.decode_headers()?;
-            self.ensure_scaled_encoding()?;
-            let size = self.output_buffer_size().ok_or(Self::SCALED_OUTPUT_SIZE_ERROR)?;
-            let mut out = try_vec_filled(size, 0, "Could not allocate output image buffer")?;
-            self.decode_into(&mut out)?;
-            return Ok(out);
+            #[cfg(feature = "scaled")]
+            {
+                self.decode_headers()?;
+                self.ensure_scaled_encoding()?;
+                let size = self.output_buffer_size().ok_or(Self::SCALED_OUTPUT_SIZE_ERROR)?;
+                let mut out = try_vec_filled(size, 0, "Could not allocate output image buffer")?;
+                self.decode_into(&mut out)?;
+                return Ok(out);
+            }
+            #[cfg(not(feature = "scaled"))]
+            {
+                return Err(Self::SCALED_FEATURE_DISABLED_ERROR);
+            }
         }
         self.abort_scaled_sequence();
         self.abort_raw_pull_sequence();
@@ -2407,7 +2424,13 @@ where
     #[must_use]
     pub fn output_buffer_size(&self) -> Option<usize> {
         if let Some(scale) = self.options.jpeg_get_scale() {
+            #[cfg(feature = "scaled")]
             return self.scaled_output_buffer_size(scale);
+            #[cfg(not(feature = "scaled"))]
+            {
+                let _ = scale;
+                return None;
+            }
         }
         let height = self.resolved_dnl_height().map_or_else(
             || {
@@ -3853,11 +3876,19 @@ where
 
     pub fn decode_into(&mut self, out: &mut [u8]) -> Result<(), DecodeErrors> {
         if let Some(scale) = self.options.jpeg_get_scale() {
-            self.decode_scaled_into(scale, out)?;
-            self.pixels_decoded = self
-                .scaled_output_buffer_size(scale)
-                .ok_or(Self::SCALED_OUTPUT_SIZE_ERROR)?;
-            return Ok(());
+            #[cfg(feature = "scaled")]
+            {
+                self.decode_scaled_into(scale, out)?;
+                self.pixels_decoded = self
+                    .scaled_output_buffer_size(scale)
+                    .ok_or(Self::SCALED_OUTPUT_SIZE_ERROR)?;
+                return Ok(());
+            }
+            #[cfg(not(feature = "scaled"))]
+            {
+                let _ = scale;
+                return Err(Self::SCALED_FEATURE_DISABLED_ERROR);
+            }
         }
         self.abort_scaled_sequence();
         self.abort_raw_pull_sequence();
@@ -3899,6 +3930,7 @@ where
         if self.info.sof.is_lossless() {
             return match output {
                 McuDecodeOutput::Pixels(pixels) => self.decode_lossless(pixels),
+                #[cfg(feature = "scaled")]
                 McuDecodeOutput::Scaled(_) => Err(Self::LOSSLESS_SCALE_ERROR),
                 McuDecodeOutput::RawPlanes(_) | McuDecodeOutput::Scanlines(_) => {
                     Err(DecodeErrors::FormatStatic(
@@ -4274,9 +4306,44 @@ where
     #[must_use]
     pub fn output_dimensions(&self) -> Option<(usize, usize)> {
         match self.options.jpeg_get_scale() {
+            #[cfg(feature = "scaled")]
             Some(scale) => self.scaled_dimensions(scale),
+            #[cfg(not(feature = "scaled"))]
+            Some(_) => None,
             None => self.dimensions()
         }
+    }
+
+    #[cfg(not(feature = "scaled"))]
+    const SCALED_FEATURE_DISABLED_ERROR: DecodeErrors =
+        DecodeErrors::FormatStatic("Reduced-IDCT scaled decoding requires the `scaled` feature");
+
+    #[cfg(not(feature = "scaled"))]
+    pub(crate) fn abort_scaled_sequence(&mut self) {}
+}
+
+#[cfg(all(test, not(feature = "scaled")))]
+mod scaled_disabled_tests {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::options::{DecoderOptions, JpegScale};
+
+    use crate::errors::DecodeErrors;
+    use crate::JpegDecoder;
+
+    #[test]
+    fn configured_scale_returns_error_when_scaled_feature_is_disabled() {
+        let data = include_bytes!("../../../test-images/jpeg/2029.jpg").as_slice();
+        let options = DecoderOptions::default().jpeg_set_scale(JpegScale::Half);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
+        decoder.decode_headers().unwrap();
+        assert_eq!(decoder.output_dimensions(), None);
+        assert_eq!(decoder.output_buffer_size(), None);
+        assert!(matches!(decoder.decode(), Err(DecodeErrors::FormatStatic(_))));
+        let mut out = [0_u8; 64];
+        assert!(matches!(
+            decoder.decode_into(&mut out),
+            Err(DecodeErrors::FormatStatic(_))
+        ));
     }
 }
 

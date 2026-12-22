@@ -162,6 +162,7 @@ struct McuWidthContext<'a, B: BitStream> {
     progressive:    &'a mut [Vec<i32>; MAX_COMPONENTS],
     // True when decoding the final data-unit row of the current scan.
     is_last_row:    bool,
+    #[cfg(feature = "scaled")]
     scaled:        Option<&'a mut crate::scaled::ScaledOutput>
 }
 
@@ -616,6 +617,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         stream: &mut stream,
                         progressive: &mut *progressive_mcus,
                         is_last_row: i + 1 >= scan_mcu_height,
+                        #[cfg(feature = "scaled")]
                         scaled: match output {
                             McuDecodeOutput::Scaled(scaled) => Some(&mut **scaled),
                             _ => None,
@@ -715,6 +717,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
                                 }
                                 McuDecodeOutput::Scanlines(_) => return Err(e),
+                                #[cfg(feature = "scaled")]
                                 McuDecodeOutput::Scaled(_) => {},
                             }
                         } else {
@@ -828,6 +831,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     }
 
                     match output {
+                        #[cfg(feature = "scaled")]
                         McuDecodeOutput::Scaled(_) => {},
                         McuDecodeOutput::Pixels(pixels) => {
                             let output_stride =
@@ -1362,6 +1366,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             DecodeErrors::FormatStatic("Component buffer too small")
                         )?;
                         coefficients.copy_from_slice(source);
+                        #[cfg(feature = "scaled")]
                         if let McuDecodeOutput::Scaled(scaled) = output {
                             scaled.write_block(
                                 position,
@@ -1384,6 +1389,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
             // process that whole stripe of MCUs
             match output {
+                #[cfg(feature = "scaled")]
                 McuDecodeOutput::Scaled(_) => {},
                 McuDecodeOutput::Pixels(pixels) => self.post_process(
                     pixels,
@@ -1434,6 +1440,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     ) -> Result<McuContinuation, DecodeErrors> {
         let is_one_by_one = self.num_scans == 1 || !self.scan_subsampled;
 
+        #[cfg(feature = "scaled")]
         if !PROGRESSIVE && B::marker_ends_data() {
             if let Some(scaled) = context.scaled.as_deref_mut() {
                 if let Some(result) = self.try_decode_mcu_width_scaled_fast::<B>(
@@ -1526,6 +1533,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             mcu_width
         };
 
+        #[cfg(feature = "scaled")]
+        let is_scaled = context.scaled.is_some();
+        #[cfg(not(feature = "scaled"))]
+        let is_scaled = false;
+
         // Fast flat-loop path for the common baseline Huffman case: no restart
         // markers in this row, no DNL pending, not multi-SOS progressive, not
         // scaled, and every scan component is needed. Precomputing the flat
@@ -1536,7 +1548,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             && self.pending_dnl_height.is_none()
             && self.restart_interval == 0
             && self.todo > scan_du_width.saturating_sub(start_col)
-            && context.scaled.is_none()
+            && !is_scaled
             && blocks_in_mcu <= 10
             && z_scans.iter().all(|&k| self.components[k].needed)
         {
@@ -1760,7 +1772,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             stream.begin_mcu();
             if !PROGRESSIVE
                 && !self.dnl_image
-                && context.scaled.is_none()
+                && !is_scaled
                 && stream.remaining_mcus_are_neutral()
             {
                 for &component in z_scans {
@@ -1906,6 +1918,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     !stream.consumed_marker_padding() && !stream.consumed_past_end();
                                 continue;
                             }
+                            #[cfg(feature = "scaled")]
                             if let Some(scaled) = context.scaled.as_deref_mut() {
                                 scaled.write_block(k, block_x, block_y, tmp, len)?;
                                 continue;
@@ -2049,6 +2062,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         self.check_stream_marker_after_mcu_width(stream, is_last_row, mcu_row)
     }
 
+    #[cfg(feature = "scaled")]
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,

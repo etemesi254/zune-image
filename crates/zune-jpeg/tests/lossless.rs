@@ -284,6 +284,7 @@ fn invalid_scans_and_tables_return_clear_errors() {
         .contains("Missing"));
 }
 
+#[cfg(feature = "scaled")]
 #[test]
 fn reduced_idct_rejects_lossless_without_writing_output() {
     use zune_jpeg::JpegScale;

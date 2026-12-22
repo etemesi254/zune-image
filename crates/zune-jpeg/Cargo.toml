@@ -22,11 +22,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 x86 = []
 neon = []
 std = ["zune-core/std"]
+scaled = []
 # NOTE: portable_simd requires Rust 1.87+
 portable_simd = []
 arith = []
 log = ["zune-core/log"]
-default = ["x86", "neon", "std"]
+default = ["x86", "neon", "std", "scaled"]
 
 
 [dependencies]
@@ -34,3 +35,11 @@ zune-core = { path = "../zune-core", version = "^0.5.4" }
 
 
 [dev-dependencies]
+
+[[example]]
+name = "scaled_decode"
+required-features = ["scaled"]
+
+[[test]]
+name = "scaled"
+required-features = ["scaled"]

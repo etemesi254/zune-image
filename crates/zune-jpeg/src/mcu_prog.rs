@@ -253,6 +253,7 @@ impl ProgressiveSmoothing<'_> {
     }
 }
 
+#[cfg(feature = "scaled")]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn render_progressive_scaled_component(
@@ -1522,6 +1523,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 // iterate per effective pixels.
                 let mcu_x = component.width_stride / 8;
 
+                #[cfg(feature = "scaled")]
                 if let McuDecodeOutput::Scaled(scaled) = output {
                     render_progressive_scaled_component(
                         scaled,
@@ -1585,6 +1587,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
             // process that width up until it's impossible
             match output {
+                #[cfg(feature = "scaled")]
                 McuDecodeOutput::Scaled(_) => {},
                 McuDecodeOutput::Pixels(pixels) => self.post_process(
                     pixels,
@@ -2473,6 +2476,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "scaled")]
     #[test]
     fn reduced_progressive_dc_only_smoothing_matches_libjpeg() {
         use crate::JpegScale;

@@ -10,6 +10,7 @@
 //!
 //! Not as fast as AVX one.
 
+#[cfg(feature = "scaled")]
 use super::scaled_basis::{BASIS_10, BASIS_12, BASIS_14, BASIS_3, BASIS_5, BASIS_6, BASIS_7};
 use super::{CONST_BITS, OUTPUT_SHIFT, PASS1_ROUND, PASS1_SHIFT, SCALE_BITS};
 
@@ -44,18 +45,22 @@ pub fn idct_int_1x1(in_vector: &mut [i32; 64], mut out_vector: &mut [i16], strid
 // full 8x8 reconstruction. Frequency four vanishes at half scale; even AC
 // frequencies vanish at quarter scale. Sample n - 1 - i shares the even weights
 // of sample i and negates the odd ones, so only the first half is stored.
+#[cfg(feature = "scaled")]
 const HALF_WEIGHTS: [[i32; 8]; 2] = [
     [16384, 20995, 15137, 7373, 0, -4926, -6270, -4176],
     [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730]
 ];
 
+#[cfg(feature = "scaled")]
 const QUARTER_WEIGHTS: [i32; 8] = [32768, 29692, 0, -10426, 0, 6967, 0, -5906];
 
+#[cfg(feature = "scaled")]
 #[inline(always)]
 fn ac_is_zero(coefficients: &[i32; 64]) -> bool {
     coefficients[1..].iter().fold(0, |acc, &c| acc | c) == 0
 }
 
+#[cfg(feature = "scaled")]
 #[inline(always)]
 fn half_sums<const SPARSE: bool>(v: [i32; 8]) -> [i32; 4] {
     let even = |w: &[i32; 8]| {
@@ -71,6 +76,7 @@ fn half_sums<const SPARSE: bool>(v: [i32; 8]) -> [i32; 4] {
     [wa(e0, o0), wa(e1, o1), ws(e1, o1), ws(e0, o0)]
 }
 
+#[cfg(feature = "scaled")]
 #[inline(always)]
 fn quarter_sums<const SPARSE: bool>(v: [i32; 8]) -> [i32; 2] {
     let w = &QUARTER_WEIGHTS;
@@ -80,6 +86,7 @@ fn quarter_sums<const SPARSE: bool>(v: [i32; 8]) -> [i32; 2] {
     [wa(even, odd), ws(even, odd)]
 }
 
+#[cfg(feature = "scaled")]
 #[inline(never)]
 pub(crate) fn idct_scaled_dc(
     coefficients: &[i32; 64], output: &mut [i16], stride: usize, side: usize, dc_weight: i32,
@@ -94,6 +101,7 @@ pub(crate) fn idct_scaled_dc(
     }
 }
 
+#[cfg(feature = "scaled")]
 #[inline(always)]
 fn butterfly_idct<const SIDE: usize, const SPARSE: bool>(
     coefficients: &[i32; 64], output: &mut [i16], stride: usize,
@@ -121,6 +129,7 @@ fn butterfly_idct<const SIDE: usize, const SPARSE: bool>(
     }
 }
 
+#[cfg(feature = "scaled")]
 fn reduced_idct<const SIDE: usize>(
     coefficients: &[i32; 64], output: &mut [i16], stride: usize, weights: &[[i32; 8]; SIDE],
     column_shift: u32, row_shift: u32
@@ -158,6 +167,7 @@ fn reduced_idct<const SIDE: usize>(
 }
 
 /// Reconstruct a half-scale 4x4 block without modifying coefficients or row padding.
+#[cfg(feature = "scaled")]
 #[inline(never)]
 pub fn idct_scaled_4x4(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     butterfly_idct::<4, false>(
@@ -166,6 +176,7 @@ pub fn idct_scaled_4x4(coefficients: &mut [i32; 64], output: &mut [i16], stride:
 }
 
 /// Reconstruct a half-scale 4x4 block whose nonzero coefficients are in the top-left 4x4.
+#[cfg(feature = "scaled")]
 #[inline(never)]
 pub fn idct_scaled_4x4_sparse(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     butterfly_idct::<4, true>(
@@ -174,6 +185,7 @@ pub fn idct_scaled_4x4_sparse(coefficients: &mut [i32; 64], output: &mut [i16], 
 }
 
 /// Reconstruct a quarter-scale 2x2 block without modifying coefficients or row padding.
+#[cfg(feature = "scaled")]
 #[inline(never)]
 pub fn idct_scaled_2x2(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     butterfly_idct::<2, false>(
@@ -182,6 +194,7 @@ pub fn idct_scaled_2x2(coefficients: &mut [i32; 64], output: &mut [i16], stride:
 }
 
 /// Reconstruct a quarter-scale 2x2 block whose nonzero coefficients are in the top-left 4x4.
+#[cfg(feature = "scaled")]
 #[inline(never)]
 pub fn idct_scaled_2x2_sparse(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     butterfly_idct::<2, true>(
@@ -190,42 +203,50 @@ pub fn idct_scaled_2x2_sparse(coefficients: &mut [i32; 64], output: &mut [i16], 
 }
 
 /// Reconstruct the eighth-scale block average without modifying coefficients.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_1x1(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     assert!(stride > 0 && !output.is_empty());
     output[0] = clamp(wa(wa(coefficients[0], 4) >> 3, 128));
 }
 
 /// Reconstruct a three-eighths-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_3x3(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_3, 11, 18);
 }
 
 /// Reconstruct a five-eighths-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_5x5(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_5, 11, 18);
 }
 
 /// Reconstruct a three-quarters-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_6x6(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_6, 11, 18);
 }
 
 /// Reconstruct a seven-eighths-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_7x7(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_7, 11, 18);
 }
 
 /// Reconstruct a ten-sample chroma block for native component scaling.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_10x10(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_10, 11, 18);
 }
 
 /// Reconstruct a twelve-sample chroma block for native component scaling.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_12x12(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_12, 11, 18);
 }
 
 /// Reconstruct a fourteen-sample chroma block for native component scaling.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_14x14(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_14, 11, 18);
 }
@@ -483,7 +504,7 @@ pub fn idct4x4(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize)
     in_vector[56..60].fill(0);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "scaled"))]
 mod scaled_idct_tests {
     use alloc::vec;
 

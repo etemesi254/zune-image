@@ -53,6 +53,7 @@ pub mod avx2;
 pub mod neon;
 
 pub mod scalar;
+#[cfg(feature = "scaled")]
 mod scaled_basis;
 
 /// Choose an appropriate IDCT function
@@ -150,6 +151,7 @@ pub fn choose_idct_1x1_func(options: &DecoderOptions) -> IDCTPtr {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "scaled")]
     fn check_scaled_idct(input: [i32; 64], half: [i16; 16], quarter: [i16; 4], eighth: i16) {
         const STRIDE: usize = 7;
         let cases: [(usize, IDCTPtr, &[i16]); 3] = [
@@ -171,6 +173,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "scaled")]
     #[test]
     fn scaled_idct_native_mixed_and_clipping() {
         // Golden samples were produced by libjpeg-turbo's reduced IDCTs with
@@ -202,6 +205,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "scaled")]
     #[test]
     fn scaled_idct_native_axis_and_rounding() {
         let mut input = [0; 64];
@@ -233,6 +237,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "scaled")]
     #[test]
     fn scaled_idct_discards_cancelled_frequencies() {
         let mut input = [0; 64];
