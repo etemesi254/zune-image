@@ -411,18 +411,20 @@ pub fn convert_rgb_to_argb(image: &mut Image) -> Result<(), ImageErrors> {
     Ok(())
 }
 
-pub fn convert_rgba_to_argb_or_vice_versa(image: &mut Image) -> Result<(), ImageErrors> {
-    assert!(matches!(
-        image.colorspace(),
-        ColorSpace::RGBA | ColorSpace::ARGB
-    ));
-    // swap
+/// Move alpha from last to first
+pub fn convert_rgba_to_argb(image: &mut Image) {
+    assert_eq!(image.colorspace(), ColorSpace::RGBA);
     for frame in image.frames_mut() {
-        // switch the channels now
-        let a_channel = frame.channels_vec().pop().unwrap();
-        frame.channels_vec().insert(0, a_channel);
+        frame.channels_vec().rotate_right(1);
     }
-    Ok(())
+}
+
+/// Move alpha from first to last
+pub fn convert_argb_to_rgba(image: &mut Image) {
+    assert_eq!(image.colorspace(), ColorSpace::ARGB);
+    for frame in image.frames_mut() {
+        frame.channels_vec().rotate_left(1);
+    }
 }
 
 pub fn convert_luma_to_rgb(
