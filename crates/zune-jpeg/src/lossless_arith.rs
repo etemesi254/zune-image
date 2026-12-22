@@ -141,7 +141,7 @@ impl LosslessArithmetic {
             }
             if byte != 0 {
                 return match Marker::from_u8(byte) {
-                    Marker::UNKNOWN(_) => Err(DecodeErrors::FormatStatic(
+                    Marker::UNKNOWN => Err(DecodeErrors::FormatStatic(
                         "Invalid lossless arithmetic marker"
                     )),
                     marker => Ok(marker)

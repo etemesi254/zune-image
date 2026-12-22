@@ -727,13 +727,11 @@ impl BitStreamHuffman {
                 // Empty restart segments still need safe zero-symbol lookahead.
                 if self.baseline && matches!(marker, Marker::RST(_)) && self.bits_left < 32 {
                     self.fill_marker_zeros();
-                }
-                if matches!(marker,Marker::UNKNOWN(_)) {
+                } else if marker == Marker::UNKNOWN {
                     return Err(DecodeErrors::Format(
                         "Unknown marker in bit stream".to_string()
                     ));
-                }
-                if matches!(marker, Marker::EOI) {
+                } else if marker == Marker::EOI {
                     // Special handling for EOI (0xD9): pad 8 zero bits so short
                     // trailing codes can finish without underflowing; `marker_bits`
                     // above still tracks the real bits before EOI.

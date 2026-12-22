@@ -189,7 +189,7 @@ impl LosslessBits {
         }
 
         match Marker::from_u8(byte) {
-            Marker::UNKNOWN(_) => Err(DecodeErrors::FormatStatic(
+            Marker::UNKNOWN => Err(DecodeErrors::FormatStatic(
                 "Invalid marker after lossless JPEG entropy"
             )),
             marker => Ok(marker)

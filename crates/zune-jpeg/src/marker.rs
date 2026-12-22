@@ -52,7 +52,7 @@ pub enum Marker {
     /// Comment
     COM,
     /// Unknown markers
-    UNKNOWN(u8)
+    UNKNOWN
 }
 
 impl Marker {
@@ -73,7 +73,7 @@ impl Marker {
             0xDD => DRI,
             0xE0..=0xEF => APP(n & 0x0F),
             0xFE => COM,
-            _ => UNKNOWN(n)
+            _ => UNKNOWN
         }
     }
 }
