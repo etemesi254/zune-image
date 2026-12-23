@@ -323,6 +323,26 @@ zil_imgproc_sobel(image, status); // or zil_imgproc_scharr
 The median, bilateral and spatial filters work on 8 and 16-bit images. Convert float
 images first.
 
+### Ported from ImageMagick
+
+These give the same pixels as ImageMagick 7's options of the same name.
+
+```c
+zil_imgproc_level(image, 0.1, 0.9, 1.2, false, status);  // black, white, gamma; true is +level
+zil_imgproc_auto_level(image, false, status);            // true: each channel on its own
+zil_imgproc_equalize(image, false, status);              // of the brightness, or per channel
+
+zil_imgproc_edge(image, 1.0, status);                    // radius
+zil_imgproc_emboss(image, 1.0, 1.0, status);             // radius, sigma
+zil_imgproc_despeckle(image, status);
+zil_imgproc_bilateral_blur(image, 7, 7, 0, 0, status);   // window; 0 picks the sigmas
+
+zil_imgproc_roll(image, 100, -50, status);               // wraps around
+const float red[4] = {1, 0, 0, 1};
+zil_imgproc_splice(image, 0, 20, 0, 0, red, status);     // 20 red rows on top, NULL for white
+zil_imgproc_chop(image, 0, 20, 0, 0, status);            // and takes them away
+```
+
 ## Tone and color
 
 ```c
