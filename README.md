@@ -3,6 +3,9 @@
 A family of fast, safe image codecs and image processing routines in Rust, with a
 command line tool and bindings for Python, C and JavaScript (WebAssembly).
 
+Guides, API references, benchmarks and a playground that runs in your browser are at
+**[zune-image.com](https://zune-image.com)**.
+
 The crates aim for the following, in order of priority:
 - **Correctness:** same or similar output to already established decoders
 - **Performance:** on par with or better than the reference libraries. For example,

@@ -376,7 +376,14 @@ mod tests {
             return;
         };
         fonts::clear();
-        assert!(write("Hi", TextOptions::default()).is_err(), "no font added");
+        // With zune-imageprocs' `system-fonts` feature, text falls back to installed fonts
+        // when none were added. WebAssembly builds don't have it, but a workspace build
+        // does, because zune-bin turns it on and cargo unifies the features. So the errors
+        // for a missing font are only checked where no installed font is found.
+        let installed = fonts::find(&fonts::FontSpec::default()).is_ok();
+        if !installed {
+            assert!(write("Hi", TextOptions::default()).is_err(), "no font added");
+        }
         fonts::add(bold);
         fonts::add(regular);
 
@@ -398,8 +405,10 @@ mod tests {
         assert_eq!(bold, family_bold);
         assert!(bold > regular, "{bold} {regular}");
 
-        let missing = write("Hi", TextOptions { font: Some("Helvetica".into()), ..options() });
-        assert!(missing.unwrap_err().contains("DejaVu Sans Bold"));
+        if !installed {
+            let missing = write("Hi", TextOptions { font: Some("Helvetica".into()), ..options() });
+            assert!(missing.unwrap_err().contains("DejaVu Sans Bold"));
+        }
         assert!(write("Hi", TextOptions { align: Some("middle".into()), ..options() }).is_err());
         assert!(write("Hi", TextOptions { size: Some(-1.0), ..options() }).is_err());
 
