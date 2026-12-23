@@ -433,6 +433,11 @@ impl<T: ZByteReaderTrait> Container<T> {
         if self.seek(offset).is_err() {
             return Ok(0);
         }
+        self.read_next(out)
+    }
+
+    /// [`read_into`](Self::read_into) from where the last read ended
+    pub fn read_next(&mut self, out: &mut [u8]) -> Result<usize, TiffDecoderErrors> {
         let mut end = 0;
         // one read can return less than asked for before the end
         while end < out.len() {

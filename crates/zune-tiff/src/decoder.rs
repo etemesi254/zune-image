@@ -7,6 +7,7 @@
  */
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::ZByteReaderTrait;
@@ -15,7 +16,7 @@ use zune_core::log::{trace, warn};
 use zune_core::options::DecoderOptions;
 use zune_core::result::DecodingResult;
 
-use crate::compression::Decompressor;
+use crate::compression::{Decompressor, StripReader};
 use crate::enums::Alpha;
 use crate::errors::TiffDecoderErrors;
 use crate::ifd::{Container, Directory, TagValue};
@@ -68,6 +69,7 @@ pub struct TiffDecoder<T: ZByteReaderTrait> {
     /// Tags of the selected page
     directory: Directory,
     image: Option<Image>,
+    row_buffers: RowBuffers,
 }
 
 impl<T: ZByteReaderTrait> TiffDecoder<T> {
@@ -89,6 +91,7 @@ impl<T: ZByteReaderTrait> TiffDecoder<T> {
             pages: Vec::new(),
             directory: Directory::default(),
             image: None,
+            row_buffers: RowBuffers::default(),
         }
     }
 
@@ -337,6 +340,67 @@ impl<T: ZByteReaderTrait> TiffDecoder<T> {
         })
     }
 
+    /// Begin reading [`decode_region`](Self::decode_region) a few rows at a
+    /// time, from the top to the bottom, with
+    /// [`read_scanlines`](ScanlineDecodeSession::read_scanlines).
+    ///
+    /// Strips of whole pixels without compression, with Deflate or with LZW are
+    /// read and decompressed along with the rows, so an image that is one large
+    /// strip takes no more memory than one of many small strips. Others are
+    /// decompressed whole. All of it is done on one thread, in buffers that the
+    /// decoder keeps for the next session.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use zune_core::bytestream::ZCursor;
+    /// use zune_tiff::{Region, TiffDecoder};
+    ///
+    /// let data = std::fs::read("scan.tiff").unwrap();
+    /// let mut decoder = TiffDecoder::new(ZCursor::new(&data));
+    /// decoder.decode_headers().unwrap();
+    /// let (width, height) = decoder.dimensions().unwrap();
+    /// let page = Region { x: 0, y: 0, width, height };
+    /// let mut session = decoder.scanline_output(page).unwrap();
+    /// // any number of rows will do, as long as there is room for one
+    /// const ROWS_AT_A_TIME: usize = 16;
+    /// let mut rows = vec![0; ROWS_AT_A_TIME * session.output_row_bytes()];
+    /// loop {
+    ///     let read = session.read_scanlines(&mut rows).unwrap();
+    ///     if read == 0 {
+    ///         break;
+    ///     }
+    ///     println!("{read} rows, up to {}", session.output_scanline());
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    /// Those of [`decode`](Self::decode) that are known before any row is.
+    pub fn scanline_output(
+        &mut self, region: Region
+    ) -> Result<ScanlineDecodeSession<'_, T>, TiffDecoderErrors> {
+        self.decode_headers()?;
+        let image = self.image.as_ref().ok_or(NOT_READ)?;
+        let depth = supported_depth(image)?;
+        let output = Output::Image(depth);
+        let plan = Plan::new(image, region, output, self.options.strict_mode())?;
+        let bytes = plan
+            .output_bytes()
+            .ok_or(TiffDecoderErrors::OverflowError("image size"))?;
+        Ok(ScanlineDecodeSession {
+            container: &mut self.container,
+            image,
+            row_bytes: bytes.checked_div(region.height).unwrap_or(0),
+            height: region.height,
+            scanline: 0,
+            bands: plan.bands(),
+            rows: 0..0,
+            in_parts: false,
+            progress: Progress::default(),
+            plan,
+            buffers: &mut self.row_buffers
+        })
+    }
+
     /// [`decode`](Self::decode) the selected page into `out`, which must have
     /// at least [`output_buffer_size`](Self::output_buffer_size) bytes. Samples
     /// of more than a byte are in native byte order.
@@ -542,10 +606,134 @@ fn run_parts<T: ZByteReaderTrait>(
         threads @ 2.. => run_threaded(container, image, parts, threads)?,
         _ => run_single(container, image, parts)?,
     };
-    if progress.tried && !progress.decoded {
-        return Err(TiffDecoderErrors::Corrupt("nothing could be decoded"));
+    progress.check()
+}
+
+/// Memory reused from one [`ScanlineDecodeSession`] to the next
+#[derive(Default)]
+struct RowBuffers {
+    strip:   StripReader,
+    scratch: Scratch,
+    /// Compressed strips or tiles of a band
+    data:    Vec<Vec<u8>>,
+    /// The pixels of a band that is decompressed whole
+    whole:   Vec<u8>
+}
+
+/// Reads the rows of a region of the selected page a few at a time, see
+/// [`TiffDecoder::scanline_output`]
+pub struct ScanlineDecodeSession<'a, T: ZByteReaderTrait> {
+    container: &'a mut Container<T>,
+    image:     &'a Image,
+    plan:      Plan<'a>,
+    buffers:   &'a mut RowBuffers,
+    row_bytes: usize,
+    height:    usize,
+    /// Rows that were read
+    scanline:  usize,
+    /// Bands that were not started yet
+    bands:     Range<usize>,
+    /// Rows of the started band that were not read yet, counted from the first
+    /// one that is in the region
+    rows:      Range<usize>,
+    /// These rows come from a strip that is decompressed along with them, and
+    /// not from a band that was decompressed whole
+    in_parts:  bool,
+    progress:  Progress
+}
+
+impl<T: ZByteReaderTrait> ScanlineDecodeSession<'_, T> {
+    /// Number of rows that were read
+    #[must_use]
+    pub const fn output_scanline(&self) -> usize {
+        self.scanline
     }
-    Ok(())
+
+    /// Bytes in one row
+    #[must_use]
+    pub const fn output_row_bytes(&self) -> usize {
+        self.row_bytes
+    }
+
+    /// Number of rows there are, the height of the region
+    #[must_use]
+    pub const fn output_height(&self) -> usize {
+        self.height
+    }
+
+    /// Read as many of the next rows as fit in `output`, one after the other
+    /// without padding. The samples are those of
+    /// [`decode_into`](TiffDecoder::decode_into).
+    ///
+    /// Returns how many rows were read, 0 if none are left or `output` is
+    /// empty.
+    ///
+    /// # Errors
+    /// [`TooSmallSize`](TiffDecoderErrors::TooSmallSize) if `output` is not
+    /// empty and smaller than a row. Nothing is read then, and the session can
+    /// go on with a larger one.
+    ///
+    /// Otherwise those of [`decode`](TiffDecoder::decode). If nothing could be
+    /// decoded that is known only with the last rows, and the error comes after
+    /// they were written to `output`. The session can't go on after such an
+    /// error.
+    pub fn read_scanlines(&mut self, output: &mut [u8]) -> Result<usize, TiffDecoderErrors> {
+        let RowBuffers {
+            strip,
+            scratch,
+            data,
+            whole
+        } = &mut *self.buffers;
+        let row_bytes = self.row_bytes;
+        if !output.is_empty() && output.len() < row_bytes {
+            return Err(TiffDecoderErrors::TooSmallSize(row_bytes, output.len()));
+        }
+        let wanted = output.len().checked_div(row_bytes).unwrap_or(0);
+        let mut read = 0;
+        while read < wanted {
+            if self.rows.is_empty() {
+                let Some(band) = self.bands.next() else {
+                    break;
+                };
+                let rows = self.plan.rows(band).len();
+                self.in_parts = self.plan.start_strip(band, strip);
+                if !self.in_parts {
+                    read_band(self.container, self.image, &self.plan, band, data)?;
+                    // right to the caller, if all rows of the band are asked for
+                    let fits = rows <= wanted - read;
+                    let out = if fits {
+                        &mut output[read * row_bytes..][..rows * row_bytes]
+                    } else {
+                        whole.resize(rows * row_bytes, 0);
+                        &mut whole[..]
+                    };
+                    let decoded = self.plan.decode_band(band, data, out, scratch)?;
+                    self.progress.merge(decoded);
+                    if fits {
+                        read += rows;
+                        continue;
+                    }
+                }
+                self.rows = 0..rows;
+            }
+            let count = self.rows.len().min(wanted - read);
+            let out = &mut output[read * row_bytes..][..count * row_bytes];
+            if self.in_parts {
+                let (written, stop) = strip.read(self.container, out)?;
+                let decoded = self.plan.finish_rows(written, stop, out, scratch)?;
+                self.progress.merge(decoded);
+            } else {
+                out.copy_from_slice(&whole[self.rows.start * row_bytes..][..out.len()]);
+            }
+            self.rows.start += count;
+            read += count;
+        }
+        self.scanline += read;
+        if read > 0 && self.scanline == self.height {
+            self.progress.check()?;
+        }
+        Ok(read)
+    }
 }
 
 #[cfg(not(feature = "std"))]

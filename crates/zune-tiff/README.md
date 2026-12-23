@@ -17,6 +17,7 @@ Part of the [zune-image](https://github.com/etemesi254/zune-image) family, and t
   numbers the file has, for elevations and other data.
 - Decodes to whole pixels or to a buffer for each component.
 - Decodes a part of an image, reading only the strips or tiles that are needed.
+- Decodes a few rows at a time, also from an image that is one large Deflate or uncompressed strip.
 - Reads every tag, including EXIF, GPS and GeoTIFF ones.
 - Accepts files with missing or wrong tags like libtiff does; strict mode reports them instead.
 - Encodes 8 to 64 bit samples with Deflate, LZW, PackBits or no compression, as TIFF or BigTIFF.
