@@ -35,5 +35,6 @@ debug = true
 [profile.dist]
 inherits = "release"
 lto = "thin"
-
+debug = false
+strip = "debuginfo"
 
