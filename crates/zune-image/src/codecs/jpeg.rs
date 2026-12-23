@@ -104,7 +104,7 @@ impl<T: ZByteReaderTrait> DecoderTrait for zune_jpeg::JpegDecoder<T> {
     }
 
     fn out_colorspace(&self) -> ColorSpace {
-        self.output_colorspace().unwrap()
+        self.output_colorspace().unwrap_or(ColorSpace::Unknown)
     }
 
     fn name(&self) -> &'static str {

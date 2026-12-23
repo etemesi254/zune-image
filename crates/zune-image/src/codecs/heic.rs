@@ -60,10 +60,11 @@ where
         Ok(image)
     }
     fn dimensions(&self) -> Option<(usize, usize)> {
-        Some((self.width().unwrap(), self.height().unwrap()))
+        // None until the headers are read, as the trait asks
+        Some((self.width()?, self.height()?))
     }
     fn out_colorspace(&self) -> ColorSpace {
-        self.colorspace().unwrap()
+        self.colorspace().unwrap_or(ColorSpace::Unknown)
     }
     fn name(&self) -> &'static str {
         "HEIF Decoder"
