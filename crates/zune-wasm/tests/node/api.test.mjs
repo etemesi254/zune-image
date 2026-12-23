@@ -252,8 +252,11 @@ describe("zune operations", () => {
   });
 
   test("roll wraps around", async () => {
-    const a = await raw(solid(4, 1, "black").composite([{ input: { create: { width: 1, height: 1, channels: 3, background: "white" } }, left: 0, top: 0 }]).roll(1, 0));
-    assert.deepEqual([...a.data].filter((_, i) => i % 3 === 0), [0, 255, 0, 0]);
+    const white = { create: { width: 1, height: 1, channels: 3, background: "white" } };
+    const { data, info: i } = await raw(solid(4, 1, "black").composite([{ input: white, left: 0, top: 0 }]).roll(1, 0));
+    // the red of each pixel, whatever the number of channels
+    const reds = [...data].filter((_, n) => n % i.channels === 0);
+    assert.deepEqual(reds, [0, 255, 0, 0]);
   });
 });
 
@@ -266,12 +269,21 @@ describe("drawing", () => {
     "C:\\Windows\\Fonts\\arial.ttf",
   ].find((file) => existsSync(file));
 
-  test("draw runs ImageMagick's drawing language in call order", async () => {
-    const { data, info: i } = await raw(solid(20, 10, "white").draw("fill red rectangle 0,0 4,9").flop());
-    assert.deepEqual([i.width, i.height], [20, 10]);
-    // drawn on the left, then flopped to the right
-    assert.deepEqual([...data.subarray(0, 3)], [255, 255, 255]);
-    assert.deepEqual([...data.subarray(19 * 3, 20 * 3)], [255, 0, 0]);
+  test("draw runs ImageMagick's drawing language, after sharp's steps", async () => {
+    const pixel = ({ data, info: i }, x) => [...data.subarray(x * i.channels, x * i.channels + 3)];
+    const red = "fill red rectangle 0,0 4,9";
+
+    // zune's own operations run in call order: drawn on the left, then rolled right
+    const rolled = await raw(solid(20, 10, "white").draw(red).roll(10, 0));
+    assert.deepEqual([rolled.info.width, rolled.info.height], [20, 10]);
+    assert.deepEqual(pixel(rolled, 0), [255, 255, 255]);
+    assert.deepEqual(pixel(rolled, 10), [255, 0, 0]);
+
+    // sharp's methods come first, whatever the order: flopped, then drawn on the left
+    const flopped = await raw(solid(20, 10, "white").draw(red).flop());
+    assert.deepEqual(pixel(flopped, 0), [255, 0, 0]);
+    assert.deepEqual(pixel(flopped, 19), [255, 255, 255]);
+
     await assert.rejects(solid(4, 4, "white").draw("fill red nonsense 1,1").toBuffer(), /nonsense/);
   });
 

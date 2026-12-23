@@ -1,16 +1,21 @@
 # zune-wasm
 
 Image processing in WebAssembly with the zune image libraries, through a
-chainable API modelled on [sharp](https://sharp.pixelplumbing.com/).
+chainable API modelled on [sharp](https://sharp.pixelplumbing.com/). On npm it is
+[`zune-image`](https://www.npmjs.com/package/zune-image):
+
+```sh
+npm install zune-image
+```
 
 It runs wherever WebAssembly does: browsers, Web Workers, Node, Deno and Bun.
 It has no native dependencies, so there are no install scripts and no
 per-platform binaries.
 
 ```js
-import init, { zune } from "zune-wasm";
+import init, { zune } from "zune-image";
 
-await init();
+await init(); // loads the WebAssembly; in Node it is already loaded and this does nothing
 
 const input = new Uint8Array(await (await fetch("photo.jpg")).arrayBuffer());
 const { data, info } = await zune(input)
@@ -27,6 +32,13 @@ so results are zune's own: close to sharp's, not identical to them.
 
 The [JavaScript guide](../../docs/usage/javascript.md) has examples of everything it does.
 
+The package has a build for the web and one for Node. `zune-image` picks the Node build
+in Node and Bun and the web build everywhere else; `zune-image/web` and
+`zune-image/node` pick one. `require("zune-image")` works in Node.
+
+The `zune-wasm` package on npm is an old version from 2024 with another API, and is no
+longer updated.
+
 ## Contents
 
 - [Building](#building)
@@ -40,8 +52,9 @@ The [JavaScript guide](../../docs/usage/javascript.md) has examples of everythin
 
 ## Building
 
-Build with [wasm-pack](https://rustwasm.github.io/wasm-pack/), choosing the
-target for where the package will run:
+To use it, `npm install zune-image` is enough. To build it yourself, use
+[wasm-pack](https://rustwasm.github.io/wasm-pack/), choosing the target for where the
+package will run:
 
 ```sh
 cd crates/zune-wasm
@@ -124,9 +137,12 @@ Using it:
 
 ### Browser
 
+A page without a bundler can load the package from a CDN, or the `web/` folder of
+`node_modules/zune-image` served with the page:
+
 ```html
 <script type="module">
-  import init, { zune } from "./pkg-web/zune_wasm.js";
+  import init, { zune } from "https://cdn.jsdelivr.net/npm/zune-image/web/zune_wasm.js";
 
   await init(); // fetches zune_wasm_bg.wasm next to the script
 
@@ -145,7 +161,7 @@ worker, `toBufferSync()` returns `{ data, info }` straight away.
 ### Node and Bun
 
 ```js
-const { zune } = require("./pkg-node/zune_wasm.js");
+const { zune } = require("zune-image"); // or: import { zune } from "zune-image";
 const { readFile, writeFile } = require("node:fs/promises");
 
 const input = await readFile("photo.jpg"); // a Buffer is a Uint8Array
@@ -166,14 +182,17 @@ const output = await zune(await Deno.readFile("photo.jpg")).greyscale().png().to
 
 ### Bundlers
 
-With the `bundler` build, import it and the bundler loads the WebAssembly:
+The npm package gives bundlers the web build. Call `init()`: webpack 5, Vite, Rollup and
+esbuild find the `.wasm` file through `new URL(..., import.meta.url)`.
 
 ```js
-import { zune } from "zune-wasm";
+import init, { zune } from "zune-image";
+
+await init();
 ```
 
-Vite needs [`vite-plugin-wasm`](https://github.com/Menci/vite-plugin-wasm).
-Alternatively, use the `web` build and call `init()`.
+With a build of your own for the `bundler` target, import it and the bundler loads the
+WebAssembly; Vite needs [`vite-plugin-wasm`](https://github.com/Menci/vite-plugin-wasm).
 
 ## API
 
