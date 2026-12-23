@@ -22,9 +22,9 @@ pub fn cmyk_to_rgb_u8(c_to_r: &mut [u8], m_to_g: &mut [u8], y_to_b: &mut [u8], k
         let k = *k;
         // use a fast u8 divider borrowed from stb
 
-        *c_r = blinn_8x8(c, k);
-        *m_g = blinn_8x8(m, k);
-        *y_b = blinn_8x8(y, k);
+        *c_r = blinn_8x8(255 - c, 255 - k);
+        *m_g = blinn_8x8(255 - m, 255 - k);
+        *y_b = blinn_8x8(255 - y, 255 - k);
     }
 }
 #[inline(always)]
@@ -43,10 +43,10 @@ fn rgb_to_cmyk_inner_u8(r: u8, g: u8, b: u8) -> [u8; 4] {
     mtmp = (mtmp - ktmp) * kmtp_inv;
     ytmp = (ytmp - ktmp) * kmtp_inv;
 
-    let c = (255.0 - ctmp * 255.0 + 0.5) as u8;
-    let m = (255.0 - mtmp * 255.0 + 0.5) as u8;
-    let y = (255.0 - ytmp * 255.0 + 0.5) as u8;
-    let k = (255.0 - ktmp * 255.0 + 0.5) as u8;
+    let c = (ctmp * 255.0 + 0.5) as u8;
+    let m = (mtmp * 255.0 + 0.5) as u8;
+    let y = (ytmp * 255.0 + 0.5) as u8;
+    let k = (ktmp * 255.0 + 0.5) as u8;
 
     out[0] = c;
     out[1] = m;

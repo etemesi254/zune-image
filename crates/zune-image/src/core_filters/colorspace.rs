@@ -17,6 +17,10 @@
 //! the library converts the image to an intermediate colorspace(most of the time this is RGB or RGBA)
 //! and then from the intermediate color converts it to the desired colorspace
 //!
+//! ## CMYK
+//! In a CMYK image 0 is no ink and the largest value full ink, at every bit depth and whatever
+//! the format it was read from stores
+//!
 use crate::prelude::*;
 use zune_core::bit_depth::BitType;
 use zune_core::colorspace::{ColorSpace, ALL_COLORSPACES};

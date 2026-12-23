@@ -252,8 +252,12 @@ impl DecoderTrait for JxlDecoder {
                     BitType::F32
                 );
                 // copy the channel as plannar
-                let c = chan.reinterpret_as_mut()?;
+                let c = chan.reinterpret_as_mut::<f32>()?;
                 c.copy_from_slice(channel.buf());
+                if color == ColorSpace::CMYK {
+                    // JPEG XL has 0 for full ink, images for no ink
+                    c.iter_mut().for_each(|v| *v = 1.0 - *v);
+                }
                 // then store it in frame_v
                 frame_v.push(chan);
             }

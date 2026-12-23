@@ -30,11 +30,20 @@ where
     T: ZByteReaderTrait
 {
     fn decode(&mut self) -> Result<Image, ImageErrors> {
-        let pixels = self.decode()?;
+        let mut pixels = self.decode()?;
 
         let depth = self.bit_depth().unwrap();
         let (width, height) = self.dimensions().unwrap();
         let colorspace = self.colorspace().unwrap();
+
+        if colorspace == ColorSpace::CMYK {
+            // PSDs have 0 for full ink, images for no ink
+            match &mut pixels {
+                DecodingResult::U8(data) => data.iter_mut().for_each(|v| *v = u8::MAX - *v),
+                DecodingResult::U16(data) => data.iter_mut().for_each(|v| *v = u16::MAX - *v),
+                _ => unreachable!()
+            }
+        }
 
         let mut image = match pixels {
             DecodingResult::U8(data) => Image::from_u8(&data, width, height, colorspace),

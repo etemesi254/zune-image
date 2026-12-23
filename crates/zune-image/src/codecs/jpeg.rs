@@ -82,11 +82,15 @@ impl<T: ZByteReaderTrait> DecoderTrait for zune_jpeg::JpegDecoder<T> {
             return Ok(image);
         }
 
-        let pixels = self
+        let mut pixels = self
             .decode()
             .map_err(<DecodeErrors as Into<ImageErrors>>::into)?;
 
         let colorspace = self.output_colorspace().unwrap();
+        if colorspace == ColorSpace::CMYK {
+            // JPEGs have 0 for full ink, images for no ink
+            pixels.iter_mut().for_each(|v| *v = 255 - *v);
+        }
         let (width, height) = self.output_dimensions().ok_or(DecodeErrors::FormatStatic(
             "JPEG packed output dimensions are unavailable"
         ))?;

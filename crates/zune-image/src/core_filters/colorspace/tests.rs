@@ -1,10 +1,12 @@
 #![cfg(test)]
 
 use nanorand::Rng;
+use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
 
 use crate::core_filters::colorspace::ColorspaceConv;
 use crate::image::Image;
+use crate::prelude::*;
 use crate::traits::OperationsTrait;
 
 #[test]
@@ -52,6 +54,122 @@ fn test_real_time_rgb_to_cmyk() {
     let new_img = Image::open(&actual_file).unwrap();
 
     assert!(new_img == im, "RGB to CYMK failed or diverged");
+}
+
+/// White, red, green, blue, black and brown
+const RGB_SWATCHES: [[u8; 3]; 6] = [
+    [255, 255, 255],
+    [255, 0, 0],
+    [0, 255, 0],
+    [0, 0, 255],
+    [0, 0, 0],
+    [150, 90, 40]
+];
+/// The same colors as inks, 0 is no ink and 255 full ink
+const CMYK_SWATCHES: [[u8; 4]; 6] = [
+    [0, 0, 0, 0],
+    [0, 255, 255, 0],
+    [255, 0, 255, 0],
+    [255, 255, 0, 0],
+    [0, 0, 0, 255],
+    [0, 102, 187, 105]
+];
+
+/// The pixels of an image 96 wide and 16 high, each color is a square
+fn swatches<const N: usize>(colors: [[u8; N]; 6]) -> Vec<u8> {
+    let row: Vec<u8> = colors.iter().flat_map(|color| color.repeat(16)).collect();
+    row.repeat(16)
+}
+
+fn to_eight_bits(mut image: Image, colorspace: ColorSpace) -> Vec<u8> {
+    image.convert_color(colorspace).unwrap();
+    image.convert_depth(BitDepth::Eight).unwrap();
+    image.flatten_to_u8().remove(0)
+}
+
+#[test]
+fn zero_is_no_ink_at_every_depth() {
+    let (rgb, cmyk) = (swatches(RGB_SWATCHES), swatches(CMYK_SWATCHES));
+    for depth in [BitDepth::Eight, BitDepth::Sixteen, BitDepth::Float32] {
+        for (from, pixels, to, expected) in [
+            (ColorSpace::CMYK, &cmyk, ColorSpace::RGB, &rgb),
+            (ColorSpace::RGB, &rgb, ColorSpace::CMYK, &cmyk)
+        ] {
+            let mut image = Image::from_u8(pixels, 96, 16, from);
+            image.convert_depth(depth).unwrap();
+            for (i, (a, b)) in to_eight_bits(image, to).iter().zip(expected).enumerate() {
+                assert!(
+                    a.abs_diff(*b) <= 1,
+                    "{depth:?} to {to:?}: sample {i} is {a}, not {b}"
+                );
+            }
+        }
+    }
+}
+
+/// JPEG, JPEG XL and PSD files have 0 for full ink, TIFF files for no ink. Images have one
+/// meaning for it, so converting or saving them must not turn the colors around
+#[test]
+#[cfg(feature = "all")]
+fn cmyk_files_keep_their_colors() {
+    use zune_core::bytestream::ZCursor;
+    use zune_core::options::{DecoderOptions, EncoderOptions};
+
+    use crate::codecs::ImageFormat;
+
+    let read = |data: Vec<u8>, jpeg_colorspace| {
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(jpeg_colorspace);
+        Image::read(ZCursor::new(data), options).unwrap()
+    };
+    let file = |name: &str| {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-images/");
+        std::fs::read(format!("{path}{name}")).unwrap()
+    };
+    let rgb_file = |name: &str| to_eight_bits(read(file(name), ColorSpace::RGB), ColorSpace::RGB);
+    // four channels of 96 by 16 without compression, one after the other
+    let psd = |bits: u8| {
+        let mut data = b"8BPS\0\x01\0\0\0\0\0\0\0\x04\0\0\0\x10\0\0\0\x60\0".to_vec();
+        data.extend([bits, 0, 4]);
+        data.extend([0; 14]);
+        for channel in 0..4 {
+            for pixel in swatches(CMYK_SWATCHES).chunks_exact(4) {
+                data.extend(vec![255 - pixel[channel]; usize::from(bits / 8)]);
+            }
+        }
+        data
+    };
+
+    for (name, data, expected) in [
+        ("tiff", file("tiff/cmyk.tif"), rgb_file("tiff/rgb_none.tif")),
+        ("jpeg", file("jpeg/cymk.jpg"), rgb_file("jpeg/cymk.jpg")),
+        ("jpeg xl", file("jxl/cmyk.jxl"), swatches(RGB_SWATCHES)),
+        ("8 bit psd", psd(8), swatches(RGB_SWATCHES)),
+        ("16 bit psd", psd(16), swatches(RGB_SWATCHES))
+    ] {
+        let check = |what: &str, image: Image| {
+            let pixels = to_eight_bits(image, ColorSpace::RGB);
+            assert_eq!(pixels.len(), expected.len(), "{name} {what}");
+            let sum: f64 = pixels
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                .sum();
+            let mean = sum / expected.len() as f64;
+            assert!(mean <= 1.0, "{name} {what}: the mean error is {mean}");
+        };
+        let image = read(data, ColorSpace::CMYK);
+        assert_eq!(image.colorspace(), ColorSpace::CMYK, "{name}");
+
+        let options = EncoderOptions::default().set_quality(100);
+        for format in [ImageFormat::TIFF, ImageFormat::JPEG] {
+            let saved = image.write_to_vec_with_options(format, options).unwrap();
+            check(
+                &format!("saved as {format:?}"),
+                read(saved, ColorSpace::RGB)
+            );
+        }
+        check("to RGB", image);
+    }
 }
 
 fn test_helper(im1: &Image, im2: &Image, im3: &Image, color: ColorSpace) {
