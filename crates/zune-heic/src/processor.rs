@@ -156,6 +156,7 @@ impl<T: ZByteReaderTrait> HeifDecoder<T> {
     /// Pass the coded pictures of `layout` to `callback` from
     /// [`num_threads`](zune_core::options::DecoderOptions::num_threads) threads.
     #[cfg(feature = "std")]
+    #[allow(dead_code)]
     pub(crate) fn process_hevc_samples_parallel<F>(
         &self, layout: &ImageLayout, callback: F
     ) -> Result<(), HeicErrors>
