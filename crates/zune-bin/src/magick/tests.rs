@@ -754,9 +754,13 @@ fn formats_match_imagemagick() {
                 .current_dir(&dir)
                 .output()
                 .unwrap();
-            let expected = String::from_utf8_lossy(&expected.stdout).replace(&*dir.to_string_lossy(), "");
+            // ImageMagick on Windows writes CRLF line endings; zune uses LF. Strip CR on
+            // both sides so the comparison is line-ending agnostic.
+            let expected = String::from_utf8_lossy(&expected.stdout)
+                .replace(&*dir.to_string_lossy(), "")
+                .replace('\r', "");
             let actual = info(&dir, &[file, "-format", &format]).unwrap_or_else(|e| e);
-            let actual = actual.replace(&format!("{}/", dir.display()), "");
+            let actual = actual.replace(&format!("{}/", dir.display()), "").replace('\r', "");
             if expected != actual {
                 failures.push(format!("{file} {format}\n  ImageMagick: {expected}\n  zune:        {actual}"));
             }
