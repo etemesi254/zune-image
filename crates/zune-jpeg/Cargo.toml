@@ -23,11 +23,12 @@ x86 = []
 neon = []
 std = ["zune-core/std"]
 scaled = []
+lossless = []
 # NOTE: portable_simd requires Rust 1.87+
 portable_simd = []
 arith = []
 log = ["zune-core/log"]
-default = ["x86", "neon", "std", "scaled"]
+default = ["x86", "neon", "std", "scaled", "lossless"]
 
 
 [dependencies]
@@ -43,3 +44,15 @@ required-features = ["scaled"]
 [[test]]
 name = "scaled"
 required-features = ["scaled"]
+
+[[test]]
+name = "lossless"
+required-features = ["lossless"]
+
+[[test]]
+name = "lossless_color"
+required-features = ["lossless"]
+
+[[test]]
+name = "lossless_raw"
+required-features = ["lossless"]

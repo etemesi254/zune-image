@@ -3578,16 +3578,21 @@ where
     fn ensure_supported_encoding(&self) -> Result<(), DecodeErrors> {
         let unsupported = match self.info.sof {
             SOFMarkers::LosslessHuffman => {
-                self.validate_lossless_encoding()?;
-                None
-            }
-            SOFMarkers::LosslessArithmetic => {
-                #[cfg(feature = "arith")]
+                #[cfg(feature = "lossless")]
                 {
                     self.validate_lossless_encoding()?;
                     None
                 }
-                #[cfg(not(feature = "arith"))]
+                #[cfg(not(feature = "lossless"))]
+                Some(UnsupportedSchemes::LosslessHuffman)
+            }
+            SOFMarkers::LosslessArithmetic => {
+                #[cfg(all(feature = "lossless", feature = "arith"))]
+                {
+                    self.validate_lossless_encoding()?;
+                    None
+                }
+                #[cfg(not(all(feature = "lossless", feature = "arith")))]
                 Some(UnsupportedSchemes::LosslessArithmetic)
             }
             _ => None
@@ -3995,7 +4000,14 @@ where
     ) -> Result<(), DecodeErrors> {
         if self.info.sof.is_lossless() {
             return match output {
+                #[cfg(feature = "lossless")]
                 McuDecodeOutput::Pixels(pixels) => self.decode_lossless(pixels),
+                #[cfg(not(feature = "lossless"))]
+                McuDecodeOutput::Pixels(_) => Err(DecodeErrors::Unsupported(if self.is_arithmetic {
+                    UnsupportedSchemes::LosslessArithmetic
+                } else {
+                    UnsupportedSchemes::LosslessHuffman
+                })),
                 #[cfg(feature = "scaled")]
                 McuDecodeOutput::Scaled(_) => Err(Self::LOSSLESS_SCALE_ERROR),
                 McuDecodeOutput::RawPlanes(_) | McuDecodeOutput::Scanlines(_) => {
@@ -4409,6 +4421,55 @@ mod scaled_disabled_tests {
         assert!(matches!(
             decoder.decode_into(&mut out),
             Err(DecodeErrors::FormatStatic(_))
+        ));
+    }
+}
+
+#[cfg(all(test, not(feature = "lossless")))]
+mod lossless_disabled_tests {
+    use zune_core::bytestream::ZCursor;
+
+    use crate::errors::{DecodeErrors, UnsupportedSchemes};
+    use crate::JpegDecoder;
+
+    #[test]
+    fn lossless_frames_return_unsupported_when_lossless_feature_is_disabled() {
+        let huffman =
+            include_bytes!("../../../test-images/jpeg/lossless/32x32x8_grayscale.jpg").as_slice();
+        let mut decoder = JpegDecoder::new(ZCursor::new(huffman));
+        decoder.decode_headers().unwrap();
+        assert_eq!(decoder.dimensions(), Some((32, 32)));
+        assert!(decoder.info().unwrap().sof.is_lossless());
+        let mut out = [0xA5_u8; 32 * 32 * 3];
+        assert!(matches!(
+            decoder.decode_into(&mut out),
+            Err(DecodeErrors::Unsupported(UnsupportedSchemes::LosslessHuffman))
+        ));
+        assert!(out.iter().all(|&byte| byte == 0xA5));
+        assert!(matches!(
+            JpegDecoder::new(ZCursor::new(huffman)).decode(),
+            Err(DecodeErrors::Unsupported(UnsupportedSchemes::LosslessHuffman))
+        ));
+
+        let arith =
+            include_bytes!("../../../test-images/jpeg/lossless/arith/32x32x8_grayscale.jpg")
+                .as_slice();
+        let mut decoder = JpegDecoder::new(ZCursor::new(arith));
+        decoder.decode_headers().unwrap();
+        assert_eq!(decoder.dimensions(), Some((32, 32)));
+        assert!(decoder.info().unwrap().sof.is_lossless());
+        assert!(matches!(
+            decoder.decode_into(&mut out),
+            Err(DecodeErrors::Unsupported(
+                UnsupportedSchemes::LosslessArithmetic
+            ))
+        ));
+        assert!(out.iter().all(|&byte| byte == 0xA5));
+        assert!(matches!(
+            JpegDecoder::new(ZCursor::new(arith)).decode(),
+            Err(DecodeErrors::Unsupported(
+                UnsupportedSchemes::LosslessArithmetic
+            ))
         ));
     }
 }

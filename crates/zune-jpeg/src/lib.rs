@@ -364,8 +364,9 @@ mod huffman_recovery_tests;
 mod idct;
 #[cfg(fuzzing)]
 pub mod idct;
+#[cfg(feature = "lossless")]
 mod lossless;
-#[cfg(feature = "arith")]
+#[cfg(all(feature = "lossless", feature = "arith"))]
 mod lossless_arith;
 mod marker;
 mod mcu;
