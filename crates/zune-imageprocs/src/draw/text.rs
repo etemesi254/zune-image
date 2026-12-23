@@ -98,6 +98,21 @@ impl core::fmt::Debug for Font {
     }
 }
 
+/// The text of a name record: UTF-16 for Unicode and Windows names, Mac Roman read as
+/// Latin-1 for the old Macintosh ones
+fn name_text(record: &ttf_parser::name::Name<'_>) -> Option<String> {
+    let text: String = if record.is_unicode() {
+        let units = record.name.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+        char::decode_utf16(units).collect::<Result<String, _>>().ok()?
+    } else if record.platform_id == ttf_parser::PlatformId::Macintosh && record.encoding_id == 0 {
+        record.name.iter().map(|&b| char::from(b)).collect()
+    } else {
+        return None;
+    };
+    let text = text.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 impl Font {
     /// Read a font. `index` picks one of a collection (`.ttc`), otherwise it is 0
     ///
@@ -111,6 +126,50 @@ impl Font {
 
     fn face(&self) -> Face<'_> {
         Face::parse(&self.data, self.index).expect("parsed in new()")
+    }
+
+    /// What the font says it is: its family, names, weight and style
+    #[must_use]
+    pub fn names(&self) -> fonts::FontNames {
+        use ttf_parser::name_id;
+
+        let face = self.face();
+        // English names first, then any other that can be read
+        let name = |ids: &[u16]| -> String {
+            let english = |n: &ttf_parser::name::Name<'_>| {
+                n.language_id == 0x409 || (n.platform_id == ttf_parser::PlatformId::Macintosh && n.language_id == 0)
+            };
+            for &id in ids {
+                let mut found = None;
+                for record in face.names() {
+                    if record.name_id != id {
+                        continue;
+                    }
+                    let Some(text) = name_text(&record) else { continue };
+                    if english(&record) {
+                        return text;
+                    }
+                    found.get_or_insert(text);
+                }
+                if let Some(text) = found {
+                    return text;
+                }
+            }
+            String::new()
+        };
+        let family = name(&[name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY]);
+        let full_name = name(&[name_id::FULL_NAME]);
+        // many oblique fonts only set the italic flag, and say Oblique in their style
+        let style = name(&[name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]).to_lowercase();
+        let oblique = face.is_oblique() || (face.is_italic() && style.contains("oblique"));
+        fonts::FontNames {
+            full_name: if full_name.is_empty() { family.clone() } else { full_name },
+            family,
+            postscript_name: name(&[name_id::POST_SCRIPT_NAME]),
+            weight: face.weight().to_number(),
+            italic: face.is_italic() && !oblique,
+            oblique,
+        }
     }
 
     /// The font's measurements at `size` pixels per em
