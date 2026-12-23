@@ -62,11 +62,13 @@ in order of importance
 
 ## Crate Features
 
-| feature | on  | Capabilities                                                                                |
-|---------|-----|---------------------------------------------------------------------------------------------|
-| `x86`   | yes | Enables `x86` specific instructions, specifically `avx` and `sse` for accelerated decoding. |
-| `std`   | yes | Enable linking to the `std` crate                                                           |
-| `arith` | no  | Enable decoding of images using arithmetic coding for coefficients                          |
+| feature    | on  | Capabilities                                                                                |
+|------------|-----|---------------------------------------------------------------------------------------------|
+| `x86`      | yes | Enables `x86` specific instructions, specifically `avx` and `sse` for accelerated decoding. |
+| `std`      | yes | Enable linking to the `std` crate                                                           |
+| `scaled`   | yes | Enable reduced-IDCT scaled decoding (`decode_scaled_into` and `JpegScale` options)          |
+| `lossless` | yes | Enable predictive lossless JPEG decoding (SOF3; SOF11 also requires `arith`)                |
+| `arith`    | no  | Enable decoding of images using arithmetic coding for coefficients                          |
 
 Note that the `x86` features are automatically disabled on platforms that aren't x86 during compile
 time hence there is no need to disable them explicitly if you are targeting such a platform.
@@ -152,8 +154,8 @@ cargo run -p zune-jpeg --example scaled_decode -- image.jpg 2 > image.rgb
 
 `decode()` and `decode_into()` support original predictive JPEG with 8-bit
 grayscale or three-component, full-resolution interleaved YCbCr or RGB. Huffman coding
-(SOF3) is always available; arithmetic coding (SOF11) requires the existing
-`arith` feature. This is not JPEG-LS or JPEG 2000.
+(SOF3) requires the default-enabled `lossless` feature; arithmetic coding (SOF11)
+requires both `lossless` and `arith`. This is not JPEG-LS or JPEG 2000.
 
 All seven predictors, point transforms 0 through 7, entropy byte stuffing and
 row-aligned restart intervals are supported. Each component has independent
