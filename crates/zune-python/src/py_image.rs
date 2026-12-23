@@ -31,6 +31,7 @@ use zune_image::traits::OperationsTrait;
 use zune_imageprocs::affine::AffineTransform as ZAffineTransform;
 use zune_imageprocs::append::Append;
 use zune_imageprocs::auto_orient::AutoOrient;
+use zune_imageprocs::bilateral_blur::BilateralBlur;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
 use zune_imageprocs::blend::Blend;
 use zune_imageprocs::blur::Blur;
@@ -42,6 +43,9 @@ use zune_imageprocs::composite::Composite;
 use zune_imageprocs::contrast::Contrast;
 use zune_imageprocs::convolve::Convolve;
 use zune_imageprocs::crop::Crop;
+use zune_imageprocs::despeckle::Despeckle;
+use zune_imageprocs::edge::{Edge, Emboss};
+use zune_imageprocs::equalize::Equalize;
 use zune_imageprocs::exposure::Exposure;
 use zune_imageprocs::flip::{Flip, FlipDirection as ZFlipDirection};
 use zune_imageprocs::fx::Fx;
@@ -49,17 +53,20 @@ use zune_imageprocs::gamma::Gamma;
 use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
+use zune_imageprocs::level::{AutoLevel, Level};
 use zune_imageprocs::median::MedianBlur;
 use zune_imageprocs::mirror::Mirror;
 use zune_imageprocs::pad::Pad;
 use zune_imageprocs::premul_alpha::PremultiplyAlpha;
 use zune_imageprocs::resize::{Resize, ResizeDimensions};
+use zune_imageprocs::roll::Roll;
 use zune_imageprocs::rotate::Rotate;
 use zune_imageprocs::scharr::Scharr;
 use zune_imageprocs::sharpen::Sharpen;
 use zune_imageprocs::smush::Smush;
 use zune_imageprocs::sobel::Sobel;
 use zune_imageprocs::spatial::SpatialOps;
+use zune_imageprocs::splice::{Chop, Splice};
 use zune_imageprocs::stretch_contrast::StretchContrast;
 use zune_imageprocs::threshold::Threshold;
 use zune_imageprocs::transfer_curve::TransferCurve;
@@ -843,6 +850,134 @@ impl Image {
     pub fn median_filter(&mut self, radius: usize, in_place: bool) -> PyResult<Option<Image>> {
         let filter = MedianBlur::new(radius);
         exec_filter(self, filter, in_place)
+    }
+
+    /// Make `black` black and `white` white, and stretch the values between them over the
+    /// whole range, with a gamma correction
+    ///
+    /// # Arguments
+    /// - black, white: The points, as fractions of the largest value: `0.1` is 10%
+    /// - gamma: `1.0` for none, above 1 lightens the middle values
+    /// - inverse: Do the opposite: black becomes `black` and white `white`, which lowers
+    ///   the contrast
+    #[pyo3(signature = (black, white, gamma = 1.0, inverse = false, in_place = false))]
+    pub fn level(
+        &mut self, black: f64, white: f64, gamma: f64, inverse: bool, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let level = if inverse {
+            Level::inverse(black, white, gamma)
+        } else {
+            Level::new(black, white, gamma)
+        };
+        exec_filter(self, level, in_place)
+    }
+
+    /// Stretch the darkest value to black and the lightest to white
+    ///
+    /// # Arguments
+    /// - per_channel: Stretch each channel on its own, which also removes a color cast.
+    ///   By default all channels are stretched together, so colors don't change.
+    #[pyo3(signature = (per_channel = false, in_place = false))]
+    pub fn auto_level(&mut self, per_channel: bool, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, AutoLevel::new().per_channel(per_channel), in_place)
+    }
+
+    /// Spread the values over the whole range, so each part of it is used by about as
+    /// many pixels (histogram equalization)
+    ///
+    /// # Arguments
+    /// - per_channel: Give each channel its own histogram. By default the histogram is of
+    ///   the brightness, which keeps colors close to what they were.
+    #[pyo3(signature = (per_channel = false, in_place = false))]
+    pub fn equalize(&mut self, per_channel: bool, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Equalize::new().per_channel(per_channel), in_place)
+    }
+
+    /// Find edges: every pixel becomes how much it differs from the surrounding pixels
+    ///
+    /// # Arguments
+    /// - radius: The window is `2 * ceil(radius) + 1` pixels wide, `0` picks 5
+    #[pyo3(signature = (radius = 1.0, in_place = false))]
+    pub fn edge(&mut self, radius: f64, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Edge::new(radius), in_place)
+    }
+
+    /// Make the image look raised, as if pressed into metal
+    ///
+    /// # Arguments
+    /// - radius: The kernel is `2 * ceil(radius) + 1` pixels wide, `0` picks one for `sigma`
+    /// - sigma: The standard deviation of the Gaussian, in pixels
+    #[pyo3(signature = (radius = 1.0, sigma = 1.0, in_place = false))]
+    pub fn emboss(&mut self, radius: f64, sigma: f64, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Emboss::new(radius, sigma), in_place)
+    }
+
+    /// Reduce speckle noise while keeping edges (Crimmins' hull algorithm)
+    #[pyo3(signature = (in_place = false))]
+    pub fn despeckle(&mut self, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Despeckle::new(), in_place)
+    }
+
+    /// Smooth flat areas and keep edges, comparing the brightness of whole pixels
+    ///
+    /// # Arguments
+    /// - width, height: The window in pixels; `height` defaults to `width`
+    /// - intensity_sigma: How different brightness may be, in 8 bit levels; the window's
+    ///   diagonal by default
+    /// - spatial_sigma: How far pixels count, in pixels; a quarter of the diagonal by
+    ///   default
+    #[pyo3(signature = (width, height = None, intensity_sigma = None, spatial_sigma = None, in_place = false))]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn bilateral_blur(
+        &mut self, width: usize, height: Option<usize>, intensity_sigma: Option<f64>,
+        spatial_sigma: Option<f64>, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let height = height.unwrap_or(width);
+        let diagonal = ((width * width + height * height) as f64).sqrt();
+        let blur = BilateralBlur::new(width, height).with_sigmas(
+            intensity_sigma.unwrap_or(diagonal),
+            spatial_sigma.unwrap_or(0.25 * diagonal)
+        );
+        exec_filter(self, blur, in_place)
+    }
+
+    /// Move the image and wrap it around: what moves out on one side comes back on the
+    /// other
+    ///
+    /// # Arguments
+    /// - x: Pixels to the right, negative to the left
+    /// - y: Pixels down, negative up
+    #[pyo3(signature = (x, y, in_place = false))]
+    pub fn roll(&mut self, x: i64, y: i64, in_place: bool) -> PyResult<Option<Image>> {
+        exec_filter(self, Roll::new(x, y), in_place)
+    }
+
+    /// Insert `width` columns at `x` and `height` rows at `y`, of one color
+    ///
+    /// # Arguments
+    /// - x, y: Where they start, limited to the image's size
+    /// - fill: One normalized value, or a normalized `(r, g, b)` or `(r, g, b, a)`
+    ///   tuple. White by default.
+    #[pyo3(signature = (width, height, x, y, fill = FillColor::Uniform(1.0), in_place = false))]
+    pub fn splice(
+        &mut self, width: usize, height: usize, x: usize, y: usize, fill: FillColor,
+        in_place: bool
+    ) -> PyResult<Option<Image>> {
+        let color = match fill {
+            FillColor::Uniform(v) => [v, v, v, 1.0],
+            other => other.rgba().unwrap_or([1.0; 4])
+        };
+        exec_filter(self, Splice::new(width, height, x, y).with_color(color), in_place)
+    }
+
+    /// Remove `width` columns starting at `x` and `height` rows starting at `y`
+    ///
+    /// Raises an error if nothing would be left, or `x` or `y` is past the image.
+    #[pyo3(signature = (width, height, x, y, in_place = false))]
+    pub fn chop(
+        &mut self, width: usize, height: usize, x: usize, y: usize, in_place: bool
+    ) -> PyResult<Option<Image>> {
+        exec_filter(self, Chop::new(width, height, x, y), in_place)
     }
 
     /// Whether the image has more than one frame
