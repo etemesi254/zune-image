@@ -115,7 +115,8 @@ jobs:
       matrix:
         target:
           - x86_64
-          - x86
+          # no 32-bit x86: its manylinux2014 container is CentOS 7, whose package mirrors
+          # are gone, so maturin-action can't install libatomic there
           - aarch64
           - armv7
           - s390x
@@ -129,12 +130,19 @@ jobs:
         with:
           python-version: "3.10"
 
+      # The numpy crate refuses free-threaded Python (3.13t, 3.14t) on 32-bit systems
+      # before 3.15, so armv7 gets the regular Pythons by name instead of every Python
+      # the container has
       - name: Build wheels (full matrix)
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: crates/zune-python
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: >-
+            --release --out dist
+            ${{ matrix.target == 'armv7'
+                && '-i python3.9 python3.10 python3.11 python3.12 python3.13 python3.14 python3.15'
+                || '--find-interpreter' }}
           sccache: "true"
           manylinux: auto
 
@@ -192,6 +200,7 @@ jobs:
             3.12
             3.13
             3.14
+            3.15
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -220,6 +229,7 @@ jobs:
             3.12
             3.13
             3.14
+            3.15
       - name: Build wheels (one universal2 wheel per Python, for Apple silicon and Intel)
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:

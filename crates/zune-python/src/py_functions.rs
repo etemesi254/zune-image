@@ -212,17 +212,14 @@ pub fn imread(py: Python<'_>, file: PathBuf) -> PyResult<Bound<'_, PyAny>> {
                             assert_eq!(a.len(), 0);
                             assert_eq!(c.len(), 0);
                             assert_eq!(b.len(), width * height * color.num_components() * 2);
-                            // set sample endianness to match platform
-                            #[cfg(target_endian = "little")]
-                            {
-                                let options = decoder.options().set_byte_endian(ByteEndian::LE);
-                                decoder.set_options(options);
-                            }
-                            #[cfg(target_endian = "big")]
-                            {
-                                let options = decoder.get_options().set_byte_endian(ByteEndian::BE);
-                                decoder.set_options(options);
-                            }
+                            // samples in the platform's byte order, as numpy expects
+                            let endian = if cfg!(target_endian = "big") {
+                                ByteEndian::BE
+                            } else {
+                                ByteEndian::LE
+                            };
+                            let options = decoder.options().set_byte_endian(endian);
+                            decoder.set_options(options);
 
                             decoder
                                 .decode_into(b)
