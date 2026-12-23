@@ -75,6 +75,7 @@ pub struct HeifDecoder<T> {
 /// How a coded image item is put together: a single HEVC picture, or a grid
 /// of them, plus its size and orientation.
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(crate) struct ImageLayout {
     /// The image item (`grid` or `hvc1`)
     pub item_id:  u32,

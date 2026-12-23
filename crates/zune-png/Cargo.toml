@@ -1,6 +1,6 @@
 [package]
 name = "zune-png"
-version = "0.5.3"
+version = "0.5.4"
 rust-version = "1.87.0"
 authors = ["caleb <etemesicaleb@gmail.com>"]
 edition = "2021"
@@ -23,8 +23,8 @@ default = ["sse", "std"]
 
 [dependencies]
 bytemuck = { version = "1.25.0", default-features = false }
-zune-core = { path = "../zune-core", version = "^0.5.4" }
-zune-inflate = { path = "../zune-inflate", version = "^0.2.55", default-features = false, features = ["zlib"] }
+zune-core = { path = "../zune-core", version = "^0.5.6" }
+zune-inflate = { path = "../zune-inflate", version = "^0.2.56", default-features = false, features = ["zlib"] }
 
 [dev-dependencies]
 nanorand = { version = "0.8.0", default-features = false, features = ["wyrand"] } # testing purposes.

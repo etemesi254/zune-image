@@ -1,6 +1,6 @@
 [package]
 name = "zune-imageprocs"
-version = "0.5.1"
+version = "0.5.2"
 rust-version = "1.87.0"
 edition = "2021"
 repository = "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-imageprocs"
@@ -13,7 +13,7 @@ description = "Common image processing routines for zune-image"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-zune-core = { path = "../zune-core", version = "^0.5.1" }
+zune-core = { path = "../zune-core", version = "^0.5.6" }
 kamadak-exif = { version = "0.6.1", optional = true }
 moxcms = { version = "0.9.2", optional = true }
 exmex = { version = "0.21.0", optional = true }

@@ -38,7 +38,7 @@ where
     }
 
     fn out_colorspace(&self) -> ColorSpace {
-        self.get_colorspace().unwrap()
+        self.get_colorspace().unwrap_or(ColorSpace::Unknown)
     }
 
     fn name(&self) -> &'static str {

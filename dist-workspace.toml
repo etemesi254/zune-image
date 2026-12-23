@@ -19,3 +19,7 @@ hosting = "github"
 install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = false
+
+# GitHub retired the macos-14 image that dist picks for Apple silicon by default
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"

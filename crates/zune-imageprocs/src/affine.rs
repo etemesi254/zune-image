@@ -6,6 +6,7 @@ use crate::prelude::*;
 use core::cmp::Ordering;
 
 use crate::premul_alpha::PremultiplyAlpha;
+use crate::utils::rgba_to_channels;
 use crate::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
 use zune_core::bit_depth::{BitDepth, BitType};
 use zune_core::colorspace::ColorCharacteristics;
@@ -194,9 +195,17 @@ impl AffineTransform {
     /// Apply the transform, filling the area outside the transformed image with
     /// `background`, one normalized (`0.0..=1.0`) value per channel of the image,
     /// in the order of its colorspace, alpha included.
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn execute_with_background_channels(
         &self, image: &mut Image, background: &[f32],
+    ) -> Result<(), ImageErrors> {
+        self.transform_image(image, background, false)
+    }
+
+    /// Apply the transform onto a canvas that fits the result, or with `keep_size`
+    /// onto one of the image's own size and place, as ImageMagick's `-distort` does
+    #[allow(clippy::too_many_lines)]
+    fn transform_image(
+        &self, image: &mut Image, background: &[f32], keep_size: bool,
     ) -> Result<(), ImageErrors> {
         if self.inverse().is_none() {
             warn!(
@@ -265,14 +274,22 @@ impl AffineTransform {
             .collect();
 
         let (w, h) = image.dimensions();
-        let (new_w, new_h) = get_affine_output_dimensions(w, h, self);
+        let (new_w, new_h) = if keep_size {
+            (w, h)
+        } else {
+            get_affine_output_dimensions(w, h, self)
+        };
         let depth = image.depth().bit_type();
         // Channel lengths are in bytes
         let pix_size = image.depth().size_of();
         let fill_for = |index: usize| fills.get(index).copied().unwrap_or(0.0);
         // checked above
         let inv = self.inverse().unwrap();
-        let (min_x, min_y) = canvas_origin(w, h, new_w, new_h, self);
+        let (min_x, min_y) = if keep_size {
+            (0.0, 0.0)
+        } else {
+            canvas_origin(w, h, new_w, new_h, self)
+        };
 
         for frame in image.frames_mut() {
             // the output frame, written strip by strip in parallel; each strip reads
@@ -367,6 +384,99 @@ impl OperationsTrait for AffineTransform {
 
     fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
         self.execute_with_background(image, 0.0)
+    }
+
+    fn supported_types(&self) -> &'static [BitType] {
+        &[BitType::F32, BitType::U16, BitType::U8]
+    }
+}
+
+/// An [`AffineTransform`] with a background color, onto a canvas that fits the
+/// result or that keeps the image's size
+///
+/// [`AffineTransform`] itself fills what the image doesn't cover with transparent
+/// black and makes the canvas as large as the transformed image. This fills it with
+/// a color, and [`keep_size`](Self::keep_size) keeps the canvas where the image was,
+/// so what moves out of it is cut off.
+///
+/// # Example
+/// Turn an image 30 degrees on a white background, keeping its size
+/// ```
+/// use zune_core::colorspace::ColorSpace;
+/// use zune_image::image::Image;
+/// use zune_image::traits::OperationsTrait;
+/// use zune_imageprocs::affine::{AffineDistort, AffineTransform};
+///
+/// let mut image = Image::fill(0_u8, ColorSpace::RGB, 40, 20);
+/// AffineDistort::new(AffineTransform::rotation(30.0))
+///     .with_background_rgba([1.0, 1.0, 1.0, 1.0])
+///     .keep_size(true)
+///     .execute(&mut image)?;
+/// assert_eq!(image.dimensions(), (40, 20));
+/// # Ok::<(), zune_image::errors::ImageErrors>(())
+/// ```
+///
+/// # ImageMagick
+/// Equivalent to ImageMagick's `-distort AffineProjection` with `-virtual-pixel
+/// Background`, and to `+distort` when the size isn't kept. The image is resampled
+/// bilinearly in linear light, ImageMagick uses an elliptical filter by default.
+#[derive(Debug, Clone, Copy)]
+pub struct AffineDistort {
+    transform: AffineTransform,
+    background: [f32; 4],
+    keep_size: bool,
+}
+
+impl AffineDistort {
+    /// A transform on a transparent black background, onto a canvas that fits it
+    #[must_use]
+    pub fn new(transform: AffineTransform) -> AffineDistort {
+        AffineDistort {
+            transform,
+            background: [0.0; 4],
+            keep_size: false,
+        }
+    }
+
+    /// Fill what the image doesn't cover with a color, normalized RGBA (each
+    /// component `0.0` to `1.0`). Grayscale images get its luminance, and images
+    /// without alpha ignore the alpha component.
+    #[must_use]
+    pub fn with_background_rgba(mut self, rgba: [f32; 4]) -> AffineDistort {
+        self.background = rgba;
+        self
+    }
+
+    /// Keep the image's size and place, instead of making the canvas as large as the
+    /// transformed image
+    #[must_use]
+    pub fn keep_size(mut self, keep_size: bool) -> AffineDistort {
+        self.keep_size = keep_size;
+        self
+    }
+}
+
+impl OperationsTrait for AffineDistort {
+    fn name(&self) -> &'static str {
+        "Affine Distort"
+    }
+
+    fn operation_color_values(&self) -> OperationColorValues {
+        OperationColorValues::Linear
+    }
+
+    fn channel_mask_support(&self) -> zune_image::traits::ChannelMaskSupport {
+        // moves whole pixels
+        zune_image::traits::ChannelMaskSupport::AllChannels
+    }
+
+    fn execute_impl(&self, image: &mut Image) -> Result<(), ImageErrors> {
+        let colorspace = image.colorspace();
+        // colorspaces without an RGB mapping get the background as one value
+        let background = rgba_to_channels(colorspace, self.background)
+            .unwrap_or_else(|_| vec![self.background[0]; colorspace.num_components()]);
+        self.transform
+            .transform_image(image, &background, self.keep_size)
     }
 
     fn supported_types(&self) -> &'static [BitType] {
@@ -1068,4 +1178,33 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn distort_keeps_the_size_and_fills() {
+        use zune_core::colorspace::ColorSpace;
+        let mut image = Image::fill(0_u8, ColorSpace::RGB, 20, 10);
+        // move 5 pixels right: the first 5 columns are the background
+        AffineDistort::new(AffineTransform::translation(5.0, 0.0))
+            .with_background_rgba([1.0, 0.0, 0.0, 1.0])
+            .keep_size(true)
+            .execute(&mut image)
+            .unwrap();
+        assert_eq!(image.dimensions(), (20, 10));
+        let pixels = image.flatten_to_u8();
+        let row = &pixels[0][..20 * 3];
+        assert_eq!(&row[..3], &[255, 0, 0]);
+        assert_eq!(&row[4 * 3..5 * 3], &[255, 0, 0]);
+        assert_eq!(&row[5 * 3..6 * 3], &[0, 0, 0]);
+        assert_eq!(&row[19 * 3..], &[0, 0, 0]);
+
+        // a gray image gets the luminance of the color
+        let mut gray = Image::fill(0_u8, ColorSpace::Luma, 20, 10);
+        AffineDistort::new(AffineTransform::rotation(30.0))
+            .with_background_rgba([1.0, 1.0, 1.0, 1.0])
+            .execute(&mut gray)
+            .unwrap();
+        assert!(gray.dimensions().0 > 20);
+        assert_eq!(gray.flatten_to_u8()[0][0], 255);
+    }
+
 }

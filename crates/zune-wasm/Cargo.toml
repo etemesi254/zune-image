@@ -1,7 +1,7 @@
 [package]
 name = "zune-wasm"
 description = "Image processing in WebAssembly with the API of sharp, built on the zune image libraries"
-version = "0.1.0"
+version = "0.5.3"
 rust-version = "1.87.0"
 authors = ["caleb <etemesicaleb@gmail.com>"]
 edition = "2021"
@@ -13,7 +13,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 log = ["zune-core/log"]
-default = ["console_error_panic_hook"]
+default = ["console_error_panic_hook", "draw"]
+# drawing: `draw` (ImageMagick's drawing language), `text`, `fromDrawing` and fonts. Adds
+# tiny-skia and ttf-parser to the module
+draw = ["zune-imageprocs/text"]
 # Run image operations on a pool of Web Workers through wasm-bindgen-rayon. Needs
 # a nightly toolchain with `-C target-feature=+atomics,+bulk-memory` and
 # `-Z build-std=panic_abort,std`, `--target web`, and a cross-origin isolated

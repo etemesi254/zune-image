@@ -11,6 +11,7 @@ use zune_imageprocs::affine::AffineTransform;
 use zune_imageprocs::append::Append;
 use zune_imageprocs::auto_orient::AutoOrient;
 use zune_imageprocs::average::AverageSequence;
+use zune_imageprocs::bilateral_blur::BilateralBlur;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
 use zune_imageprocs::blend::Blend;
 use zune_imageprocs::blur::Blur;
@@ -22,6 +23,9 @@ use zune_imageprocs::composite::Composite;
 use zune_imageprocs::contrast::Contrast;
 use zune_imageprocs::convolve::Convolve;
 use zune_imageprocs::crop::Crop;
+use zune_imageprocs::despeckle::Despeckle;
+use zune_imageprocs::edge::{Edge, Emboss};
+use zune_imageprocs::equalize::Equalize;
 use zune_imageprocs::exposure::Exposure;
 use zune_imageprocs::flip::{Flip, FlipDirection};
 use zune_imageprocs::fx::Fx;
@@ -29,17 +33,20 @@ use zune_imageprocs::gamma::Gamma;
 use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
+use zune_imageprocs::level::{AutoLevel, Level};
 use zune_imageprocs::median::MedianBlur;
 use zune_imageprocs::mirror::Mirror;
 use zune_imageprocs::pad::Pad;
 use zune_imageprocs::premul_alpha::PremultiplyAlpha;
 use zune_imageprocs::resize::Resize;
+use zune_imageprocs::roll::Roll;
 use zune_imageprocs::rotate::Rotate;
 use zune_imageprocs::scharr::Scharr;
 use zune_imageprocs::sharpen::Sharpen;
 use zune_imageprocs::smush::Smush;
 use zune_imageprocs::sobel::Sobel;
 use zune_imageprocs::spatial::SpatialOps;
+use zune_imageprocs::splice::{Chop, Splice};
 use zune_imageprocs::stretch_contrast::StretchContrast;
 use zune_imageprocs::threshold::Threshold;
 use zune_imageprocs::transfer_curve::TransferCurve;
@@ -812,4 +819,161 @@ pub extern "C" fn zil_imgproc_ssim(
 ) -> f32 {
     guard(status, || Ok(zune_imageprocs::ssim::ssim(image_ref(a)?, image_ref(b)?)?.1))
         .unwrap_or(f32::NAN)
+}
+
+/// Make `black` black and `white` white and stretch the values between them over the whole
+/// range, with a gamma correction (ImageMagick's `-level`)
+///
+/// \param image: Non-null image
+/// \param black: The black point, a fraction of the largest value (0.1 is 10%)
+/// \param white: The white point, a fraction of the largest value
+/// \param gamma: 1.0 for none, above 1.0 lightens the middle values
+/// \param inverse: Do the opposite (ImageMagick's `+level`): black becomes `black` and white
+/// becomes `white`, which lowers the contrast
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_level(
+    image: *mut ZImage, black: f64, white: f64, gamma: f64, inverse: bool, status: *mut ZStatus
+) {
+    let level = if inverse {
+        Level::inverse(black, white, gamma)
+    } else {
+        Level::new(black, white, gamma)
+    };
+    exec_imgproc(image, level, status);
+}
+
+/// Stretch the darkest value to black and the lightest to white (ImageMagick's `-auto-level`)
+///
+/// \param image: Non-null image
+/// \param per_channel: Stretch each channel on its own, which also removes a color cast.
+/// Otherwise all channels are stretched together and colors don't change.
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_auto_level(
+    image: *mut ZImage, per_channel: bool, status: *mut ZStatus
+) {
+    exec_imgproc(image, AutoLevel::new().per_channel(per_channel), status);
+}
+
+/// Histogram equalization (ImageMagick's `-equalize`)
+///
+/// \param image: Non-null image
+/// \param per_channel: Give each channel its own histogram. Otherwise the histogram is of the
+/// brightness, which keeps colors close to what they were.
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_equalize(image: *mut ZImage, per_channel: bool, status: *mut ZStatus) {
+    exec_imgproc(image, Equalize::new().per_channel(per_channel), status);
+}
+
+/// Find edges: every pixel becomes how much it differs from the surrounding pixels
+/// (ImageMagick's `-edge`)
+///
+/// \param image: Non-null image
+/// \param radius: The window is `2 * ceil(radius) + 1` pixels wide, 0 picks 5
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_edge(image: *mut ZImage, radius: f64, status: *mut ZStatus) {
+    exec_imgproc(image, Edge::new(radius), status);
+}
+
+/// Make the image look raised (ImageMagick's `-emboss`)
+///
+/// \param image: Non-null image
+/// \param radius: The kernel is `2 * ceil(radius) + 1` pixels wide, 0 picks one for `sigma`
+/// \param sigma: The standard deviation of the Gaussian, in pixels
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_emboss(
+    image: *mut ZImage, radius: f64, sigma: f64, status: *mut ZStatus
+) {
+    exec_imgproc(image, Emboss::new(radius, sigma), status);
+}
+
+/// Reduce speckle noise while keeping edges (ImageMagick's `-despeckle`)
+///
+/// \param image: Non-null image
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_despeckle(image: *mut ZImage, status: *mut ZStatus) {
+    exec_imgproc(image, Despeckle::new(), status);
+}
+
+/// Smooth flat areas and keep edges, comparing the brightness of whole pixels
+/// (ImageMagick's `-bilateral-blur`)
+///
+/// \param image: Non-null image
+/// \param width: The window's width in pixels
+/// \param height: The window's height in pixels
+/// \param intensity_sigma: How different brightness may be, in 8 bit levels. 0 or less picks
+/// the window's diagonal
+/// \param spatial_sigma: How far pixels count, in pixels. 0 or less picks a quarter of the
+/// window's diagonal
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_bilateral_blur(
+    image: *mut ZImage, width: usize, height: usize, intensity_sigma: f64, spatial_sigma: f64,
+    status: *mut ZStatus
+) {
+    let diagonal = ((width as f64).powi(2) + (height as f64).powi(2)).sqrt();
+    let pick = |v: f64, default: f64| if v > 0.0 { v } else { default };
+    let blur = BilateralBlur::new(width, height).with_sigmas(
+        pick(intensity_sigma, diagonal),
+        pick(spatial_sigma, 0.25 * diagonal)
+    );
+    exec_imgproc(image, blur, status);
+}
+
+/// Move the image and wrap it around: what moves out on one side comes back on the other
+/// (ImageMagick's `-roll`)
+///
+/// \param image: Non-null image
+/// \param x: Pixels to the right, negative to the left
+/// \param y: Pixels down, negative up
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_roll(image: *mut ZImage, x: i64, y: i64, status: *mut ZStatus) {
+    exec_imgproc(image, Roll::new(x, y), status);
+}
+
+/// Insert `width` columns at `x` and `height` rows at `y`, of one color
+/// (ImageMagick's `-splice`)
+///
+/// \param image: Non-null image
+/// \param width: Columns to insert
+/// \param height: Rows to insert
+/// \param x: Where the columns start, at most the image width
+/// \param y: Where the rows start, at most the image height
+/// \param fill: The color, 4 floats (red, green, blue, alpha) from 0.0 to 1.0. Null for white
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_splice(
+    image: *mut ZImage, width: usize, height: usize, x: usize, y: usize, fill: *const c_float,
+    status: *mut ZStatus
+) {
+    let fill = if fill.is_null() {
+        [1.0; 4]
+    } else {
+        color(fill)
+    };
+    exec_imgproc(image, Splice::new(width, height, x, y).with_color(fill), status);
+}
+
+/// Remove `width` columns starting at `x` and `height` rows starting at `y`
+/// (ImageMagick's `-chop`)
+///
+/// Fails if nothing would be left, or `x` or `y` is outside the image.
+///
+/// \param image: Non-null image
+/// \param width: Columns to remove
+/// \param height: Rows to remove
+/// \param x: The first column removed
+/// \param y: The first row removed
+/// \param status: Image operation reporter
+#[no_mangle]
+pub extern "C" fn zil_imgproc_chop(
+    image: *mut ZImage, width: usize, height: usize, x: usize, y: usize, status: *mut ZStatus
+) {
+    exec_imgproc(image, Chop::new(width, height, x, y), status);
 }

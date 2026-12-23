@@ -1,6 +1,6 @@
 [package]
 name = "zune-bmp"
-version = "0.5.2"
+version = "0.5.3"
 rust-version = "1.87.0"
 edition = "2021"
 authors = ["caleb <etemesicaleb@gmail.com>"]
@@ -20,4 +20,4 @@ std = ["zune-core/std"]
 rgb_inverse = []
 
 [dependencies]
-zune-core = { version = "^0.5.1", path = "../zune-core" }
+zune-core = { version = "^0.5.6", path = "../zune-core" }

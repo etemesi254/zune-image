@@ -18,14 +18,24 @@
 - [Metadata and color profiles](#metadata-and-color-profiles)
 - [Handle errors](#handle-errors)
 
-`zune-wasm` is WebAssembly, so it runs in browsers, Web Workers, Node, Deno and Bun with
+`zune-image` (the npm package of zune-wasm) is WebAssembly, so it runs in browsers, Web Workers, Node, Deno and Bun with
 nothing native to install. Its API follows [sharp](https://sharp.pixelplumbing.com/), with
 extra methods for what zune has and sharp doesn't.
 
 ## Install
 
-Build it with [Rust](https://rustup.rs) and
-[wasm-pack](https://rustwasm.github.io/wasm-pack/), for where it will run:
+```shell
+npm install zune-image
+```
+
+It has TypeScript declarations, and a build for Node and Bun and one for everywhere else;
+`zune-image` picks the right one. In browsers, Deno and bundlers call `await init()`
+before anything else, to load the WebAssembly. In Node it is loaded already and `init()`
+does nothing, so the same code runs in both. The `zune-wasm` package on npm is an old
+version with another API.
+
+To build it yourself, with [Rust](https://rustup.rs) and
+[wasm-pack](https://rustwasm.github.io/wasm-pack/):
 
 ```shell
 git clone https://github.com/etemesi254/zune-image
@@ -35,10 +45,6 @@ npm run build:node     # Node and Bun: pkg-node
 npm run build:bundler  # webpack, Vite, Rollup: pkg-bundler
 ```
 
-Each directory is an npm package with TypeScript declarations, for example
-`npm install ../zune-image/crates/zune-wasm/pkg-node`. The `zune-wasm` package on npm is an
-old version with another API.
-
 The [zune-wasm README](../../crates/zune-wasm/README.md) covers bundlers, Deno, and builds
 that use several threads.
 
@@ -47,7 +53,7 @@ that use several threads.
 In Node:
 
 ```js
-const { zune } = require("zune-wasm");
+const { zune } = require("zune-image");
 const { readFile, writeFile } = require("node:fs/promises");
 
 const photo = await readFile("photo.jpg");
@@ -66,7 +72,7 @@ In a browser, call `init()` once first:
 <input type="file" accept="image/*">
 <img alt="The resized image">
 <script type="module">
-  import init, { zune } from "./pkg-web/zune_wasm.js";
+  import init, { zune } from "https://cdn.jsdelivr.net/npm/zune-image/web/zune_wasm.js";
   await init();
 
   document.querySelector("input").addEventListener("change", async (event) => {
@@ -85,7 +91,7 @@ There are no file names or paths: bytes go in, and bytes come out. In the exampl
 a file, and these are imported:
 
 ```js
-const { zune, average, fromFrames } = require("zune-wasm");
+const { zune, average, fromFrames } = require("zune-image");
 ```
 
 ## How a pipeline runs
@@ -97,10 +103,12 @@ Methods only record what to do, and nothing runs until you ask for a result, suc
   fixed order, as in sharp. Calling one again replaces its settings. The
   [order](../../crates/zune-wasm/README.md#api) does not depend on the order of the calls.
 - **zune's own operations** run after those, in the order you call them, as often as you
-  call them: `append`, `average`, `bilateral`, `blend`, `boxBlur`, `brighten`,
-  `channelMask`, `colorMatrix`, `colorTransform`, `contrast`, `exposure`, `fx`, `haldClut`,
-  `iccTransform`, `mirror`, `premultiplyAlpha`, `scharr`, `smush`, `sobel`, `spatial`,
-  `stretchContrast`, `transferCurve`, `transpose` and `unpremultiplyAlpha`.
+  call them: `append`, `autoLevel`, `average`, `bilateral`, `bilateralBlur`, `blend`,
+  `boxBlur`, `brighten`, `channelMask`, `chop`, `colorMatrix`, `colorTransform`,
+  `contrast`, `despeckle`, `edge`, `emboss`, `equalize`, `exposure`, `fx`, `haldClut`,
+  `iccTransform`, `level`, `mirror`, `premultiplyAlpha`, `roll`, `scharr`, `smush`,
+  `sobel`, `spatial`, `splice`, `stretchContrast`, `transferCurve`, `transpose` and
+  `unpremultiplyAlpha`.
 
 To run steps in another order, make two pipelines, and give the result of one to the other:
 
@@ -313,6 +321,27 @@ const embossed = image.clone().convolve({
 
 The median, bilateral and spatial filters work on 8 and 16-bit images.
 
+### Ported from ImageMagick
+
+These give the same pixels as ImageMagick 7's options of the same name. They are zune's
+own operations, so they run in the order you call them.
+
+```js
+const leveled = image.clone().level(0.1, 0.9, 1.2); // black, white, gamma
+const washed = image.clone().level(0.2, 0.8, 1, true); // +level: less contrast
+const stretched = image.clone().autoLevel(); // autoLevel(true): each channel on its own
+const equalized = image.clone().equalize(); // of the brightness, or equalize(true)
+
+const edges = image.clone().edge(1); // radius
+const raised = image.clone().emboss(1, 1); // radius, sigma
+const clean = image.clone().despeckle();
+const smooth = image.clone().bilateralBlur(7); // window; also height and the two sigmas
+
+const rolled = image.clone().roll(100, -50); // wraps around
+const banded = image.clone().splice(0, 20, 0, 0, "red"); // 20 red rows on top
+const cut = image.clone().chop(0, 20, 0, 0); // and takes them away
+```
+
 ## Tone and color
 
 ```js
@@ -374,6 +403,28 @@ const similarity = await zune(photo).ssim(other); // 1 if they are identical
 ```
 
 `average` starts a new pipeline, like `zune`.
+
+## Draw
+
+Drawings use ImageMagick's language, as in `magick -draw`. Text needs a font given to
+`addFont`, as WebAssembly has no installed fonts.
+
+```js
+addFont(fontBytes); // a .ttf or .otf, as a Uint8Array or ArrayBuffer
+
+const marked = zune(photo)
+  .draw("fill none stroke red stroke-width 3 circle 100,100 100,60")
+  .text("© 2026", { gravity: "southeast", left: 10, top: 10, size: 20, fill: "white" });
+
+// an image of a drawing: of its viewbox, or of width and height
+const badge = fromDrawing("viewbox 0 0 120 40 fill teal roundrectangle 0,0 119,39 8,8 " +
+  "fill white font-size 18 text 14,26 'zune'");
+```
+
+`text` takes `font` (a name of an added font, or its family with `weight` and `style`),
+`size`, `fill`, `stroke`, `strokeWidth`, `background`, `align`, `letterSpacing` and
+`lineSpacing`. Without `gravity`, `left` and `top` are the start of the first baseline;
+with it, they are measured from that side or corner.
 
 ## Change only some channels
 

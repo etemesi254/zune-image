@@ -2,3 +2,5 @@
 /pkg
 /pkg-*
 /node_modules
+/scripts
+/examples

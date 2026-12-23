@@ -593,6 +593,388 @@ pub trait FilterExt: Sized {
     ///
     /// Returns `ImageErrors` if the underlying operation fails.
     fn median_blur(self, radius: usize) -> Result<Self, ImageErrors>;
+    /// Finds edges: every pixel becomes how much it differs from the surrounding pixels.
+    ///
+    /// Each pixel is replaced by its value times the number of its neighbours, minus the
+    /// sum of the neighbours, in a square window. Flat areas become black and edges
+    /// light. Outside the image, the edge pixels repeat. Each channel is changed on its
+    /// own.
+    ///
+    /// # Arguments
+    ///
+    /// * `radius` - The window is `2 * ceil(radius) + 1` pixels wide, so `1.0` is 3x3 and
+    ///   `2.0` is 5x5. `0.0` picks a 5x5 window.
+    ///
+    /// # Alpha
+    ///
+    /// Alpha is left alone, unless the channel mask names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window would be wider than 255 pixels, or the depth is
+    /// not supported.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// // a flat image has no edges
+    /// let image = Image::fill(200_u8, ColorSpace::RGB, 32, 32).edge(1.0)?;
+    /// assert!(image.flatten_to_u8()[0].iter().all(|&v| v == 0));
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-edge radius`. ImageMagick also finds the edges of
+    /// alpha, which makes an opaque image transparent; a channel mask that names alpha
+    /// does the same here. For images with transparency the colors differ, as
+    /// ImageMagick weighs them by alpha.
+    fn edge(self, radius: f64) -> Result<Self, ImageErrors>;
+    /// Makes the image look raised, as if it were pressed into metal.
+    ///
+    /// The image is convolved along the diagonal from the bottom left to the top right,
+    /// with weights from a Gaussian, and then equalized as [`equalize`](Self::equalize)
+    /// does. Strips of the image are done in parallel.
+    ///
+    /// # Arguments
+    ///
+    /// * `radius` - The kernel is `2 * ceil(radius) + 1` pixels wide. With `0.0`, it is as
+    ///   wide as `sigma` needs.
+    /// * `sigma` - The standard deviation of the Gaussian, in pixels. `1.0` is a good
+    ///   start.
+    ///
+    /// # Alpha
+    ///
+    /// Alpha is left alone, unless the channel mask names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the kernel would be wider than 255 pixels, or the image is not
+    /// RGB or grayscale.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::fill(90_u8, ColorSpace::RGB, 32, 32).emboss(1.0, 1.0)?;
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-emboss radius` or `-emboss radiusxsigma`, whose
+    /// sigma is `1.0` when it is left out. For images with transparency the colors
+    /// differ, as ImageMagick weighs them by alpha.
+    fn emboss(self, radius: f64, sigma: f64) -> Result<Self, ImageErrors>;
+    /// Spreads the values over the whole range, so that each part of it is used by about
+    /// as many pixels (histogram equalization).
+    ///
+    /// The histogram is of the brightness of the pixels (Rec. 709 luma of the values as
+    /// they are), and every channel is changed with it, which keeps the colors close to
+    /// what they were. Brightness below that of the darkest pixels becomes 0, and that of
+    /// the lightest the largest value. To give every channel its own histogram, use
+    /// [`Equalize::per_channel`](crate::equalize::Equalize::per_channel).
+    ///
+    /// # Alpha
+    ///
+    /// Alpha is left alone, unless the channel mask names it. It is then changed with the
+    /// same histogram.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is not RGB or grayscale, or the depth is not
+    /// supported.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::from_u8(&[10, 20, 30, 40], 4, 1, ColorSpace::Luma).equalize()?;
+    /// assert_eq!(image.flatten_to_u8()[0], [64, 128, 191, 255]);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-equalize`. With `-channel`, ImageMagick gives each
+    /// channel its own histogram, which is
+    /// [`Equalize::per_channel`](crate::equalize::Equalize::per_channel).
+    fn equalize(self) -> Result<Self, ImageErrors>;
+    /// Reduces speckle noise while keeping edges.
+    ///
+    /// Uses Crimmins' hull algorithm: single pixels that are lighter or darker than their
+    /// neighbours are moved towards them, one 8 bit level per step, in four directions.
+    /// Each channel is changed on its own. Outside the image counts as black, so the
+    /// pixels at the edges get a little darker.
+    ///
+    /// # Alpha
+    ///
+    /// Alpha is left alone, unless the channel mask names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the depth is not supported.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// // one light pixel in a gray image
+    /// let mut pixels = vec![100_u8; 9 * 9];
+    /// pixels[40] = 200;
+    /// let image = Image::from_u8(&pixels, 9, 9, ColorSpace::Luma).despeckle()?;
+    /// assert!(image.flatten_to_u8()[0][40] < 200);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-despeckle`.
+    fn despeckle(self) -> Result<Self, ImageErrors>;
+    /// Makes `black` black and `white` white, and stretches the values between them over
+    /// the whole range, with a gamma correction.
+    ///
+    /// Values below `black` become 0, and above `white` the largest value. Each value is
+    /// mapped as `((value - black) / (white - black)) ^ (1 / gamma)`, then rounded.
+    ///
+    /// For the opposite, which makes black `black` and white `white` and so lowers the
+    /// contrast, use [`Level::inverse`](crate::level::Level::inverse).
+    ///
+    /// # Arguments
+    ///
+    /// * `black` - The black point, as a fraction of the largest value: `0.1` is 10%,
+    ///   about 26 in an 8 bit image.
+    /// * `white` - The white point, as a fraction of the largest value.
+    /// * `gamma` - `1.0` for none. Above 1 lightens the middle values, below 1 darkens
+    ///   them.
+    ///
+    /// # Alpha
+    ///
+    /// Alpha is left alone, unless the channel mask names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a value is not a finite number, or the depth is not supported.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::from_u8(&[0, 25, 128, 230], 4, 1, ColorSpace::Luma)
+    ///     .level(0.1, 0.9, 1.0)?;
+    /// assert_eq!(image.flatten_to_u8()[0], [0, 0, 128, 255]);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-level black,white,gamma` with percentages:
+    /// `-level 10%,90%,1.2` is `level(0.1, 0.9, 1.2)`. `+level` is
+    /// [`Level::inverse`](crate::level::Level::inverse).
+    fn level(self, black: f64, white: f64, gamma: f64) -> Result<Self, ImageErrors>;
+    /// Stretches the image so that its darkest value becomes black and its lightest
+    /// white.
+    ///
+    /// The darkest and lightest values of all channels together are used, so the colors
+    /// don't change. To stretch each channel on its own, which also removes a color
+    /// cast, use [`AutoLevel::per_channel`](crate::level::AutoLevel::per_channel).
+    ///
+    /// # Alpha
+    ///
+    /// Alpha is left alone, and doesn't count, unless the channel mask names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the depth is not supported.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::from_u8(&[50, 100, 200], 3, 1, ColorSpace::Luma).auto_level()?;
+    /// assert_eq!(image.flatten_to_u8()[0], [0, 85, 255]);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-auto-level`. With `-channel`, ImageMagick stretches
+    /// each channel on its own, which is
+    /// [`AutoLevel::per_channel`](crate::level::AutoLevel::per_channel).
+    fn auto_level(self) -> Result<Self, ImageErrors>;
+    /// Smooths flat areas and keeps edges.
+    ///
+    /// Every pixel becomes a weighted average of the pixels in a `width` x `height`
+    /// window around it. A pixel counts more the nearer it is (a Gaussian of a quarter of
+    /// the window's diagonal, in pixels) and the closer its brightness is (a Gaussian of
+    /// the diagonal, in 8 bit levels). As the brightness of whole pixels is compared, all
+    /// channels are blurred the same way. Outside the image, the edge pixels repeat. To
+    /// choose the sigmas, use
+    /// [`BilateralBlur::with_sigmas`](crate::bilateral_blur::BilateralBlur::with_sigmas).
+    ///
+    /// Small windows are summed directly. Large ones, where that would cost more, are
+    /// approximated with layers of brightness that are blurred separably, so the cost
+    /// grows with `width + height` rather than `width * height`. See
+    /// [`BilateralBlur`](crate::bilateral_blur::BilateralBlur).
+    ///
+    /// This is a different filter from [`bilateral_filter`](Self::bilateral_filter),
+    /// which compares each channel on its own in a round window.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - The width of the window in pixels, `0` is the same as `1`.
+    /// * `height` - The height of the window in pixels.
+    ///
+    /// # Alpha
+    ///
+    /// Alpha doesn't change the weights, and is left alone unless the channel mask names
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the window is larger than 255x255, or the image is not RGB or
+    /// grayscale.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::fill(120_u8, ColorSpace::RGB, 32, 32).bilateral_blur(5, 5)?;
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-bilateral-blur widthxheight`. Its
+    /// `+intensity-sigma+spatial-sigma` are
+    /// [`BilateralBlur::with_sigmas`](crate::bilateral_blur::BilateralBlur::with_sigmas).
+    /// ImageMagick weighs colors by alpha, which makes them lighter next to transparent
+    /// pixels.
+    fn bilateral_blur(self, width: usize, height: usize) -> Result<Self, ImageErrors>;
+    /// Moves the image and wraps it around: what moves out on one side comes back in on
+    /// the other.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - Pixels to move to the right, negative to the left.
+    /// * `y` - Pixels to move down, negative up.
+    ///
+    /// Moving by the width or height, or a multiple of it, changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the depth is not supported.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::from_u8(&[1, 2, 3], 3, 1, ColorSpace::Luma).roll(1, 0)?;
+    /// assert_eq!(image.flatten_to_u8()[0], [3, 1, 2]);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-roll +x+y`.
+    fn roll(self, x: i64, y: i64) -> Result<Self, ImageErrors>;
+    /// Inserts columns and rows of one color.
+    ///
+    /// The image becomes `width` wider and `height` higher. The new columns start at `x`
+    /// and the new rows at `y`; what was there moves right and down.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - How many columns to insert, `0` for none.
+    /// * `height` - How many rows to insert, `0` for none.
+    /// * `x`, `y` - Where they start. They are limited to the image's size, so a large
+    ///   value adds them at the right or bottom edge.
+    /// * `color` - Red, green, blue and alpha, from 0 to 1. Alpha is ignored for images
+    ///   without it, and grayscale images get the color's brightness, so convert them to
+    ///   RGB first for a color.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image would be too large, or is not RGB or grayscale.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// // a black column between the two pixels
+    /// let image = Image::from_u8(&[1, 2], 2, 1, ColorSpace::Luma)
+    ///     .splice(1, 0, 1, 0, [0.0, 0.0, 0.0, 1.0])?;
+    /// assert_eq!(image.flatten_to_u8()[0], [1, 0, 2]);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-splice widthxheight+x+y` with `-background color`,
+    /// without `-gravity`.
+    fn splice(
+        self, width: usize, height: usize, x: usize, y: usize, color: [f32; 4],
+    ) -> Result<Self, ImageErrors>;
+    /// Removes columns and rows: `width` columns starting at `x`, and `height` rows
+    /// starting at `y`. The rest moves together.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - How many columns to remove, `0` for none. Columns past the right edge
+    ///   are not counted.
+    /// * `height` - How many rows to remove, `0` for none. Rows past the bottom are not
+    ///   counted.
+    /// * `x`, `y` - Where they start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `x` or `y` is past the image, or nothing would be left.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use zune_core::colorspace::ColorSpace;
+    /// use zune_image::image::Image;
+    /// use zune_imageprocs::FilterExt;
+    ///
+    /// let image = Image::from_u8(&[1, 2, 3], 3, 1, ColorSpace::Luma).chop(1, 0, 1, 0)?;
+    /// assert_eq!(image.flatten_to_u8()[0], [1, 3]);
+    /// # Ok::<(), zune_image::errors::ImageErrors>(())
+    /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-chop widthxheight+x+y` without `-gravity`.
+    /// ImageMagick warns and leaves the image as it is where this returns an error.
+    fn chop(self, width: usize, height: usize, x: usize, y: usize) -> Result<Self, ImageErrors>;
     /// Mirrors the image along a central axis.
     ///
     /// This creates perfect symmetry by duplicating one half of the image and
@@ -1171,8 +1553,9 @@ pub trait FilterExt: Sized {
         style: crate::draw::Style,
     ) -> Result<Self, ImageErrors>;
 
-    /// Runs a drawing in ImageMagick's language, as its `-draw` does. See
-    /// [`mvg`](crate::draw::mvg).
+    /// Runs a drawing in the MVG language: settings such as `fill red`, and shapes, paths
+    /// and text such as `circle 32,32 32,8`. See [`mvg`](crate::draw::mvg) for the
+    /// language.
     ///
     /// # Errors
     ///
@@ -1188,6 +1571,10 @@ pub trait FilterExt: Sized {
     ///     .draw_mvg("fill none stroke navy stroke-width 3 path 'M 8,50 Q 32,0 56,50'")?;
     /// # Ok::<(), zune_image::errors::ImageErrors>(())
     /// ```
+    ///
+    /// # ImageMagick
+    ///
+    /// Equivalent to ImageMagick's `-draw`, except that a drawing can't load images.
     #[cfg(feature = "text")]
     fn draw_mvg(self, drawing: &str) -> Result<Self, ImageErrors>;
 }
@@ -1280,6 +1667,38 @@ impl FilterExt for Image {
     }
     fn median_blur(self, radius: usize) -> Result<Self, ImageErrors> {
         apply_op(self, crate::median::MedianBlur::new(radius))
+    }
+    fn edge(self, radius: f64) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::edge::Edge::new(radius))
+    }
+    fn emboss(self, radius: f64, sigma: f64) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::edge::Emboss::new(radius, sigma))
+    }
+    fn equalize(self) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::equalize::Equalize::new())
+    }
+    fn despeckle(self) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::despeckle::Despeckle::new())
+    }
+    fn level(self, black: f64, white: f64, gamma: f64) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::level::Level::new(black, white, gamma))
+    }
+    fn auto_level(self) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::level::AutoLevel::new())
+    }
+    fn bilateral_blur(self, width: usize, height: usize) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::bilateral_blur::BilateralBlur::new(width, height))
+    }
+    fn roll(self, x: i64, y: i64) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::roll::Roll::new(x, y))
+    }
+    fn splice(
+        self, width: usize, height: usize, x: usize, y: usize, color: [f32; 4],
+    ) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::splice::Splice::new(width, height, x, y).with_color(color))
+    }
+    fn chop(self, width: usize, height: usize, x: usize, y: usize) -> Result<Self, ImageErrors> {
+        apply_op(self, crate::splice::Chop::new(width, height, x, y))
     }
     fn mirror(self, mode: MirrorMode) -> Result<Self, ImageErrors> {
         apply_op(self, crate::mirror::Mirror::new(mode))
@@ -1437,6 +1856,16 @@ mod tests {
             .transfer_curve(TransferFunction::Srgb, ConversionType::LinearToGamma)?
             .invert()?
             .median_blur(1)?
+            .edge(1.0)?
+            .emboss(1.0, 1.0)?
+            .equalize()?
+            .despeckle()?
+            .level(0.1, 0.9, 1.2)?
+            .auto_level()?
+            .bilateral_blur(3, 3)?
+            .roll(3, -2)?
+            .splice(2, 1, 1, 1, [1.0, 0.0, 0.0, 1.0])?
+            .chop(2, 1, 1, 1)?
             .mirror(MirrorMode::North)?
             .premultiply_alpha(AlphaState::PreMultiplied)?
             .premultiply_alpha(AlphaState::NonPreMultiplied)?

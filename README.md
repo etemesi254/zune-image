@@ -3,6 +3,9 @@
 A family of fast, safe image codecs and image processing routines in Rust, with a
 command line tool and bindings for Python, C and JavaScript (WebAssembly).
 
+Guides, API references, benchmarks and a playground that runs in your browser are at
+**[zune-image.com](https://zune-image.com)**.
+
 The crates aim for the following, in order of priority:
 - **Correctness:** same or similar output to already established decoders
 - **Performance:** on par with or better than the reference libraries. For example,
@@ -241,13 +244,14 @@ and [Examples.md](Examples.md) for more uses.
 - **Python:** [zune-python](crates/zune-python) provides the `zil` module, with
   `numpy` arrays in and out and type stubs for editors.
 - **C:** [zune-capi](crates/zune-capi), with the header in `include/zil.h`.
-- **JavaScript and TypeScript:** [zune-wasm](crates/zune-wasm) runs in browsers,
+- **JavaScript and TypeScript:** [zune-wasm](crates/zune-wasm), on npm as
+  [`zune-image`](https://www.npmjs.com/package/zune-image), runs in browsers,
   Web Workers, Node, Deno and Bun, with no native dependencies. Its chainable API
   follows [sharp](https://sharp.pixelplumbing.com/), so sharp's documentation carries
   over, while the work is done by zune's own codecs and operations:
 
   ```js
-  import init, { zune } from "zune-wasm";
+  import init, { zune } from "zune-image";
 
   await init();
   const output = await zune(input).resize(320, 240).rotate(90).webp().toBuffer();

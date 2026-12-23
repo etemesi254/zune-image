@@ -2,43 +2,55 @@ name: Build zune-image with single features.
 
 env:
   CARGO_TERM_COLOR: always
+
 on:
   push:
-    branches: [ "main","dev" ]
+    branches: [ "main", "dev" ]
     paths:
       - 'crates/zune-image/**'
+      - '.github/workflows/image_features.yml'
   pull_request:
-    branches: [ "main" ,"dev" ]
+    branches: [ "main", "dev" ]
     paths:
       - 'crates/zune-image/**'
+      - '.github/workflows/image_features.yml'
   schedule:
     - cron: '0 0 * * *'
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-image:
-    strategy:
-      matrix:
-        features: [ "image_formats", "serde-support", "metadata", "threads", "simd", "log","jpeg", "ppm", "png", "psd", "farbfeld", "qoi", "jpeg-xl", "hdr", "bmp" ]
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
-      - name: Check independent feature build Basics
-        uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: -p zune-image --no-default-features -F ${{ matrix.features }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check independent features in zune-image
+        shell: bash
+        run: |
+          set -euo pipefail
+          for feature in image_formats serde-support metadata threads simd log jpeg ppm png psd farbfeld qoi jpeg-xl hdr bmp; do
+            echo "::group::zune-image (-F ${feature})"
+            cargo build -p zune-image --no-default-features -F "${feature}"
+            echo "::endgroup::"
+          done
 
   build-imageprocs:
-    strategy:
-      matrix:
-        features: [ "avx2","sse2","sse3","sse41","log","exif","threads" ]
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
       - name: Check independent features in zune-imageprocs
-        uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: -p zune-imageprocs --no-default-features -F ${{ matrix.features }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for feature in avx2 sse2 sse3 sse41 log exif threads; do
+            echo "::group::zune-imageprocs (-F ${feature})"
+            cargo build -p zune-imageprocs --no-default-features -F "${feature}"
+            echo "::endgroup::"
+          done

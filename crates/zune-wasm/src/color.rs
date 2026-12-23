@@ -19,7 +19,6 @@ pub struct Rgba(pub [f32; 4]);
 
 impl Rgba {
     pub const BLACK: Rgba = Rgba([0.0, 0.0, 0.0, 1.0]);
-    #[allow(dead_code)]
     pub const WHITE: Rgba = Rgba([1.0, 1.0, 1.0, 1.0]);
 
     pub fn red(&self) -> f32 {

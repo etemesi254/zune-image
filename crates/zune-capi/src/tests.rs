@@ -249,3 +249,36 @@ fn animations_round_trip() {
         zil_zimg_free(image);
     }
 }
+
+#[test]
+fn levels_and_geometry() {
+    let status = Status::new();
+    let image = zil_zimg_fill(100.0, 6, 4, ZImageColorspace::ZilRGB, ZImageDepth::ZilU8);
+    zil_imgproc_level(image, 0.2, 0.8, 1.0, false, status.0);
+    status.ok();
+    // (100 - 51) / (204 - 51) of 255
+    assert_eq!(pixels(image)[0], 82);
+    zil_imgproc_level(image, 0.0, 1.0, 1.0, true, status.0);
+    zil_imgproc_auto_level(image, true, status.0);
+    zil_imgproc_equalize(image, false, status.0);
+    zil_imgproc_edge(image, 1.0, status.0);
+    zil_imgproc_emboss(image, 1.0, 1.0, status.0);
+    zil_imgproc_despeckle(image, status.0);
+    zil_imgproc_bilateral_blur(image, 3, 3, 0.0, 0.0, status.0);
+    zil_imgproc_roll(image, -1, 2, status.0);
+    status.ok();
+    assert_eq!(size(image), (6, 4));
+
+    let red = [1.0_f32, 0.0, 0.0, 1.0];
+    zil_imgproc_splice(image, 2, 1, 1, 0, red.as_ptr(), status.0);
+    status.ok();
+    assert_eq!(size(image), (8, 5));
+    assert_eq!(pixels(image)[..6][3..], [255, 0, 0]);
+    zil_imgproc_chop(image, 2, 1, 1, 0, status.0);
+    status.ok();
+    assert_eq!(size(image), (6, 4));
+
+    zil_imgproc_chop(image, 6, 0, 0, 0, status.0);
+    status.failed();
+    zil_zimg_free(image);
+}

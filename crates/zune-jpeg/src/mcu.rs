@@ -162,6 +162,7 @@ struct McuWidthContext<'a, B: BitStream> {
     progressive:    &'a mut [Vec<i32>; MAX_COMPONENTS],
     // True when decoding the final data-unit row of the current scan.
     is_last_row:    bool,
+    #[cfg(feature = "scaled")]
     scaled:        Option<&'a mut crate::scaled::ScaledOutput>
 }
 
@@ -616,6 +617,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         stream: &mut stream,
                         progressive: &mut *progressive_mcus,
                         is_last_row: i + 1 >= scan_mcu_height,
+                        #[cfg(feature = "scaled")]
                         scaled: match output {
                             McuDecodeOutput::Scaled(scaled) => Some(&mut **scaled),
                             _ => None,
@@ -715,6 +717,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     self.copy_raw_planes_for_mcu_stripe(i, raw_planes)?;
                                 }
                                 McuDecodeOutput::Scanlines(_) => return Err(e),
+                                #[cfg(feature = "scaled")]
                                 McuDecodeOutput::Scaled(_) => {},
                             }
                         } else {
@@ -828,6 +831,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     }
 
                     match output {
+                        #[cfg(feature = "scaled")]
                         McuDecodeOutput::Scaled(_) => {},
                         McuDecodeOutput::Pixels(pixels) => {
                             let output_stride =
@@ -1362,8 +1366,15 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             DecodeErrors::FormatStatic("Component buffer too small")
                         )?;
                         coefficients.copy_from_slice(source);
+                        #[cfg(feature = "scaled")]
                         if let McuDecodeOutput::Scaled(scaled) = output {
-                            scaled.write_block(position, col, i * blocks_high + row, &coefficients)?;
+                            scaled.write_block(
+                                position,
+                                col,
+                                i * blocks_high + row,
+                                &mut coefficients,
+                                64
+                            )?;
                             continue;
                         }
                         let offset = row * 8 * component.width_stride + col * 8;
@@ -1378,6 +1389,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
             // process that whole stripe of MCUs
             match output {
+                #[cfg(feature = "scaled")]
                 McuDecodeOutput::Scaled(_) => {},
                 McuDecodeOutput::Pixels(pixels) => self.post_process(
                     pixels,
@@ -1427,6 +1439,24 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         &mut self, context: &mut McuWidthContext<'_, B>
     ) -> Result<McuContinuation, DecodeErrors> {
         let is_one_by_one = self.num_scans == 1 || !self.scan_subsampled;
+
+        #[cfg(feature = "scaled")]
+        if !PROGRESSIVE && B::marker_ends_data() {
+            if let Some(scaled) = context.scaled.as_deref_mut() {
+                if let Some(result) = self.try_decode_mcu_width_scaled_fast::<B>(
+                    context.stream,
+                    context.tmp,
+                    scaled,
+                    context.mcu_width,
+                    context.mcu_row,
+                    context.start_col,
+                    context.is_last_row,
+                    !is_one_by_one
+                ) {
+                    return result;
+                }
+            }
+        }
 
         // The definition of MCU depends on the sampling factor of involved scans. When components
         // have different factors then each Minimal-Coding-Unit is the least common multiple such
@@ -1503,6 +1533,11 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             mcu_width
         };
 
+        #[cfg(feature = "scaled")]
+        let is_scaled = context.scaled.is_some();
+        #[cfg(not(feature = "scaled"))]
+        let is_scaled = false;
+
         // Fast flat-loop path for the common baseline Huffman case: no restart
         // markers in this row, no DNL pending, not multi-SOS progressive, not
         // scaled, and every scan component is needed. Precomputing the flat
@@ -1513,7 +1548,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             && self.pending_dnl_height.is_none()
             && self.restart_interval == 0
             && self.todo > scan_du_width.saturating_sub(start_col)
-            && context.scaled.is_none()
+            && !is_scaled
             && blocks_in_mcu <= 10
             && z_scans.iter().all(|&k| self.components[k].needed)
         {
@@ -1737,7 +1772,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             stream.begin_mcu();
             if !PROGRESSIVE
                 && !self.dnl_image
-                && context.scaled.is_none()
+                && !is_scaled
                 && stream.remaining_mcus_are_neutral()
             {
                 for &component in z_scans {
@@ -1883,8 +1918,9 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                                     !stream.consumed_marker_padding() && !stream.consumed_past_end();
                                 continue;
                             }
+                            #[cfg(feature = "scaled")]
                             if let Some(scaled) = context.scaled.as_deref_mut() {
-                                scaled.write_block(k, block_x, block_y, tmp)?;
+                                scaled.write_block(k, block_x, block_y, tmp, len)?;
                                 continue;
                             }
 
@@ -2024,6 +2060,187 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
 
         self.check_stream_marker_after_mcu_width(stream, is_last_row, mcu_row)
+    }
+
+    #[cfg(feature = "scaled")]
+    #[allow(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    #[inline(never)]
+    fn try_decode_mcu_width_scaled_fast<B: BitStream>(
+        &mut self, stream: &mut B, tmp: &mut [i32; 64], scaled: &mut crate::scaled::ScaledOutput,
+        mcu_width: usize, mcu_row: usize, start_col: usize, is_last_row: bool, sampled: bool
+    ) -> Option<Result<McuContinuation, DecodeErrors>> {
+        let z_order = self.z_order;
+        let z_scans = &z_order[..usize::from(self.num_scans)];
+        let blocks_in_mcu: usize = z_scans
+            .iter()
+            .map(|&index| {
+                if sampled {
+                    self.components[index].horizontal_sample
+                        * self.components[index].vertical_sample
+                } else {
+                    1
+                }
+            })
+            .sum();
+        let scan_du_width = if self.num_scans == 1 {
+            let k = z_scans[0];
+            let comp = &self.components[k];
+            (self.info.width as usize * comp.horizontal_sample).div_ceil(self.h_max * 8)
+        } else {
+            mcu_width
+        };
+        if !(self.pending_dnl_height.is_none()
+            && self.restart_interval == 0
+            && self.todo > scan_du_width.saturating_sub(start_col)
+            && blocks_in_mcu <= 10
+            && z_scans.iter().all(|&k| self.components[k].needed))
+        {
+            return None;
+        }
+
+        Some((|| {
+            #[derive(Clone, Copy)]
+            struct ScaledFastBlockDesc {
+                comp_idx: usize,
+                dc_idx:   usize,
+                ac_idx:   usize,
+                h_cnt:    usize,
+                h_samp:   usize,
+                v_cnt:    usize,
+                v_samp:   usize
+            }
+
+            let mut fast_blocks = [ScaledFastBlockDesc {
+                comp_idx: 0,
+                dc_idx:   0,
+                ac_idx:   0,
+                h_cnt:    1,
+                h_samp:   0,
+                v_cnt:    1,
+                v_samp:   0
+            }; 10];
+            let mut n_blocks = 0usize;
+            for &k in z_scans {
+                let comp = &self.components[k];
+                let dc_idx = comp.dc_huff_table % MAX_COMPONENTS;
+                let ac_idx = comp.ac_huff_table % MAX_COMPONENTS;
+                let _ = B::get_dc_ac_tables(&mut self.entropy_tables, dc_idx, ac_idx)?;
+                let v_cnt = if sampled { comp.vertical_sample } else { 1 };
+                let h_cnt = if sampled { comp.horizontal_sample } else { 1 };
+                for v_samp in 0..v_cnt {
+                    for h_samp in 0..h_cnt {
+                        fast_blocks[n_blocks] = ScaledFastBlockDesc {
+                            comp_idx: k,
+                            dc_idx,
+                            ac_idx,
+                            h_cnt,
+                            h_samp,
+                            v_cnt,
+                            v_samp
+                        };
+                        n_blocks += 1;
+                    }
+                }
+            }
+            let fast_blocks = &fast_blocks[..n_blocks];
+            let mut prev_len: u16 = 64;
+
+            for j in start_col..scan_du_width {
+                stream.begin_mcu();
+                for blk in fast_blocks {
+                    if prev_len <= 1 {
+                        tmp[0] = 0;
+                    } else if prev_len <= 10 {
+                        tmp[..32].fill(0);
+                    } else {
+                        tmp.fill(0);
+                    }
+
+                    let component = &mut self.components[blk.comp_idx];
+                    let (dc_table, ac_table) =
+                        B::get_dc_ac_tables(&mut self.entropy_tables, blk.dc_idx, blk.ac_idx)?;
+                    let qt_table = &component.quantization_table;
+
+                    let fast_len = stream.decode_mcu_block_fast(
+                        &mut self.stream,
+                        dc_table,
+                        ac_table,
+                        qt_table,
+                        tmp,
+                        &mut component.dc_pred,
+                        &mut component.dc_diff
+                    );
+                    let len = if fast_len >= 0 {
+                        fast_len as u16
+                    } else {
+                        let result = if fast_len <= -2 {
+                            stream.decode_mcu_block_resume_ac(
+                                &mut self.stream,
+                                ac_table,
+                                qt_table,
+                                tmp,
+                                fast_len
+                            )
+                        } else {
+                            stream.decode_mcu_block(
+                                &mut self.stream,
+                                dc_table,
+                                ac_table,
+                                qt_table,
+                                tmp,
+                                &mut component.dc_pred,
+                                &mut component.dc_diff
+                            )
+                        };
+                        match result {
+                            Ok(l) => l,
+                            Err(err) => {
+                                if err.is_recoverable_eof() {
+                                    return Err(err);
+                                }
+                                if self.stream.eof()? {
+                                    return Err(DecodeErrors::ExhaustedData);
+                                }
+                                return if self.options.strict_mode() {
+                                    Err(err)
+                                } else {
+                                    error!("{}", err);
+                                    Ok(McuContinuation::Terminate(
+                                        TerminationReason::CorruptEntropy
+                                    ))
+                                };
+                            }
+                        }
+                    };
+
+                    prev_len = len;
+                    scaled.write_block(
+                        blk.comp_idx,
+                        j * blk.h_cnt + blk.h_samp,
+                        mcu_row * blk.v_cnt + blk.v_samp,
+                        tmp,
+                        len
+                    )?;
+                }
+
+                self.todo = self.todo.wrapping_sub(1);
+                if matches!(stream.marker(), Some(Marker::DNL)) && stream.bits_left() == 0 {
+                    if j + 1 < mcu_width {
+                        return Err(DecodeErrors::FormatStatic(
+                            "DNL marker found before the end of an MCU row"
+                        ));
+                    }
+                    break;
+                }
+            }
+
+            self.check_stream_marker_after_mcu_width(stream, is_last_row, mcu_row)
+        })())
     }
 
     fn check_pending_dnl_entropy<B: BitStream>(

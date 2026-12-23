@@ -489,6 +489,14 @@ class Image:
     def append(self, images: Image | Sequence[Image], direction: JoinDirection = ..., *, in_place: Literal[True]) -> None: ...
 
     @overload
+    def auto_level(self, per_channel: bool = False, in_place: Literal[False] = False) -> Image:
+        """Stretch the darkest value to black and the lightest to white; `per_channel` stretches each channel on its own."""
+    @overload
+    def auto_level(self, per_channel: bool, in_place: Literal[True]) -> None: ...
+    @overload
+    def auto_level(self, per_channel: bool = False, *, in_place: Literal[True]) -> None: ...
+
+    @overload
     def auto_orient(self, in_place: Literal[False] = False) -> Image:
         """Rotate/flip according to the EXIF orientation; a no-op without EXIF data."""
     @overload
@@ -499,6 +507,12 @@ class Image:
         """Edge-preserving smoothing (8 and 16 bit images)."""
     @overload
     def bilateral(self, d: int, sigma_color: float, sigma_space: float, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def bilateral_blur(self, width: int, height: Optional[int] = None, intensity_sigma: Optional[float] = None, spatial_sigma: Optional[float] = None, in_place: Literal[False] = False) -> Image:
+        """Smooth flat areas and keep edges, by the brightness of whole pixels in a `width` x `height` window."""
+    @overload
+    def bilateral_blur(self, width: int, height: Optional[int] = None, intensity_sigma: Optional[float] = None, spatial_sigma: Optional[float] = None, *, in_place: Literal[True]) -> None: ...
 
     @overload
     def blend(self, image: Image, src_alpha: float, in_place: Literal[False] = False) -> Image:
@@ -517,6 +531,12 @@ class Image:
         """Add `value` (-1.0 to 1.0, a fraction of the full range) to every sample."""
     @overload
     def brighten(self, value: float, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def chop(self, width: int, height: int, x: int, y: int, in_place: Literal[False] = False) -> Image:
+        """Remove `width` columns from `x` and `height` rows from `y`."""
+    @overload
+    def chop(self, width: int, height: int, x: int, y: int, in_place: Literal[True]) -> None: ...
 
     @overload
     def color_matrix(self, matrix: Sequence[Sequence[float]], in_place: Literal[False] = False) -> Image:
@@ -569,6 +589,36 @@ class Image:
         """Cut out `width x height` pixels starting at `(x, y)` from the top left."""
     @overload
     def crop(self, width: int, height: int, x: int, y: int, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def despeckle(self, in_place: Literal[False] = False) -> Image:
+        """Reduce speckle noise while keeping edges."""
+    @overload
+    def despeckle(self, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def edge(self, radius: float = 1.0, in_place: Literal[False] = False) -> Image:
+        """Find edges; flat areas become black."""
+    @overload
+    def edge(self, radius: float, in_place: Literal[True]) -> None: ...
+    @overload
+    def edge(self, radius: float = 1.0, *, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def emboss(self, radius: float = 1.0, sigma: float = 1.0, in_place: Literal[False] = False) -> Image:
+        """Make the image look raised."""
+    @overload
+    def emboss(self, radius: float, sigma: float, in_place: Literal[True]) -> None: ...
+    @overload
+    def emboss(self, radius: float = 1.0, sigma: float = 1.0, *, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def equalize(self, per_channel: bool = False, in_place: Literal[False] = False) -> Image:
+        """Histogram equalization, of the brightness or of each channel on its own."""
+    @overload
+    def equalize(self, per_channel: bool, in_place: Literal[True]) -> None: ...
+    @overload
+    def equalize(self, per_channel: bool = False, *, in_place: Literal[True]) -> None: ...
 
     @overload
     def exposure(self, exposure: float, black_point: float = 0.0, in_place: Literal[False] = False) -> Image:
@@ -633,6 +683,12 @@ class Image:
     def invert(self, in_place: Literal[True]) -> None: ...
 
     @overload
+    def level(self, black: float, white: float, gamma: float = 1.0, inverse: bool = False, in_place: Literal[False] = False) -> Image:
+        """Make `black` black and `white` white (fractions); `inverse` does the opposite."""
+    @overload
+    def level(self, black: float, white: float, gamma: float = 1.0, inverse: bool = False, *, in_place: Literal[True]) -> None: ...
+
+    @overload
     def median_filter(self, radius: int, in_place: Literal[False] = False) -> Image:
         """Median filter (8 and 16 bit images)."""
     @overload
@@ -665,6 +721,12 @@ class Image:
     def resize(self, new_width: Optional[int], new_height: Optional[int], method: ResizeMethod, in_place: Literal[True], *, fit: ResizeFit = ...) -> None: ...
     @overload
     def resize(self, new_width: Optional[int] = None, new_height: Optional[int] = None, method: ResizeMethod = ..., *, in_place: Literal[True], fit: ResizeFit = ...) -> None: ...
+
+    @overload
+    def roll(self, x: int, y: int, in_place: Literal[False] = False) -> Image:
+        """Move the image `x` right and `y` down, wrapping around."""
+    @overload
+    def roll(self, x: int, y: int, in_place: Literal[True]) -> None: ...
 
     @overload
     def rotate(self, angle: float, background: Optional[_Fill] = None, in_place: Literal[False] = False) -> Image:
@@ -707,6 +769,12 @@ class Image:
         """Replace each pixel with a statistic of its `(2 * radius + 1)` square neighbourhood."""
     @overload
     def spatial(self, radius: int, operation: SpatialOperation, in_place: Literal[True]) -> None: ...
+
+    @overload
+    def splice(self, width: int, height: int, x: int, y: int, fill: _Fill = 1.0, in_place: Literal[False] = False) -> Image:
+        """Insert `width` columns at `x` and `height` rows at `y` of `fill`, white by default."""
+    @overload
+    def splice(self, width: int, height: int, x: int, y: int, fill: _Fill = 1.0, *, in_place: Literal[True]) -> None: ...
 
     @overload
     def stretch_contrast(self, lower: float, upper: float, in_place: Literal[False] = False) -> Image:

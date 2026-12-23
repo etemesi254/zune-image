@@ -263,6 +263,26 @@ embossed = image.convolve([[-2, -1, 0], [-1, 1, 1], [0, 1, 2]], scale=1.0)
 The median, bilateral and spatial filters work on 8 and 16-bit images. Convert float
 images first.
 
+### Ported from ImageMagick
+
+These give the same pixels as ImageMagick 7's options of the same name.
+
+```python
+leveled = image.level(0.1, 0.9, gamma=1.2)  # black and white points, as fractions
+washed = image.level(0.2, 0.8, inverse=True)  # +level: less contrast
+stretched = image.auto_level()  # per_channel=True also removes a color cast
+equalized = image.equalize()  # of the brightness, or per_channel=True
+
+edges = image.edge(1.0)  # radius
+raised = image.emboss(1.0, sigma=1.0)
+clean = image.despeckle()
+smooth = image.bilateral_blur(7)  # window; also height, intensity_sigma, spatial_sigma
+
+rolled = image.roll(100, -50)  # wraps around
+banded = image.splice(0, 20, 0, 0, fill=(1.0, 0.0, 0.0))  # 20 red rows on top
+cut = image.chop(0, 20, 0, 0)  # and takes them away
+```
+
 ## Tone and color
 
 ```python

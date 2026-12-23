@@ -10,6 +10,7 @@
 //!
 //! Not as fast as AVX one.
 
+#[cfg(feature = "scaled")]
 use super::scaled_basis::{BASIS_10, BASIS_12, BASIS_14, BASIS_3, BASIS_5, BASIS_6, BASIS_7};
 use super::{CONST_BITS, OUTPUT_SHIFT, PASS1_ROUND, PASS1_SHIFT, SCALE_BITS};
 
@@ -42,19 +43,93 @@ pub fn idct_int_1x1(in_vector: &mut [i32; 64], mut out_vector: &mut [i16], strid
 // Separable reduced-IDCT weights and pass precision match libjpeg-turbo's
 // jidctred.c. These average DCT reconstruction cells, rather than sampling a
 // full 8x8 reconstruction. Frequency four vanishes at half scale; even AC
-// frequencies vanish at quarter scale.
-const HALF_WEIGHTS: [[i32; 8]; 4] = [
+// frequencies vanish at quarter scale. Sample n - 1 - i shares the even weights
+// of sample i and negates the odd ones, so only the first half is stored.
+#[cfg(feature = "scaled")]
+const HALF_WEIGHTS: [[i32; 8]; 2] = [
     [16384, 20995, 15137, 7373, 0, -4926, -6270, -4176],
-    [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730],
-    [16384, -8697, -15137, 17799, 0, -11893, 6270, 1730],
-    [16384, -20995, 15137, -7373, 0, 4926, -6270, 4176]
+    [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730]
 ];
 
-const QUARTER_WEIGHTS: [[i32; 8]; 2] = [
-    [32768, 29692, 0, -10426, 0, 6967, 0, -5906],
-    [32768, -29692, 0, 10426, 0, -6967, 0, 5906]
-];
+#[cfg(feature = "scaled")]
+const QUARTER_WEIGHTS: [i32; 8] = [32768, 29692, 0, -10426, 0, 6967, 0, -5906];
 
+#[cfg(feature = "scaled")]
+#[inline(always)]
+fn ac_is_zero(coefficients: &[i32; 64]) -> bool {
+    coefficients[1..].iter().fold(0, |acc, &c| acc | c) == 0
+}
+
+#[cfg(feature = "scaled")]
+#[inline(always)]
+fn half_sums<const SPARSE: bool>(v: [i32; 8]) -> [i32; 4] {
+    let even = |w: &[i32; 8]| {
+        let sum = wa(wm(v[0], w[0]), wm(v[2], w[2]));
+        if SPARSE { sum } else { wa(sum, wm(v[6], w[6])) }
+    };
+    let odd = |w: &[i32; 8]| {
+        let sum = wa(wm(v[1], w[1]), wm(v[3], w[3]));
+        if SPARSE { sum } else { wa(wa(sum, wm(v[5], w[5])), wm(v[7], w[7])) }
+    };
+    let [w0, w1] = &HALF_WEIGHTS;
+    let (e0, e1, o0, o1) = (even(w0), even(w1), odd(w0), odd(w1));
+    [wa(e0, o0), wa(e1, o1), ws(e1, o1), ws(e0, o0)]
+}
+
+#[cfg(feature = "scaled")]
+#[inline(always)]
+fn quarter_sums<const SPARSE: bool>(v: [i32; 8]) -> [i32; 2] {
+    let w = &QUARTER_WEIGHTS;
+    let even = wm(v[0], w[0]);
+    let odd = wa(wm(v[1], w[1]), wm(v[3], w[3]));
+    let odd = if SPARSE { odd } else { wa(wa(odd, wm(v[5], w[5])), wm(v[7], w[7])) };
+    [wa(even, odd), ws(even, odd)]
+}
+
+#[cfg(feature = "scaled")]
+#[inline(never)]
+pub(crate) fn idct_scaled_dc(
+    coefficients: &[i32; 64], output: &mut [i16], stride: usize, side: usize, dc_weight: i32,
+    column_shift: u32, row_shift: u32
+) {
+    assert!(side > 0 && stride >= side && output.len() >= (side - 1) * stride + side);
+    let column = wa(wm(coefficients[0], dc_weight), 1 << (column_shift - 1)) >> column_shift;
+    let sample = wa(wm(column, dc_weight), 1 << (row_shift - 1)) >> row_shift;
+    let sample = clamp(wa(sample, 128));
+    for row in output.chunks_mut(stride).take(side) {
+        row[..side].fill(sample);
+    }
+}
+
+#[cfg(feature = "scaled")]
+#[inline(always)]
+fn butterfly_idct<const SIDE: usize, const SPARSE: bool>(
+    coefficients: &[i32; 64], output: &mut [i16], stride: usize,
+    sums: impl Fn([i32; 8]) -> [i32; SIDE], dc_weight: i32, column_shift: u32, row_shift: u32
+) {
+    assert!(stride >= SIDE && output.len() >= (SIDE - 1) * stride + SIDE);
+    if ac_is_zero(coefficients) {
+        return idct_scaled_dc(coefficients, output, stride, SIDE, dc_weight, column_shift, row_shift);
+    }
+    let column_round = |sum: i32| wa(sum, 1 << (column_shift - 1)) >> column_shift;
+    let row_round = |sum: i32| clamp(wa(wa(sum, 1 << (row_shift - 1)) >> row_shift, 128));
+    let columns = if SPARSE { 4 } else { 8 };
+    let mut workspace = [[0_i32; SIDE]; 8];
+    for (column, samples) in workspace.iter_mut().enumerate().take(columns) {
+        let column_sums = sums(core::array::from_fn(|f| coefficients[f * 8 + column]));
+        for (sample, sum) in samples.iter_mut().zip(column_sums) {
+            *sample = column_round(sum);
+        }
+    }
+    for row in 0..SIDE {
+        let row_sums = sums(core::array::from_fn(|f| workspace[f][row]));
+        for (sample, sum) in output[row * stride..][..SIDE].iter_mut().zip(row_sums) {
+            *sample = row_round(sum);
+        }
+    }
+}
+
+#[cfg(feature = "scaled")]
 fn reduced_idct<const SIDE: usize>(
     coefficients: &[i32; 64], output: &mut [i16], stride: usize, weights: &[[i32; 8]; SIDE],
     column_shift: u32, row_shift: u32
@@ -92,52 +167,86 @@ fn reduced_idct<const SIDE: usize>(
 }
 
 /// Reconstruct a half-scale 4x4 block without modifying coefficients or row padding.
+#[cfg(feature = "scaled")]
+#[inline(never)]
 pub fn idct_scaled_4x4(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
-    reduced_idct(coefficients, output, stride, &HALF_WEIGHTS, 12, 19);
+    butterfly_idct::<4, false>(
+        coefficients, output, stride, half_sums::<false>, HALF_WEIGHTS[0][0], 12, 19
+    );
+}
+
+/// Reconstruct a half-scale 4x4 block whose nonzero coefficients are in the top-left 4x4.
+#[cfg(feature = "scaled")]
+#[inline(never)]
+pub fn idct_scaled_4x4_sparse(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
+    butterfly_idct::<4, true>(
+        coefficients, output, stride, half_sums::<true>, HALF_WEIGHTS[0][0], 12, 19
+    );
 }
 
 /// Reconstruct a quarter-scale 2x2 block without modifying coefficients or row padding.
+#[cfg(feature = "scaled")]
+#[inline(never)]
 pub fn idct_scaled_2x2(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
-    reduced_idct(coefficients, output, stride, &QUARTER_WEIGHTS, 13, 20);
+    butterfly_idct::<2, false>(
+        coefficients, output, stride, quarter_sums::<false>, QUARTER_WEIGHTS[0], 13, 20
+    );
+}
+
+/// Reconstruct a quarter-scale 2x2 block whose nonzero coefficients are in the top-left 4x4.
+#[cfg(feature = "scaled")]
+#[inline(never)]
+pub fn idct_scaled_2x2_sparse(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
+    butterfly_idct::<2, true>(
+        coefficients, output, stride, quarter_sums::<true>, QUARTER_WEIGHTS[0], 13, 20
+    );
 }
 
 /// Reconstruct the eighth-scale block average without modifying coefficients.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_1x1(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     assert!(stride > 0 && !output.is_empty());
     output[0] = clamp(wa(wa(coefficients[0], 4) >> 3, 128));
 }
 
 /// Reconstruct a three-eighths-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_3x3(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_3, 11, 18);
 }
 
 /// Reconstruct a five-eighths-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_5x5(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_5, 11, 18);
 }
 
 /// Reconstruct a three-quarters-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_6x6(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_6, 11, 18);
 }
 
 /// Reconstruct a seven-eighths-scale block with native integer rounding.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_7x7(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_7, 11, 18);
 }
 
 /// Reconstruct a ten-sample chroma block for native component scaling.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_10x10(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_10, 11, 18);
 }
 
 /// Reconstruct a twelve-sample chroma block for native component scaling.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_12x12(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_12, 11, 18);
 }
 
 /// Reconstruct a fourteen-sample chroma block for native component scaling.
+#[cfg(feature = "scaled")]
 pub fn idct_scaled_14x14(coefficients: &mut [i32; 64], output: &mut [i16], stride: usize) {
     reduced_idct(coefficients, output, stride, &BASIS_14, 11, 18);
 }
@@ -393,4 +502,182 @@ pub fn idct4x4(in_vector: &mut [i32; 64], out_vector: &mut [i16], stride: usize)
     in_vector[40..44].fill(0);
     in_vector[48..52].fill(0);
     in_vector[56..60].fill(0);
+}
+
+#[cfg(all(test, feature = "scaled"))]
+mod scaled_idct_tests {
+    use alloc::vec;
+
+    use super::*;
+
+    const FULL_HALF_WEIGHTS: [[i32; 8]; 4] = [
+        [16384, 20995, 15137, 7373, 0, -4926, -6270, -4176],
+        [16384, 8697, -15137, -17799, 0, 11893, 6270, -1730],
+        [16384, -8697, -15137, 17799, 0, -11893, 6270, 1730],
+        [16384, -20995, 15137, -7373, 0, 4926, -6270, 4176]
+    ];
+
+    const FULL_QUARTER_WEIGHTS: [[i32; 8]; 2] = [
+        [32768, 29692, 0, -10426, 0, 6967, 0, -5906],
+        [32768, -29692, 0, 10426, 0, -6967, 0, 5906]
+    ];
+
+    fn reference_reduced_idct<const SIDE: usize>(
+        coefficients: &[i32; 64], output: &mut [i16], stride: usize, weights: &[[i32; 8]; SIDE],
+        column_shift: u32, row_shift: u32
+    ) {
+        let mut workspace = [[0_i32; 8]; SIDE];
+        for row in 0..SIDE {
+            for column in 0..8 {
+                let mut sum = 0_i32;
+                for frequency in 0..8 {
+                    sum = wa(sum, wm(coefficients[frequency * 8 + column], weights[row][frequency]));
+                }
+                workspace[row][column] = wa(sum, 1 << (column_shift - 1)) >> column_shift;
+            }
+        }
+        for row in 0..SIDE {
+            for column in 0..SIDE {
+                let mut sum = 0_i32;
+                for frequency in 0..8 {
+                    sum = wa(sum, wm(workspace[row][frequency], weights[column][frequency]));
+                }
+                let sample = wa(sum, 1 << (row_shift - 1)) >> row_shift;
+                output[row * stride + column] = clamp(wa(sample, 128));
+            }
+        }
+    }
+
+    fn verify_kernel<const SIDE: usize>(
+        weights: &[[i32; 8]; SIDE], col_shift: u32, row_shift: u32,
+        full_fn: fn(&mut [i32; 64], &mut [i16], usize),
+        sparse_fn: fn(&mut [i32; 64], &mut [i16], usize),
+        dc_fn: fn(&mut [i32; 64], &mut [i16], usize)
+    ) {
+        let stride = SIDE + 3;
+        let mut state: u32 = 0x1234_5678 ^ (SIDE as u32);
+        let mut next = || -> i32 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 16) as i16) as i32
+        };
+
+        // Dense blocks
+        for _ in 0..16 {
+            let mut coeffs = [0_i32; 64];
+            for c in &mut coeffs {
+                *c = next() / 8;
+            }
+            let original = coeffs;
+            let mut expected = vec![-99_i16; SIDE * stride];
+            let mut actual = vec![-99_i16; SIDE * stride];
+            reference_reduced_idct(&coeffs, &mut expected, stride, weights, col_shift, row_shift);
+            full_fn(&mut coeffs, &mut actual, stride);
+            assert_eq!(actual, expected, "dense mismatch for SIDE={SIDE}");
+            assert_eq!(coeffs, original, "dense kernel mutated coefficients for SIDE={SIDE}");
+        }
+
+        // Sparse top-left 4x4 blocks
+        for _ in 0..16 {
+            let mut coeffs = [0_i32; 64];
+            for r in 0..4 {
+                for c in 0..4 {
+                    coeffs[r * 8 + c] = next() / 8;
+                }
+            }
+            let original = coeffs;
+            let mut expected = vec![-99_i16; SIDE * stride];
+            let mut actual = vec![-99_i16; SIDE * stride];
+            reference_reduced_idct(&coeffs, &mut expected, stride, weights, col_shift, row_shift);
+            sparse_fn(&mut coeffs, &mut actual, stride);
+            assert_eq!(actual, expected, "sparse mismatch for SIDE={SIDE}");
+            assert_eq!(coeffs, original, "sparse kernel mutated coefficients for SIDE={SIDE}");
+        }
+
+        // DC-only blocks (including 0 and extremes)
+        for dc in [0, 1, -1, 128, -128, 1024, -1024, 4096, -4096] {
+            let mut coeffs = [0_i32; 64];
+            coeffs[0] = dc;
+            let mut expected = vec![-99_i16; SIDE * stride];
+            let mut actual = vec![-99_i16; SIDE * stride];
+            reference_reduced_idct(&coeffs, &mut expected, stride, weights, col_shift, row_shift);
+            dc_fn(&mut coeffs, &mut actual, stride);
+            assert_eq!(actual, expected, "dc mismatch for SIDE={SIDE}, dc={dc}");
+        }
+    }
+
+    #[test]
+    fn optimized_reduced_idcts_match_reference_bit_for_bit() {
+        verify_kernel(
+            &FULL_HALF_WEIGHTS,
+            12,
+            19,
+            idct_scaled_4x4,
+            idct_scaled_4x4_sparse,
+            |c, o, s| idct_scaled_dc(c, o, s, 4, HALF_WEIGHTS[0][0], 12, 19)
+        );
+        verify_kernel(
+            &FULL_QUARTER_WEIGHTS,
+            13,
+            20,
+            idct_scaled_2x2,
+            idct_scaled_2x2_sparse,
+            |c, o, s| idct_scaled_dc(c, o, s, 2, QUARTER_WEIGHTS[0], 13, 20)
+        );
+        verify_kernel(
+            &BASIS_3,
+            11,
+            18,
+            idct_scaled_3x3,
+            idct_scaled_3x3,
+            |c, o, s| idct_scaled_dc(c, o, s, 3, 8192, 11, 18)
+        );
+        verify_kernel(
+            &BASIS_5,
+            11,
+            18,
+            idct_scaled_5x5,
+            idct_scaled_5x5,
+            |c, o, s| idct_scaled_dc(c, o, s, 5, 8192, 11, 18)
+        );
+        verify_kernel(
+            &BASIS_6,
+            11,
+            18,
+            idct_scaled_6x6,
+            idct_scaled_6x6,
+            |c, o, s| idct_scaled_dc(c, o, s, 6, 8192, 11, 18)
+        );
+        verify_kernel(
+            &BASIS_7,
+            11,
+            18,
+            idct_scaled_7x7,
+            idct_scaled_7x7,
+            |c, o, s| idct_scaled_dc(c, o, s, 7, 8192, 11, 18)
+        );
+        verify_kernel(
+            &BASIS_10,
+            11,
+            18,
+            idct_scaled_10x10,
+            idct_scaled_10x10,
+            |c, o, s| idct_scaled_dc(c, o, s, 10, 8192, 11, 18)
+        );
+        verify_kernel(
+            &BASIS_12,
+            11,
+            18,
+            idct_scaled_12x12,
+            idct_scaled_12x12,
+            |c, o, s| idct_scaled_dc(c, o, s, 12, 8192, 11, 18)
+        );
+        verify_kernel(
+            &BASIS_14,
+            11,
+            18,
+            idct_scaled_14x14,
+            idct_scaled_14x14,
+            |c, o, s| idct_scaled_dc(c, o, s, 14, 8192, 11, 18)
+        );
+    }
 }

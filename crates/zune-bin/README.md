@@ -131,6 +131,10 @@ summary.
 |-------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `--resize GEOMETRY[:METHOD]`        | Resize with ImageMagick geometry: `800x600` (fit inside), `800x600^` (fill), `800x600!` (exact), `800x600>` (only shrink), `800x600<` (only enlarge), `800`, `x600`, `50%`, `50%x75%`, `400000@` (pixel area). `METHOD` picks the filter: `lanczos`, `lanczos2`, `bilinear`, `bicubic` (default), `catmullrom`, `mitchell`, `bspline`, `hermite`, `sinc` |
 | `--crop W H X Y`                    | Cut out a `W`x`H` region whose top left corner is at `X`,`Y`                                                                                                                                                                                                                                                                                             |
+| `--trim [FUZZ]`                     | Cut away a border that matches the corners; `FUZZ` (0.0 to 1.0) allows colors that differ a little                                                                                                                                                                                                                                                      |
+| `--roll X Y`                        | Move the image right and down (negative: left and up), wrapping around                                                                                                                                                                                                                                                                                  |
+| `--splice W,H,X,Y[:COLOR]`          | Insert `W` columns at `X` and `H` rows at `Y`, white or `COLOR` (`red`, `#ff8800`, `none`, ...)                                                                                                                                                                                                                                                          |
+| `--chop W H X Y`                    | Remove `W` columns from `X` and `H` rows from `Y`                                                                                                                                                                                                                                                                                                        |
 | `--pad SIZE[:METHOD]`               | Add a border: `N`, `XxY` or `L,T,R,B` pixels, filled with black (or transparency), a value from 0.0 to 1.0, or `replicate`d edge pixels                                                                                                                                                                                                                  |
 | `--rotate DEGREES`                  | Rotate clockwise; other angles than multiples of 90 grow the canvas                                                                                                                                                                                                                                                                                      |
 | `--flip`, `--flop`                  | Mirror top to bottom (`--v-flip` is an alias), left to right                                                                                                                                                                                                                                                                                             |
@@ -148,6 +152,10 @@ summary.
 | `--exposure E[,BLACK]`                     | Multiply by `E` (2.0 is one stop brighter) after subtracting an optional black level                                             |
 | `--gamma G`                                | Gamma correction                                                                                                                 |
 | `--stretch-contrast LOW HIGH`              | Stretch the range `LOW..HIGH` to the full range                                                                                  |
+| `--level BLACK,WHITE[,GAMMA]`              | Make `BLACK` black and `WHITE` white (fractions such as `0.1,0.9`), with an optional gamma                                       |
+| `--inverse-level BLACK,WHITE[,GAMMA]`      | The opposite: black becomes `BLACK` and white `WHITE`, for less contrast                                                         |
+| `--auto-level [per-channel]`               | Stretch the darkest value to black and the lightest to white, all channels together or each on its own                           |
+| `--equalize [per-channel]`                 | Histogram equalization, of the brightness or of each channel                                                                     |
 | `--hsv-adjust H,S,L`                       | Rotate the hue by `H` degrees and scale saturation and lightness                                                                 |
 | `--huerotate`, `--saturate`, `--lightness` | The same adjustments one at a time                                                                                               |
 | `--invert`                                 | Invert the colors                                                                                                                |
@@ -159,6 +167,7 @@ summary.
 | `--depth 8\|16`                            | Change the bit depth                                                                                                             |
 | `--linearize [TF]`, `--delinearize [TF]`   | Convert between gamma encoded and linear light (`srgb` by default, also `rec709`, `pq`, `hlg`, ...)                              |
 | `--color-transform PROFILE`                | Convert using the embedded ICC profile to `rgb` (sRGB), `adobe-rgb`, `display-p3`, `bt-2020` or `dci-p3`                         |
+| `--icc-transform FILE`                     | Convert from the embedded ICC profile (sRGB if there is none) to the one in `FILE`, and embed it                                 |
 | `--premultiply`, `--unpremultiply`         | Multiply the color channels by alpha, or undo it                                                                                 |
 
 **Filters**
@@ -168,11 +177,20 @@ summary.
 | `--blur SIGMA`                            | Gaussian blur                                                                                                                     |
 | `--box-blur RADIUS`, `--mean-blur RADIUS` | Box blur, mean filter                                                                                                             |
 | `--median-blur RADIUS`                    | Median filter, good against salt-and-pepper noise                                                                                 |
-| `--bilateral D,SIGMA_COLOR,SIGMA_SPACE`   | Edge-preserving smoothing                                                                                                         |
+| `--bilateral D,SIGMA_COLOR,SIGMA_SPACE`   | Edge-preserving smoothing, OpenCV's filter on each channel                                                                        |
+| `--bilateral-blur W[,H[,I,S]]`            | Edge-preserving smoothing by the brightness of whole pixels, as ImageMagick's `-bilateral-blur`; fast for large windows           |
+| `--edge RADIUS`, `--emboss RADIUS[,SIGMA]` | Find edges (flat areas become black), make the image look raised                                                                 |
+| `--despeckle`                             | Reduce speckle noise while keeping edges                                                                                          |
 | `--sharpen SIGMA THRESHOLD PERCENTAGE`    | Unsharp mask                                                                                                                      |
 | `--convolve KERNEL`                       | 3x3, 5x5 or 7x7 kernel: a preset (`sharpen`, `edge`, `emboss`, `gaussian5`, ...), numbers with an optional `/DIVISOR`, or `@file` |
 | `--statistic RADIUS STAT`                 | Replace each pixel with a statistic of its neighbourhood                                                                          |
 | `--sobel`, `--scharr`                     | Edge detection                                                                                                                    |
+
+**Drawing**
+
+| Option                                    | What it does                                                                                                                      |
+|-------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|
+| `--draw MVG\|@FILE`                       | Draw shapes, paths and text in ImageMagick's drawing language, e.g. `"fill red circle 50,50 50,10"`, or from a file               |
 
 ### Working with several images
 
@@ -277,6 +295,17 @@ zune magick photo.png -channel G -blur 0x4 +channel green-blur.png
 # edit files in place, or write the results elsewhere
 zune magick mogrify -resize 50% *.jpg
 zune magick mogrify -format png -path out/ -trim *.jpg
+
+# information about images
+zune magick identify photo.jpg
+zune magick photo.jpg -format "%wx%h %[fx:mean]\n" info:
+
+# how different two images are: (1 - SSIM) / 2, and exit code 1 if they differ
+zune magick compare -metric SSIM original.png compressed.jpg null:
+
+# an animated GIF, 20/100 s per frame, played three times, and its frames as PNGs
+zune magick -delay 20 frame*.png -loop 3 animation.gif
+zune magick animation.gif frame%03d.png
 ```
 
 As in ImageMagick, commands run from left to right: files are read where they
@@ -287,6 +316,14 @@ list of images.
 `zune magick -help` lists every supported option. Options that are not listed give
 an error rather than being ignored, and those that behave differently from
 ImageMagick are marked with a note explaining the difference.
+
+zune operations that ImageMagick has no option for are there too, named `-zune-...`:
+`-zune-bilateral`, `-zune-box-blur`, `-zune-brighten`, `-zune-color-transform`,
+`-zune-contrast`, `-zune-exposure`, `-zune-mirror`, `-zune-scharr` and `-zune-sobel`.
+
+```shell
+zune magick photo.jpg -zune-exposure 1.5 -zune-sobel edges.png
+```
 
 Behaviour is checked against ImageMagick 7: the test suite runs the same commands
 through both and compares the pixels (see `src/magick/tests.rs`; set

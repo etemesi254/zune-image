@@ -70,7 +70,7 @@ where
     }
 
     fn out_colorspace(&self) -> ColorSpace {
-        self.colorspace().unwrap()
+        self.colorspace().unwrap_or(ColorSpace::Unknown)
     }
 
     fn name(&self) -> &'static str {

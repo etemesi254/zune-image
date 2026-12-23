@@ -1135,6 +1135,16 @@ void zil_imgproc_append(ZImage *image,
                         struct ZStatus *status);
 
 /**
+ * Stretch the darkest value to black and the lightest to white (ImageMagick's `-auto-level`)
+ *
+ * \param image: Non-null image
+ * \param per_channel: Stretch each channel on its own, which also removes a color cast.
+ * Otherwise all channels are stretched together and colors don't change.
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_auto_level(ZImage *image, bool per_channel, struct ZStatus *status);
+
+/**
  * Auto orient image based on exif tag
  *
  * \param image: Non null image struct
@@ -1155,6 +1165,26 @@ void zil_imgproc_auto_orient(ZImage *image, struct ZStatus *status);
  * \returns A new image, free it with `zil_zimg_free`. Null on errors
  */
 ZImage *zil_imgproc_average(const ZImage *const *images, size_t count, struct ZStatus *status);
+
+/**
+ * Smooth flat areas and keep edges, comparing the brightness of whole pixels
+ * (ImageMagick's `-bilateral-blur`)
+ *
+ * \param image: Non-null image
+ * \param width: The window's width in pixels
+ * \param height: The window's height in pixels
+ * \param intensity_sigma: How different brightness may be, in 8 bit levels. 0 or less picks
+ * the window's diagonal
+ * \param spatial_sigma: How far pixels count, in pixels. 0 or less picks a quarter of the
+ * window's diagonal
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_bilateral_blur(ZImage *image,
+                                size_t width,
+                                size_t height,
+                                double intensity_sigma,
+                                double spatial_sigma,
+                                struct ZStatus *status);
 
 /**
  * Apply a bilateral filter to an image
@@ -1221,6 +1251,26 @@ void zil_imgproc_brighten(ZImage *image,
  * was successful
  */
 void zil_imgproc_change_depth(ZImage *image, enum ZImageDepth to, struct ZStatus *status);
+
+/**
+ * Remove `width` columns starting at `x` and `height` rows starting at `y`
+ * (ImageMagick's `-chop`)
+ *
+ * Fails if nothing would be left, or `x` or `y` is outside the image.
+ *
+ * \param image: Non-null image
+ * \param width: Columns to remove
+ * \param height: Rows to remove
+ * \param x: The first column removed
+ * \param y: The first row removed
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_chop(ZImage *image,
+                      size_t width,
+                      size_t height,
+                      size_t x,
+                      size_t y,
+                      struct ZStatus *status);
 
 /**
  * Transform the colors with a matrix
@@ -1313,6 +1363,44 @@ void zil_imgproc_crop(ZImage *image,
                       size_t x,
                       size_t y,
                       struct ZStatus *status);
+
+/**
+ * Reduce speckle noise while keeping edges (ImageMagick's `-despeckle`)
+ *
+ * \param image: Non-null image
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_despeckle(ZImage *image, struct ZStatus *status);
+
+/**
+ * Find edges: every pixel becomes how much it differs from the surrounding pixels
+ * (ImageMagick's `-edge`)
+ *
+ * \param image: Non-null image
+ * \param radius: The window is `2 * ceil(radius) + 1` pixels wide, 0 picks 5
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_edge(ZImage *image, double radius, struct ZStatus *status);
+
+/**
+ * Make the image look raised (ImageMagick's `-emboss`)
+ *
+ * \param image: Non-null image
+ * \param radius: The kernel is `2 * ceil(radius) + 1` pixels wide, 0 picks one for `sigma`
+ * \param sigma: The standard deviation of the Gaussian, in pixels
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_emboss(ZImage *image, double radius, double sigma, struct ZStatus *status);
+
+/**
+ * Histogram equalization (ImageMagick's `-equalize`)
+ *
+ * \param image: Non-null image
+ * \param per_channel: Give each channel its own histogram. Otherwise the histogram is of the
+ * brightness, which keeps colors close to what they were.
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_equalize(ZImage *image, bool per_channel, struct ZStatus *status);
 
 /**
  * Adjust image exposure
@@ -1456,6 +1544,25 @@ void zil_imgproc_icc_transform(ZImage *image,
 void zil_imgproc_invert(ZImage *image, struct ZStatus *status);
 
 /**
+ * Make `black` black and `white` white and stretch the values between them over the whole
+ * range, with a gamma correction (ImageMagick's `-level`)
+ *
+ * \param image: Non-null image
+ * \param black: The black point, a fraction of the largest value (0.1 is 10%)
+ * \param white: The white point, a fraction of the largest value
+ * \param gamma: 1.0 for none, above 1.0 lightens the middle values
+ * \param inverse: Do the opposite (ImageMagick's `+level`): black becomes `black` and white
+ * becomes `white`, which lowers the contrast
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_level(ZImage *image,
+                       double black,
+                       double white,
+                       double gamma,
+                       bool inverse,
+                       struct ZStatus *status);
+
+/**
  * Carry out a median blur operation on the image
  *
  * Applies a median filter of given dimensions to an image. Each output pixel is the median
@@ -1533,6 +1640,17 @@ void zil_imgproc_resize_fit(ZImage *image,
                             enum ZResizeFit fit,
                             enum ZResizeMethod method,
                             struct ZStatus *status);
+
+/**
+ * Move the image and wrap it around: what moves out on one side comes back on the other
+ * (ImageMagick's `-roll`)
+ *
+ * \param image: Non-null image
+ * \param x: Pixels to the right, negative to the left
+ * \param y: Pixels down, negative up
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_roll(ZImage *image, int64_t x, int64_t y, struct ZStatus *status);
 
 /**
  * Rotate an image clockwise
@@ -1630,6 +1748,26 @@ void zil_imgproc_spatial(ZImage *image,
                          size_t radius,
                          enum ZSpatialOperation operation,
                          struct ZStatus *status);
+
+/**
+ * Insert `width` columns at `x` and `height` rows at `y`, of one color
+ * (ImageMagick's `-splice`)
+ *
+ * \param image: Non-null image
+ * \param width: Columns to insert
+ * \param height: Rows to insert
+ * \param x: Where the columns start, at most the image width
+ * \param y: Where the rows start, at most the image height
+ * \param fill: The color, 4 floats (red, green, blue, alpha) from 0.0 to 1.0. Null for white
+ * \param status: Image operation reporter
+ */
+void zil_imgproc_splice(ZImage *image,
+                        size_t width,
+                        size_t height,
+                        size_t x,
+                        size_t y,
+                        const float *fill,
+                        struct ZStatus *status);
 
 /**
  * Measure how similar two images are, with the structural similarity index (SSIM)

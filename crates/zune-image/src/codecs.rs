@@ -1359,3 +1359,46 @@ fn builtin_decoder(format: ImageFormat) -> Option<DecoderFactory> {
     };
     Some(factory)
 }
+
+#[cfg(all(test, feature = "std"))]
+mod before_headers_tests {
+    use zune_core::bytestream::ZCursor;
+
+    use super::ImageFormat;
+
+    /// `dimensions` and `out_colorspace` can be called before `read_headers`, as zune-wasm
+    /// does to check size limits: they answer `None` and `Unknown` rather than panic
+    #[test]
+    fn dimensions_and_colorspace_before_headers() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let files = [
+            "test-images/jpeg/2029.jpg",
+            "test-images/png/chess.indexed1w.png",
+            "test-images/gif/anim_pan_200x120_30f.gif",
+            "test-images/bmp/david.bmp",
+            "test-images/hdr/memorial.hdr",
+            "test-images/psd/grayscale_image.psd",
+            "test-images/qoi/dice.qoi",
+            "test-images/tga/gray.tga",
+            "test-images/tiff/bilevel_g3.tif",
+            "test-images/webp/anim_5f.webp",
+            "crates/zune-heic/fuzz-samples/sample-heif-square-800.heif",
+        ];
+        for file in files {
+            let bytes = std::fs::read(root.join(file)).unwrap();
+            let Some((format, _)) = ImageFormat::guess_format(ZCursor::new(&bytes[..])) else {
+                panic!("{file}: format not recognised");
+            };
+            if !format.has_decoder() {
+                continue;
+            }
+            let mut decoder = format.decoder(ZCursor::new(&bytes[..])).unwrap();
+            let early = decoder.dimensions();
+            let _ = decoder.out_colorspace();
+            let image = decoder.decode().unwrap_or_else(|e| panic!("{file}: {e:?}"));
+            if let Some(dims) = early {
+                assert_eq!(dims, image.dimensions(), "{file}");
+            }
+        }
+    }
+}

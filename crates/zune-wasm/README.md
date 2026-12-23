@@ -1,16 +1,21 @@
 # zune-wasm
 
 Image processing in WebAssembly with the zune image libraries, through a
-chainable API modelled on [sharp](https://sharp.pixelplumbing.com/).
+chainable API modelled on [sharp](https://sharp.pixelplumbing.com/). On npm it is
+[`zune-image`](https://www.npmjs.com/package/zune-image):
+
+```sh
+npm install zune-image
+```
 
 It runs wherever WebAssembly does: browsers, Web Workers, Node, Deno and Bun.
 It has no native dependencies, so there are no install scripts and no
 per-platform binaries.
 
 ```js
-import init, { zune } from "zune-wasm";
+import init, { zune } from "zune-image";
 
-await init();
+await init(); // loads the WebAssembly; in Node it is already loaded and this does nothing
 
 const input = new Uint8Array(await (await fetch("photo.jpg")).arrayBuffer());
 const { data, info } = await zune(input)
@@ -27,6 +32,13 @@ so results are zune's own: close to sharp's, not identical to them.
 
 The [JavaScript guide](../../docs/usage/javascript.md) has examples of everything it does.
 
+The package has a build for the web and one for Node. `zune-image` picks the Node build
+in Node and Bun and the web build everywhere else; `zune-image/web` and
+`zune-image/node` pick one. `require("zune-image")` works in Node.
+
+The `zune-wasm` package on npm is an old version from 2024 with another API, and is no
+longer updated.
+
 ## Contents
 
 - [Building](#building)
@@ -40,8 +52,9 @@ The [JavaScript guide](../../docs/usage/javascript.md) has examples of everythin
 
 ## Building
 
-Build with [wasm-pack](https://rustwasm.github.io/wasm-pack/), choosing the
-target for where the package will run:
+To use it, `npm install zune-image` is enough. To build it yourself, use
+[wasm-pack](https://rustwasm.github.io/wasm-pack/), choosing the target for where the
+package will run:
 
 ```sh
 cd crates/zune-wasm
@@ -124,9 +137,12 @@ Using it:
 
 ### Browser
 
+A page without a bundler can load the package from a CDN, or the `web/` folder of
+`node_modules/zune-image` served with the page:
+
 ```html
 <script type="module">
-  import init, { zune } from "./pkg-web/zune_wasm.js";
+  import init, { zune } from "https://cdn.jsdelivr.net/npm/zune-image/web/zune_wasm.js";
 
   await init(); // fetches zune_wasm_bg.wasm next to the script
 
@@ -145,7 +161,7 @@ worker, `toBufferSync()` returns `{ data, info }` straight away.
 ### Node and Bun
 
 ```js
-const { zune } = require("./pkg-node/zune_wasm.js");
+const { zune } = require("zune-image"); // or: import { zune } from "zune-image";
 const { readFile, writeFile } = require("node:fs/promises");
 
 const input = await readFile("photo.jpg"); // a Buffer is a Uint8Array
@@ -166,14 +182,17 @@ const output = await zune(await Deno.readFile("photo.jpg")).greyscale().png().to
 
 ### Bundlers
 
-With the `bundler` build, import it and the bundler loads the WebAssembly:
+The npm package gives bundlers the web build. Call `init()`: webpack 5, Vite, Rollup and
+esbuild find the `.wasm` file through `new URL(..., import.meta.url)`.
 
 ```js
-import { zune } from "zune-wasm";
+import init, { zune } from "zune-image";
+
+await init();
 ```
 
-Vite needs [`vite-plugin-wasm`](https://github.com/Menci/vite-plugin-wasm).
-Alternatively, use the `web` build and call `init()`.
+With a build of your own for the `bundler` target, import it and the bundler loads the
+WebAssembly; Vite needs [`vite-plugin-wasm`](https://github.com/Menci/vite-plugin-wasm).
 
 ## API
 
@@ -274,15 +293,48 @@ steps that follow sharp, and can be called more than once.
 | `transferCurve(function, direction)` | `TransferCurve` | `toLinear` or `toGamma` |
 | `colorTransform(profile)`, `iccTransform(bytes)` | the same | also keep the metadata, for the profile |
 | `haldClut(image)` | `HaldClut` | |
+| `level(black, white, gamma, inverse)`, `autoLevel(perChannel)`, `equalize(perChannel)` | `Level`, `AutoLevel`, `Equalize` | black and white from 0 to 1; ImageMagick's `-level`, `+level`, `-auto-level` and `-equalize` |
 | `bilateral(diameter, sigmaColor, sigmaSpace)`, `boxBlur(radius)`, `sobel()`, `scharr()` | the same | |
+| `edge(radius)`, `emboss(radius, sigma)`, `despeckle()` | the same | ImageMagick's `-edge`, `-emboss` and `-despeckle` |
+| `bilateralBlur(width, height, intensitySigma, spatialSigma)` | `BilateralBlur` | ImageMagick's `-bilateral-blur`; compares the brightness of whole pixels |
 | `spatial(radius, operation)` | `SpatialOps` | `contrast`, `maximum`, `gradient`, `minimum`, `mean` |
 | `mirror(keep)`, `transpose()` | the same | |
+| `roll(x, y)`, `splice(width, height, left, top, background)`, `chop(width, height, left, top)` | the same | ImageMagick's `-roll`, `-splice` and `-chop`; splice is white by default |
 | `premultiplyAlpha()`, `unpremultiplyAlpha()` | `PremultiplyAlpha` | |
 | `blend(image, alpha)`, `append(images, direction)`, `smush(images, direction, offset)` | the same | the images are converted to match |
 | `channelMask(channels)` | | limits the operations of this table called after it |
+| `draw(mvg)` | `Mvg` | shapes, paths and text in ImageMagick's drawing language, as in `magick -draw`; the `image` primitive is not supported |
+| `text(text, { left, top, gravity, align, font, weight, style, size, fill, stroke, strokeWidth, background, letterSpacing, lineSpacing })` | `DrawText` | lines split at `\n`; without `gravity`, `top` is the baseline |
 
 `average(images)` and `fromFrames(images, { delay, loop })` create a pipeline from
-several images.
+several images, and `fromDrawing(mvg, { width, height, background, scale })` one from a
+drawing, of the size given or of its `viewbox`.
+
+#### Fonts
+
+WebAssembly has no font files or installed fonts, so text, in `text()` or in a drawing,
+uses the fonts given to `addFont(bytes)`. It returns the font's names; `fonts()` lists the
+fonts added and `clearFonts()` removes them. They are kept for every pipeline.
+
+```js
+addFont(await (await fetch("/fonts/Inter-Regular.ttf")).arrayBuffer());
+addFont(await (await fetch("/fonts/Inter-Bold.ttf")).arrayBuffer());
+
+const card = await zune(photo)
+  .text("Hello", { gravity: "southeast", left: 12, top: 12, size: 32, fill: "white" })
+  .text("small print", { font: "Inter", weight: "bold", left: 12, top: 20, size: 12 })
+  .draw("fill none stroke white stroke-width 4 roundrectangle 8,8 200,100 12,12")
+  .png()
+  .toBuffer();
+```
+
+`font` is a font's full name (`"Inter Bold"`), PostScript name (`"Inter-Bold"`) or family
+(`"Inter"`, its regular font). With `weight` or `style` it is the family to pick from.
+Without `font`, text uses the added font closest to a regular one. The same names work for
+`font` and `font-family` in drawings.
+
+Drawing adds tiny-skia and ttf-parser to the module; build with
+`--no-default-features --features console_error_panic_hook` to leave it out.
 
 Methods that zune has no operation for throw an error that says so:
 `unflatten`, `clahe`, `boolean`, `bandbool`, `joinChannel`, `avif`, `heif`,

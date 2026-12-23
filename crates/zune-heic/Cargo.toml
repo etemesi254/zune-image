@@ -1,6 +1,6 @@
 [package]
 name = "zune-heic"
-version = "0.5.1"
+version = "0.5.3"
 rust-version = "1.89.0"
 authors = ["caleb <etemesicaleb@gmail.com>"]
 edition = "2024"
@@ -12,9 +12,9 @@ exclude = ["/fuzz/*", "/fuzz-samples/*", "/tests/*", "/test-output/*", "/test-ha
 description = "A fast, correct and safe HEIF/HEIC decoder, with its own HEVC decoder"
 
 [dependencies]
-zune-core = { version = "^0.5.3", path = "../zune-core" }
+zune-core = { version = "^0.5.6", path = "../zune-core" }
 # zlib/deflate compressed `unci` (uncompressed) images
-zune-inflate = { version = "^0.2", path = "../zune-inflate", default-features = false, features = ["zlib"] }
+zune-inflate = { version = "^0.2.56", path = "../zune-inflate", default-features = false, features = ["zlib"] }
 # Brotli compressed `unci` images (feature `brotli`)
 brotli-decompressor = { version = "6.3.0", optional = true }
 zune-isobmff = { version = "0.5", path = "../zune-isobmff" }

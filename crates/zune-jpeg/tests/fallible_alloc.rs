@@ -10,10 +10,14 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zune_core::bytestream::ZCursor;
+#[cfg(feature = "scaled")]
 use zune_core::colorspace::ColorSpace;
+#[cfg(feature = "scaled")]
 use zune_core::options::DecoderOptions;
 use zune_jpeg::errors::DecodeErrors;
-use zune_jpeg::{JpegDecoder, JpegScale};
+use zune_jpeg::JpegDecoder;
+#[cfg(feature = "scaled")]
+use zune_jpeg::JpegScale;
 
 struct CappingAllocator;
 
@@ -77,6 +81,7 @@ impl Drop for AllocCapGuard {
 
 #[test]
 fn fallible_allocations_return_errors_on_oom() {
+    #[cfg(feature = "scaled")]
     decode_scaled_into_returns_error_on_oom();
     decode_returns_error_on_oom();
     decode_into_returns_error_on_oom();
@@ -84,6 +89,7 @@ fn fallible_allocations_return_errors_on_oom() {
     metadata_parsing_and_icc_profile_handle_oom();
 }
 
+#[cfg(feature = "scaled")]
 fn decode_scaled_into_returns_error_on_oom() {
     let data = include_bytes!("../../../test-images/jpeg/2029.jpg").as_slice();
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);

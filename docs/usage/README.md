@@ -8,7 +8,7 @@ guide has the same sections in the same order, and the examples do the same thin
 | [Rust](rust.md)             | `zune-image`, `zune-imageprocs`           | Git, or an older release on crates.io |
 | [Python](python.md)         | `zil`                                     | Build with maturin                 |
 | [C](c.md)                   | `zil.h`, `libzil_c`                       | Build with cargo                   |
-| [JavaScript and TypeScript](javascript.md) | `zune-wasm`                | Build with wasm-pack               |
+| [JavaScript and TypeScript](javascript.md) | `zune-image` on npm         | `npm install zune-image`           |
 
 There is also a [command line tool](../../crates/zune-bin/README.md).
 
@@ -102,7 +102,7 @@ of `FilterExt`, or the operation to `execute`.
 | Flip                  | `flip`              | `flip`             | `flip`                   | `flip`, `flop`            |
 | Mirror one half       | `mirror`            | `mirror`           | `mirror`                 | `mirror`                  |
 | Transpose             | `transpose`         | `transpose`        | `transpose`              | `transpose`               |
-| Affine transform      | `affine_transform`  | `transform`, `affine_transform` | `affine`    | `affine`                  |
+| Affine transform      | `affine_transform`, `AffineDistort` | `transform`, `affine_transform` | `affine`    | `affine`                  |
 | EXIF orientation      | `auto_orient`       | `auto_orient`      | `auto_orient`            | `autoOrient`              |
 
 ### Filters
@@ -140,18 +140,38 @@ of `FilterExt`, or the operation to `execute`.
 | Depth                 | `convert_depth`     | `convert_depth`    | `change_depth`           | `toDepth`                 |
 | Premultiply alpha     | `premultiply_alpha` | `premultiply_alpha`, `unpremultiply_alpha` | `premultiply_alpha`, `unpremultiply_alpha` | `premultiplyAlpha`, `unpremultiplyAlpha` |
 
+### Ported from ImageMagick
+
+They give the same pixels as ImageMagick 7, except for edges and embossing of images with
+transparency.
+
+| Operation             | Rust                | Python             | C                        | JavaScript                |
+|-----------------------|---------------------|--------------------|--------------------------|---------------------------|
+| Levels                | `level`, `Level::inverse` | `level`, `level(inverse=True)` | `level`  | `level`                   |
+| Automatic levels      | `auto_level`        | `auto_level`       | `auto_level`             | `autoLevel`               |
+| Histogram equalization | `equalize`         | `equalize`         | `equalize`               | `equalize`                |
+| Find edges            | `edge`              | `edge`             | `edge`                   | `edge`                    |
+| Emboss                | `emboss`            | `emboss`           | `emboss`                 | `emboss`                  |
+| Remove speckles       | `despeckle`         | `despeckle`        | `despeckle`              | `despeckle`               |
+| Bilateral blur        | `bilateral_blur`    | `bilateral_blur`   | `bilateral_blur`         | `bilateralBlur`           |
+| Wrap around           | `roll`              | `roll`             | `roll`                   | `roll`                    |
+| Insert rows and columns | `splice`          | `splice`           | `splice`                 | `splice`                  |
+| Remove rows and columns | `chop`            | `chop`             | `chop`                   | `chop`                    |
+
 ### Drawing
 
-Only in Rust and on the command line for now. In Rust it needs the features `draw`, `text`
-(for text and MVG) and `system-fonts` (to find installed fonts) of `zune-imageprocs`.
+Not in Python or C yet. In Rust it needs the features `draw`, `text` (for text and MVG)
+and `system-fonts` (to find installed fonts) of `zune-imageprocs`. JavaScript has no
+installed fonts: text uses the fonts given to `addFont` (in Rust, `draw::fonts::add`).
 
-| Operation             | Rust                | `zune magick`                            |
-|-----------------------|---------------------|------------------------------------------|
-| Shapes and SVG paths  | `draw`              | `-draw`                                  |
-| Text                  | `draw_text`         | `-annotate`, `-draw "text ..."`          |
-| Drawings in ImageMagick's language | `draw_mvg`, `Mvg::render` for a new image | `-draw`, `drawing.mvg` as input |
-| Paint an area of one color | `flood_fill`   | `-floodfill`, `-draw "color ..."`        |
-| Change a color        | `replace_color`     | `-opaque`, `-transparent`                |
+| Operation             | Rust                | JavaScript                | `zune`, `zune magick`                    |
+|-----------------------|---------------------|---------------------------|------------------------------------------|
+| Shapes and SVG paths  | `draw`              | `draw("...")`             | `--draw`, `-draw`                        |
+| Text                  | `draw_text`         | `text`                    | `--draw "text ..."`, `-annotate`         |
+| Drawings in ImageMagick's language | `draw_mvg`, `Mvg::render` for a new image | `draw`, `fromDrawing` | `--draw`, `-draw`, `drawing.mvg` as input |
+| Paint an area of one color | `flood_fill`   | `draw("color ...")`       | `-floodfill`, `-draw "color ..."`        |
+| Change a color        | `replace_color`     | `draw("color ... replace")` | `-opaque`, `-transparent`              |
+| Fonts                 | `draw::fonts::add`  | `addFont`, `fonts`, `clearFonts` | files and installed fonts        |
 
 ### Several images
 
@@ -177,6 +197,54 @@ Only in Rust and on the command line for now. In Rust it needs the features `dra
 | Frame delays, loops   | `set_duration`, `set_loop_count` | `set_frame_delays`, `set_loop_count` | `zil_zimg_set_frame_delay`, `zil_zimg_set_loop_count` | `delay`, `loop` |
 | EXIF data             | `exif_strings`, `orientation` | `exif`, `orientation` | `zil_zimg_exif_value`, `zil_zimg_orientation` | `metadata` |
 | ICC profile           | `icc_chunk`, `set_icc_chunk` | `icc_profile`, `set_icc_profile` | `zil_zimg_icc_profile`, `zil_zimg_set_icc_profile` | `metadata`, `withIccProfile` |
+
+## On the command line
+
+`zune` is the command line with options of its own, `zune magick` the one that takes
+ImageMagick's. Both have every operation; `zune magick` calls the ones ImageMagick has no
+option for `-zune-...`. `zune --help` and `zune magick -help` list them all.
+
+| Operation             | `zune`                        | `zune magick`                            |
+|-----------------------|-------------------------------|------------------------------------------|
+| Resize                | `--resize`                    | `-resize`, `-scale`, `-sample`, `-thumbnail` |
+| Crop, trim            | `--crop`, `--trim`            | `-crop`, `-shave`, `-trim`               |
+| Add a border          | `--pad`                       | `-border`, `-extent`                     |
+| Rotate, flip          | `--rotate`, `--flip`, `--flop`, `--v-flip` | `-rotate`, `-flip`, `-flop` |
+| Mirror one half       | `--mirror`                    | `-zune-mirror`                           |
+| Transpose             | `--transpose`                 | `-transpose`, `-transverse`              |
+| Affine transform      | `--affine-transform`          | `-distort AffineProjection`, `-distort SRT`, `+distort` |
+| EXIF orientation      | `--auto-orient`               | `-auto-orient`                           |
+| Gaussian blur         | `--blur`                      | `-blur`, `-gaussian-blur`                |
+| Box blur              | `--box-blur`, `--mean-blur`   | `-zune-box-blur`, `-statistic Mean`      |
+| Median                | `--median-blur`               | `-median`, `-statistic Median`           |
+| Bilateral (OpenCV's)  | `--bilateral`                 | `-zune-bilateral`                        |
+| Bilateral blur        | `--bilateral-blur`            | `-bilateral-blur`                        |
+| Sharpen               | `--sharpen`                   | `-sharpen`, `-unsharp`                   |
+| Convolve              | `--convolve`                  | `-convolve`                              |
+| Sobel, Scharr         | `--sobel`, `--scharr`         | `-zune-sobel`, `-zune-scharr`            |
+| Edges, emboss, speckles | `--edge`, `--emboss`, `--despeckle` | `-edge`, `-emboss`, `-despeckle` |
+| Other statistics      | `--statistic`                 | `-statistic`                             |
+| Exposure              | `--exposure`                  | `-zune-exposure`                         |
+| Brightness, contrast  | `--brighten`, `--contrast`    | `-zune-brighten`, `-zune-contrast`, `-brightness-contrast` |
+| Levels                | `--level`, `--inverse-level`, `--stretch-contrast` | `-level`, `+level`, `-contrast-stretch`, `-normalize` |
+| Automatic levels, equalization | `--auto-level`, `--equalize` | `-auto-level`, `-equalize`      |
+| Gamma                 | `--gamma`                     | `-gamma`                                 |
+| Hue, saturation, lightness | `--hsv-adjust`, `--huerotate`, `--saturate`, `--lightness` | `-modulate` |
+| Invert, threshold     | `--invert`, `--threshold`     | `-negate`, `-threshold`                  |
+| Color matrix          | `--color-matrix`              | `-color-matrix`, `-sepia-tone`           |
+| Math expression       | `--fx`                        | `-fx`, `-evaluate`                       |
+| Hald lookup table     | `--hald-clut`                 | `-hald-clut`                             |
+| Transfer curve        | `--linearize`, `--delinearize` | `-colorspace RGB`, `-colorspace sRGB`   |
+| Built-in color profile | `--color-transform`          | `-zune-color-transform`                  |
+| ICC profile           | `--icc-transform`             | `-profile`                               |
+| Colorspace, depth     | `--colorspace`, `--grayscale`, `--depth` | `-colorspace`, `-grayscale`, `-type`, `-depth` |
+| Premultiply alpha     | `--premultiply`, `--unpremultiply` | `-alpha associate`, `-alpha disassociate` |
+| Wrap around, insert, remove | `--roll`, `--splice`, `--chop` | `-roll`, `-splice`, `-chop`       |
+| Draw                  | `--draw`                      | `-draw`, `-annotate`, `-floodfill`, `-opaque`, `-transparent` |
+| Draw one on another   | `--composite`                 | `-composite`, `-flatten`                 |
+| Mix                   | `--blend`                     | `-compose Blend -define compose:args=N -composite` |
+| Join, average         | `--append`, `--smush`, `--average` | `-append`, `+append`, `-smush`, `-average` |
+| Similarity (SSIM)     | `--ssim`                      | `zune magick compare -metric SSIM a b null:` |
 
 [Some things are only in Rust](rust.md#only-in-rust): operations and formats of your own,
 `no_std`, and changing EXIF fields.
