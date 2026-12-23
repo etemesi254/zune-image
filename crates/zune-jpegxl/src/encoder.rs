@@ -1136,6 +1136,7 @@ impl<'a> JxlSimpleEncoder<'a> {
         Ok(writer.bytes_written())
     }
 
+    #[allow(unused_mut)]
     pub(crate) fn encode_inner<B: JxlBitEncoder + Send + Sync>(
         &self, encoder: B,
     ) -> Result<FrameState, JxlEncodeErrors> {
