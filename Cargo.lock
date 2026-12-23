@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "zune-heic"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "brotli-decompressor 6.3.0",
  "zune-core 0.5.6",
