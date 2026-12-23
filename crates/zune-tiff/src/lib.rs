@@ -53,6 +53,39 @@
 //! let part = decoder.decode_region(region).unwrap();
 //! ```
 //!
+//! [`scanline_output`](TiffDecoder::scanline_output) reads a region a few rows
+//! at a time, so that neither the file nor the image has to be in memory at
+//! once. That holds for a file that is one large strip too, without
+//! compression, with Deflate or with LZW:
+//!
+//! ```no_run
+//! use std::fs::File;
+//! use std::io::BufReader;
+//!
+//! use zune_tiff::{Region, TiffDecoder};
+//!
+//! let file = BufReader::new(File::open("scan.tiff").unwrap());
+//! let mut decoder = TiffDecoder::new(file);
+//! decoder.decode_headers().unwrap();
+//! let (width, height) = decoder.dimensions().unwrap();
+//! let page = Region { x: 0, y: 0, width, height };
+//!
+//! let mut session = decoder.scanline_output(page).unwrap();
+//! // any number of rows will do, as long as there is room for one; they are
+//! // laid out as `decode_into` would write them
+//! const ROWS_AT_A_TIME: usize = 16;
+//! let mut rows = vec![0; ROWS_AT_A_TIME * session.output_row_bytes()];
+//! loop {
+//!     let read = session.read_scanlines(&mut rows).unwrap();
+//!     if read == 0 {
+//!         break;
+//!     }
+//!     let pixels = &rows[..read * session.output_row_bytes()];
+//!     println!("{read} rows, {} left", height - session.output_scanline());
+//! #   let _ = pixels;
+//! }
+//! ```
+//!
 //! # What is supported
 //!
 //! | | Decoder | Encoder |
@@ -90,7 +123,7 @@ extern crate alloc;
 
 pub use zune_core;
 
-pub use crate::decoder::TiffDecoder;
+pub use crate::decoder::{ScanlineDecodeSession, TiffDecoder};
 pub use crate::encoder::TiffEncoder;
 pub use crate::enums::{Alpha, Compression, Photometric, Predictor, SampleFormat};
 pub use crate::errors::{TiffDecoderErrors, TiffEncoderErrors};
