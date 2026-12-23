@@ -21,9 +21,9 @@ default = ["std", "jpeg"]
 
 [dependencies]
 bytemuck = { version = "1.25.0", default-features = false }
-zune-core = { path = "../zune-core", version = "^0.5.4", default-features = false }
-zune-inflate = { path = "../zune-inflate", version = "^0.2.55", default-features = false, features = ["zlib"] }
-zune-jpeg = { path = "../zune-jpeg", version = "^0.5.17", optional = true, default-features = false, features = ["x86", "neon"] }
+zune-core = { path = "../zune-core", version = "^0.5.6", default-features = false }
+zune-inflate = { path = "../zune-inflate", version = "^0.2.56", default-features = false, features = ["zlib"] }
+zune-jpeg = { path = "../zune-jpeg", version = "^0.5.18", optional = true, default-features = false, features = ["x86", "neon"] }
 
 [dev-dependencies]
 # reference decoder and encoder for differential tests

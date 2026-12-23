@@ -2619,7 +2619,7 @@ checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
 
 [[package]]
 name = "zune"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "zune-bin",
 ]
@@ -2649,8 +2649,8 @@ dependencies = [
  "zune-heic",
  "zune-image",
  "zune-imageprocs",
- "zune-inflate 0.2.55",
- "zune-jpeg 0.5.17",
+ "zune-inflate 0.2.56",
+ "zune-jpeg 0.5.18",
  "zune-png",
  "zune-qoi",
  "zune-tiff",
@@ -2667,16 +2667,16 @@ dependencies = [
  "serde_json",
  "simple_logger",
  "ureq",
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
  "zune-image",
  "zune-imageprocs",
 ]
 
 [[package]]
 name = "zune-bmp"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
@@ -2684,7 +2684,7 @@ name = "zune-capi"
 version = "0.5.0"
 dependencies = [
  "libc",
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
  "zune-image",
  "zune-imageprocs",
 ]
@@ -2697,7 +2697,7 @@ checksum = "111f7d9820f05fd715df3144e254d6fc02ee4088b0644c0ffd0efc9e6d9d2773"
 
 [[package]]
 name = "zune-core"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "log",
  "serde",
@@ -2705,9 +2705,9 @@ dependencies = [
 
 [[package]]
 name = "zune-farbfeld"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
@@ -2715,23 +2715,23 @@ name = "zune-gif"
 version = "0.5.0"
 dependencies = [
  "gif",
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
 name = "zune-hdr"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
 name = "zune-heic"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "brotli-decompressor 6.3.0",
- "zune-core 0.5.5",
- "zune-inflate 0.2.55",
+ "zune-core 0.5.6",
+ "zune-inflate 0.2.56",
  "zune-isobmff",
  "zune-png",
 ]
@@ -2756,12 +2756,12 @@ dependencies = [
  "spin",
  "ureq",
  "zune-bmp",
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
  "zune-farbfeld",
  "zune-gif",
  "zune-hdr",
  "zune-heic",
- "zune-jpeg 0.5.17",
+ "zune-jpeg 0.5.18",
  "zune-jpegxl",
  "zune-png",
  "zune-ppm",
@@ -2773,7 +2773,7 @@ dependencies = [
 
 [[package]]
 name = "zune-imageprocs"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "exmex",
  "fontdb",
@@ -2784,7 +2784,7 @@ dependencies = [
  "spin",
  "tiny-skia",
  "ttf-parser",
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
  "zune-image",
 ]
 
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "zune-inflate"
-version = "0.2.55"
+version = "0.2.56"
 dependencies = [
  "miniz_oxide 0.9.1",
  "nanorand",
@@ -2810,7 +2810,7 @@ dependencies = [
 name = "zune-isobmff"
 version = "0.5.0"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
@@ -2824,48 +2824,48 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
 name = "zune-jpegxl"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
 name = "zune-png"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "bytemuck",
  "nanorand",
  "png",
- "zune-core 0.5.5",
- "zune-inflate 0.2.55",
+ "zune-core 0.5.6",
+ "zune-inflate 0.2.56",
 ]
 
 [[package]]
 name = "zune-ppm"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
 name = "zune-psd"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
 name = "zune-qoi"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
@@ -2876,9 +2876,9 @@ dependencies = [
  "serde_json",
  "xxhash-rust",
  "zune-bmp",
- "zune-core 0.5.5",
- "zune-inflate 0.2.55",
- "zune-jpeg 0.5.17",
+ "zune-core 0.5.6",
+ "zune-inflate 0.2.56",
+ "zune-jpeg 0.5.18",
  "zune-png",
  "zune-psd",
 ]
@@ -2887,7 +2887,7 @@ dependencies = [
 name = "zune-tga"
 version = "0.5.0"
 dependencies = [
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
 ]
 
 [[package]]
@@ -2896,14 +2896,14 @@ version = "0.5.0"
 dependencies = [
  "bytemuck",
  "tiff",
- "zune-core 0.5.5",
- "zune-inflate 0.2.55",
- "zune-jpeg 0.5.17",
+ "zune-core 0.5.6",
+ "zune-inflate 0.2.56",
+ "zune-jpeg 0.5.18",
 ]
 
 [[package]]
 name = "zune-wasm"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -2913,7 +2913,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "wasm-bindgen",
  "wasm-bindgen-rayon",
- "zune-core 0.5.5",
+ "zune-core 0.5.6",
  "zune-image",
  "zune-imageprocs",
 ]

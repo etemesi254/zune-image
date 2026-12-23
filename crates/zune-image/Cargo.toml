@@ -84,18 +84,18 @@ features = ["all", "web"]
 
 [dependencies]
 # Core primitives
-zune-core = { path = "../zune-core", version = "^0.5.4" }
+zune-core = { path = "../zune-core", version = "^0.5.6" }
 # Images
-zune-jpeg = { path = "../zune-jpeg", version = "^0.5.16-rc4", optional = true, default-features = false, features = ["x86", "neon"] }
-zune-ppm = { path = "../zune-ppm", version = "^0.5.1", optional = true }
-zune-psd = { path = "../zune-psd", version = "^0.5.1", optional = true }
-zune-farbfeld = { path = "../zune-farbfeld", version = "^0.5.2", optional = true }
-zune-qoi = { path = "../zune-qoi", version = "^0.5.1", optional = true, default-features = false }
-zune-jpegxl = { path = "../zune-jpegxl", version = "^0.5.2", optional = true, default-features = false }
-zune-hdr = { path = "../zune-hdr", version = "^0.5.2", optional = true, default-features = false }
-zune-bmp = { path = "../zune-bmp", version = "^0.5.2", optional = true }
-zune-heic = { path = "../zune-heic", version = "0.5.0", optional = true, default-features = false }
-zune-png = { path = "../zune-png", version = "0.5.2", optional = true, default-features = false, features = ["sse"] }
+zune-jpeg = { path = "../zune-jpeg", version = "^0.5.18", optional = true, default-features = false, features = ["x86", "neon"] }
+zune-ppm = { path = "../zune-ppm", version = "^0.5.2", optional = true }
+zune-psd = { path = "../zune-psd", version = "^0.5.2", optional = true }
+zune-farbfeld = { path = "../zune-farbfeld", version = "^0.5.3", optional = true }
+zune-qoi = { path = "../zune-qoi", version = "^0.5.3", optional = true, default-features = false }
+zune-jpegxl = { path = "../zune-jpegxl", version = "^0.5.5", optional = true, default-features = false }
+zune-hdr = { path = "../zune-hdr", version = "^0.5.3", optional = true, default-features = false }
+zune-bmp = { path = "../zune-bmp", version = "^0.5.3", optional = true }
+zune-heic = { path = "../zune-heic", version = "0.5.2", optional = true, default-features = false }
+zune-png = { path = "../zune-png", version = "0.5.4", optional = true, default-features = false, features = ["sse"] }
 zune-gif = { path = "../zune-gif", version = "^0.5.0", optional = true, default-features = false }
 zune-tiff = { path = "../zune-tiff", version = "^0.5.0", optional = true, default-features = false }
 zune-tga = { path = "../zune-tga", version = "^0.5.0", optional = true, default-features = false }
