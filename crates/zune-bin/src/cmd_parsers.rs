@@ -89,4 +89,78 @@ mod tests {
         assert_eq!(png_compression_for_effort(9), PngCompression::High);
         assert_eq!(png_compression_for_effort(255), PngCompression::High);
     }
+
+    /// The operations of a command line, in the order given
+    fn operations(args: &[&str]) -> Result<Vec<&'static str>, String> {
+        let mut command = vec!["zune", "-i", "in.png"];
+        command.extend_from_slice(args);
+        command.extend(["-o", "out.png"]);
+        let matches = crate::cmd_args::create_cmd_args()
+            .try_get_matches_from(command)
+            .map_err(|e| e.to_string())?;
+        let mut all = vec![];
+        for id in matches.ids() {
+            let id = id.as_str();
+            if matches.try_get_many::<clap::Id>(id).is_ok() {
+                continue;
+            }
+            all.extend(crate::cmd_parsers::operations::parse_options(id, &matches)?);
+            all.extend(crate::cmd_parsers::filters::parse_options(id, &matches)?);
+        }
+        all.sort_by_key(|(index, _)| *index);
+        Ok(all.iter().map(|(_, op)| op.name()).collect())
+    }
+
+    #[test]
+    fn parses_the_imagemagick_style_operations_in_order() {
+        use zune_image::traits::OperationsTrait;
+        use zune_imageprocs::bilateral_blur::BilateralBlur;
+        use zune_imageprocs::despeckle::Despeckle;
+        use zune_imageprocs::draw::mvg::Mvg;
+        use zune_imageprocs::edge::{Edge, Emboss};
+        use zune_imageprocs::equalize::Equalize;
+        use zune_imageprocs::level::{AutoLevel, Level};
+        use zune_imageprocs::roll::Roll;
+        use zune_imageprocs::splice::{Chop, Splice};
+        use zune_imageprocs::trim::Trim;
+
+        let names = operations(&[
+            "--level", "0.1,0.9", "--roll", "3", "-4", "--equalize", "--despeckle",
+            "--splice", "1,2,3,4:red", "--chop", "1", "1", "0", "0", "--edge", "1",
+            "--emboss", "2,1.5", "--bilateral-blur", "7", "--auto-level", "per-channel",
+            "--inverse-level", "0.2,0.8,1.2", "--trim", "--draw", "fill red point 1,1",
+            "--trim", "0.1",
+        ])
+        .unwrap();
+        let expected = [
+            Level::new(0.1, 0.9, 1.0).name(),
+            Roll::new(3, -4).name(),
+            Equalize::new().name(),
+            Despeckle::new().name(),
+            Splice::new(1, 2, 3, 4).name(),
+            Chop::new(1, 1, 0, 0).name(),
+            Edge::new(1.0).name(),
+            Emboss::new(2.0, 1.5).name(),
+            BilateralBlur::new(7, 7).name(),
+            AutoLevel::new().name(),
+            Level::inverse(0.2, 0.8, 1.2).name(),
+            Trim::new(0.0).name(),
+            Mvg::new("").name(),
+            Trim::new(0.1).name(),
+        ];
+        assert_eq!(names, expected);
+
+        for bad in [
+            &["--level", "0.5"][..],
+            &["--splice", "1,2,3"],
+            &["--splice", "1,2,3,4:nocolor"],
+            &["--bilateral-blur", "0"],
+            &["--emboss", "1,2,3"],
+            &["--trim", "2"],
+            &["--auto-level", "sideways"],
+        ] {
+            assert!(operations(bad).is_err(), "{bad:?}");
+        }
+    }
+
 }

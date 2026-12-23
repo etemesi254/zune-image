@@ -644,3 +644,136 @@ leaves the image unchanged. This is the same as combining --huerotate, --saturat
 USAGE EXAMPLES:
   --hsv-adjust 0,1.3,1.0     (More saturated)
   --hsv-adjust 30,0.8,1.1    (Shift hue, desaturate and brighten slightly)";
+
+pub const LEVEL_HELP: &str = "Make BLACK black and WHITE white, and stretch the values between them
+over the whole range, with an optional gamma correction.
+
+FORMAT:
+  BLACK,WHITE[,GAMMA]
+
+BLACK and WHITE are fractions of the largest value (0.1 is 10%). A GAMMA above 1.0
+lightens the middle values. Same as ImageMagick's -level.
+
+USAGE EXAMPLES:
+  --level 0.1,0.9         (more contrast)
+  --level 0,1,1.5         (lighten the midtones)";
+
+pub const INVERSE_LEVEL_HELP: &str = "The opposite of --level: black becomes BLACK and white becomes WHITE,
+which lowers the contrast. Same as ImageMagick's +level.
+
+FORMAT:
+  BLACK,WHITE[,GAMMA]
+
+USAGE EXAMPLES:
+  --inverse-level 0.2,0.8   (a washed out look)";
+
+pub const AUTO_LEVEL_HELP: &str = "Stretch the darkest value to black and the lightest to white.
+
+By default every channel is stretched by the same amount, so colors don't change.
+With per-channel each channel is stretched on its own, which also removes a color cast.
+Same as ImageMagick's -auto-level.
+
+USAGE EXAMPLES:
+  --auto-level
+  --auto-level per-channel";
+
+pub const EQUALIZE_HELP: &str = "Histogram equalization: spread the values so each part of the range is
+used by about as many pixels.
+
+By default the histogram is of the brightness, which keeps colors close to what they
+were. With per-channel each channel gets its own histogram. Same as ImageMagick's
+-equalize.
+
+USAGE EXAMPLES:
+  --equalize
+  --equalize per-channel";
+
+pub const EDGE_HELP: &str = "Find edges: every pixel becomes how much it differs from the pixels
+around it, so flat areas become black.
+
+The window is 2 * ceil(RADIUS) + 1 pixels wide; 0 picks 5. Same as ImageMagick's -edge.
+
+USAGE EXAMPLES:
+  --edge 1";
+
+pub const EMBOSS_HELP: &str = "Make the image look raised, as if pressed into metal.
+
+FORMAT:
+  RADIUS[,SIGMA]
+
+SIGMA (default 1.0) is the standard deviation of the gaussian in pixels; a RADIUS of 0
+picks a kernel size for it. Same as ImageMagick's -emboss.
+
+USAGE EXAMPLES:
+  --emboss 1
+  --emboss 2,1.5";
+
+pub const DESPECKLE_HELP: &str = "Reduce speckle noise while keeping edges, with Crimmins' hull
+algorithm. Same as ImageMagick's -despeckle.";
+
+pub const BILATERAL_BLUR_HELP: &str = "Smooth flat areas and keep edges, comparing the brightness of whole
+pixels in a WIDTH x HEIGHT window.
+
+FORMAT:
+  WIDTH[,HEIGHT[,INTENSITY_SIGMA,SPATIAL_SIGMA]]
+
+HEIGHT defaults to WIDTH. INTENSITY_SIGMA is how different the brightness may be, in
+8 bit levels, the window's diagonal by default; SPATIAL_SIGMA is how far pixels count,
+a quarter of the diagonal by default. Large windows are fast, they are approximated.
+Same as ImageMagick's -bilateral-blur; --bilateral is OpenCV's filter.
+
+USAGE EXAMPLES:
+  --bilateral-blur 7
+  --bilateral-blur 15,15,30,4";
+
+pub const ROLL_HELP: &str = "Move the image X pixels right and Y down, wrapping around: what moves
+out on one side comes back on the other. Negative values move left and up. Same as
+ImageMagick's -roll.
+
+USAGE EXAMPLES:
+  --roll 100 -50";
+
+pub const SPLICE_HELP: &str = "Insert WIDTH columns at X and HEIGHT rows at Y, of one color.
+
+FORMAT:
+  WIDTH,HEIGHT,X,Y[:COLOR]
+
+COLOR is a name, #rrggbb, rgb(...) or none; white by default. Same as ImageMagick's
+-splice, without the gravity.
+
+USAGE EXAMPLES:
+  --splice 0,20,0,0          (a white band 20 pixels high on top)
+  --splice 10,0,50,0:red     (10 red columns from x = 50)";
+
+pub const CHOP_HELP: &str = "Remove WIDTH columns starting at X and HEIGHT rows starting at Y.
+Same as ImageMagick's -chop, without the gravity.
+
+USAGE EXAMPLES:
+  --chop 0 20 0 0           (remove the top 20 rows)";
+
+pub const TRIM_HELP: &str = "Cut away a border whose color matches the image's corners.
+
+FUZZ is how different a color can be from the corner's and still be cut, from 0.0
+(exact, the default) to 1.0. Same as ImageMagick's -trim with -fuzz.
+
+USAGE EXAMPLES:
+  --trim
+  --trim 0.05";
+
+pub const DRAW_HELP: &str = "Draw shapes, paths and text with ImageMagick's drawing language (MVG).
+
+The argument is the drawing, or @file to read it from a file. Each primitive starts
+with the settings of the ones before it, as in ImageMagick's -draw; images can't be
+loaded with the image primitive.
+
+USAGE EXAMPLES:
+  --draw \"fill red circle 50,50 50,10\"
+  --draw \"stroke blue stroke-width 3 line 0,0 100,100\"
+  --draw \"font-size 24 fill black text 10,30 'Hello'\"
+  --draw @drawing.mvg";
+
+pub const ICC_TRANSFORM_HELP: &str = "Convert from the image's ICC profile (sRGB if it has none) to the
+profile in FILE, and embed it. Same as ImageMagick's -profile with an ICC file.
+
+USAGE EXAMPLES:
+  --icc-transform DisplayP3.icc";

@@ -9,10 +9,13 @@
 use log::debug;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::affine::AffineTransform;
+use zune_imageprocs::bilateral_blur::BilateralBlur;
 use zune_imageprocs::bilateral_filter::BilateralFilter;
 use zune_imageprocs::blur::Blur;
 use zune_imageprocs::box_blur::BoxBlur;
 use zune_imageprocs::color_transform::{ColorProfiles, ColorTransform};
+use zune_imageprocs::despeckle::Despeckle;
+use zune_imageprocs::edge::{Edge, Emboss};
 use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::median::MedianBlur;
 use zune_imageprocs::scharr::Scharr;
@@ -160,6 +163,62 @@ pub fn parse_options(
                 Err(e) => return Err(e),
             }
         }
+    } else if argument == "edge" {
+        let values = args.get_many::<f64>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (radius, idx) in values.zip(indices) {
+            debug!("Parsed edge with radius {radius} at {idx}");
+            parsed_ops.push((idx, Box::new(Edge::new(*radius))));
+        }
+    } else if argument == "emboss" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let (radius, sigma) = match numbers(value, "--emboss")?[..] {
+                [radius] => (radius, 1.0),
+                [radius, sigma] => (radius, sigma),
+                _ => return Err(format!("--emboss expects RADIUS[,SIGMA], got {value:?}")),
+            };
+            debug!("Parsed emboss with radius {radius} and sigma {sigma} at {idx}");
+            parsed_ops.push((idx, Box::new(Emboss::new(radius, sigma))));
+        }
+    } else if argument == "despeckle" {
+        if let Some(indices) = args.indices_of(argument) {
+            for idx in indices {
+                debug!("Parsed despeckle at {idx}");
+                parsed_ops.push((idx, Box::new(Despeckle::new())));
+            }
+        }
+    } else if argument == "bilateral-blur" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let n = numbers(value, "--bilateral-blur")?;
+            let whole = |v: f64| {
+                if v >= 1.0 && v.fract() == 0.0 {
+                    Ok(v as usize)
+                } else {
+                    Err(format!("--bilateral-blur sizes must be positive whole numbers, got {value:?}"))
+                }
+            };
+            let (width, height, sigmas) = match n[..] {
+                [w] => (whole(w)?, whole(w)?, None),
+                [w, h] => (whole(w)?, whole(h)?, None),
+                [w, h, i, s] => (whole(w)?, whole(h)?, Some((i, s))),
+                _ => {
+                    return Err(format!(
+                        "--bilateral-blur expects WIDTH[,HEIGHT[,INTENSITY,SPATIAL]], got {value:?}"
+                    ))
+                }
+            };
+            let diagonal = ((width * width + height * height) as f64).sqrt();
+            let (intensity, spatial) = sigmas.unwrap_or((diagonal, 0.25 * diagonal));
+            debug!("Parsed bilateral blur {width}x{height} at {idx}");
+            parsed_ops.push((
+                idx,
+                Box::new(BilateralBlur::new(width, height).with_sigmas(intensity, spatial)),
+            ));
+        }
     } else if argument == "hald-clut" {
         if let Some(indices) = args.indices_of(argument) {
             for idx in indices {
@@ -203,4 +262,16 @@ pub fn parse_bilateral(values: &str) -> Result<BilateralFilter, String> {
     })?;
 
     Ok(BilateralFilter::new(d, sigma_color, sigma_space))
+}
+
+/// Numbers separated by commas
+fn numbers(value: &str, option: &str) -> Result<Vec<f64>, String> {
+    value
+        .split(',')
+        .map(|x| {
+            x.trim()
+                .parse::<f64>()
+                .map_err(|_| format!("Could not parse {x:?} in {option} {value:?} as a number"))
+        })
+        .collect()
 }

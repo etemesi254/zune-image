@@ -13,8 +13,10 @@ use clap::{value_parser, Arg, ArgAction, ArgGroup, Command, ValueEnum};
 use zune_image::codecs::ImageFormat;
 
 use crate::cmd_args::help_strings::{
-    AFFINE_TRANSFORM_HELP, AFTER_HELP, APPEND_HELP, AUTO_ORIENT_HELP, AVERAGE_HELP,
-    BILATERAL_FILTER_HELP, BLEND_HELP, BOX_BLUR_HELP, BRIGHTEN_HELP, COLORSPACE_HELP,
+    AFFINE_TRANSFORM_HELP, AFTER_HELP, APPEND_HELP, AUTO_LEVEL_HELP, AUTO_ORIENT_HELP, AVERAGE_HELP,
+    BILATERAL_BLUR_HELP, BILATERAL_FILTER_HELP, CHOP_HELP, DESPECKLE_HELP, DRAW_HELP, EDGE_HELP,
+    EMBOSS_HELP, EQUALIZE_HELP, ICC_TRANSFORM_HELP, INVERSE_LEVEL_HELP, LEVEL_HELP, ROLL_HELP,
+    SPLICE_HELP, TRIM_HELP, BLEND_HELP, BOX_BLUR_HELP, BRIGHTEN_HELP, COLORSPACE_HELP,
     COLOR_MATRIX_HELP, COLOR_TRANSFORM_HELP, COMPOSITE_HELP, CONTRAST_HELP, CONVOLVE_HELP,
     CROP_HELP, DELINEARIZE_HELP, DEPTH_HELP, EFFORT_HELP, ENCODE_THREADS_HELP, EXPOSURE_HELP,
     FLIP_HELP, FLOP_HELP, FX_HELP, GAMMA_HELP, GAUSSIAN_BLUR_HELP, GRAYSCALE_HELP,
@@ -411,6 +413,70 @@ fn add_operations() -> (Vec<Arg>, ArgGroup) {
             .help("Add a border, e.g. 10, 10x20, 5,10,5,10, 10:replicate or 10:1.0")
             .long_help(PAD_HELP)
             .value_name("SIZE[:METHOD]"),
+        Arg::new("level")
+            .long("level")
+            .help("Make BLACK black and WHITE white (fractions), e.g. 0.1,0.9 or 0,1,1.5 with a gamma")
+            .long_help(LEVEL_HELP)
+            .value_name("BLACK,WHITE[,GAMMA]")
+            .allow_hyphen_values(true),
+        Arg::new("inverse-level")
+            .long("inverse-level")
+            .help("The opposite of --level: black becomes BLACK and white WHITE, less contrast")
+            .long_help(INVERSE_LEVEL_HELP)
+            .value_name("BLACK,WHITE[,GAMMA]")
+            .allow_hyphen_values(true),
+        Arg::new("auto-level")
+            .long("auto-level")
+            .help("Stretch the darkest value to black and the lightest to white")
+            .long_help(AUTO_LEVEL_HELP)
+            .num_args(0..=1)
+            .default_missing_value("together")
+            .value_parser(["together", "per-channel"]),
+        Arg::new("equalize")
+            .long("equalize")
+            .help("Histogram equalization, of the brightness or per-channel")
+            .long_help(EQUALIZE_HELP)
+            .num_args(0..=1)
+            .default_missing_value("together")
+            .value_parser(["together", "per-channel"]),
+        Arg::new("roll")
+            .long("roll")
+            .help("Move the image X right and Y down, wrapping around")
+            .long_help(ROLL_HELP)
+            .value_names(["x", "y"])
+            .allow_negative_numbers(true)
+            .value_parser(value_parser!(i64)),
+        Arg::new("splice")
+            .long("splice")
+            .help("Insert columns and rows of a color, e.g. 0,20,0,0 or 10,0,50,0:red")
+            .long_help(SPLICE_HELP)
+            .value_name("WIDTH,HEIGHT,X,Y[:COLOR]"),
+        Arg::new("chop")
+            .long("chop")
+            .help("Remove WIDTH columns from X and HEIGHT rows from Y")
+            .long_help(CHOP_HELP)
+            .value_names(["width", "height", "x", "y"])
+            .value_parser(value_parser!(usize)),
+        Arg::new("trim")
+            .long("trim")
+            .help("Cut away a border that matches the corners, FUZZ from 0 (default) to 1")
+            .long_help(TRIM_HELP)
+            .value_name("FUZZ")
+            .num_args(0..=1)
+            .default_missing_value("0")
+            .value_parser(value_parser!(f32)),
+        Arg::new("draw")
+            .long("draw")
+            .help("Draw shapes, paths and text in ImageMagick's MVG language, or @file")
+            .long_help(DRAW_HELP)
+            .value_name("MVG|@FILE")
+            .allow_hyphen_values(true),
+        Arg::new("icc-transform")
+            .long("icc-transform")
+            .help("Convert to the ICC profile in FILE and embed it")
+            .long_help(ICC_TRANSFORM_HELP)
+            .value_name("FILE")
+            .value_parser(value_parser!(OsString)),
         Arg::new("color-matrix")
             .long("color-matrix")
             .help("Apply a color matrix: a preset (sepia, grayscale, hue-rotate:90, ...) or 9/12/16/20 numbers")
@@ -600,6 +666,27 @@ fn add_filters() -> (Vec<Arg>, ArgGroup) {
             .help("Apply a bilateral filter/edge smoothing (e.g., '9,75.0,75.0')")
             .long_help(BILATERAL_FILTER_HELP)
             .action(ArgAction::Append),
+        Arg::new("edge")
+            .long("edge")
+            .help("Find edges, flat areas become black")
+            .long_help(EDGE_HELP)
+            .value_name("radius")
+            .value_parser(value_parser!(f64)),
+        Arg::new("emboss")
+            .long("emboss")
+            .help("Make the image look raised, e.g. 1 or 2,1.5")
+            .long_help(EMBOSS_HELP)
+            .value_name("RADIUS[,SIGMA]"),
+        Arg::new("despeckle")
+            .long("despeckle")
+            .help("Reduce speckle noise while keeping edges")
+            .long_help(DESPECKLE_HELP)
+            .action(ArgAction::SetTrue),
+        Arg::new("bilateral-blur")
+            .long("bilateral-blur")
+            .help("Smooth flat areas and keep edges, by brightness, e.g. 7 or 15,15,30,4")
+            .long_help(BILATERAL_BLUR_HELP)
+            .value_name("WIDTH[,HEIGHT[,INTENSITY,SPATIAL]]"),
         Arg::new("hald-clut")
             .long("hald-clut")
             .help("Apply a Hald-CLUT color grade using the last two loaded images.")

@@ -15,6 +15,13 @@ use zune_image::core_filters::depth::Depth;
 use zune_image::metadata::AlphaState;
 use zune_imageprocs::append::{Append, AppendDirection};
 use zune_imageprocs::auto_orient::AutoOrient;
+use zune_imageprocs::color_transform::IccTransform;
+use zune_imageprocs::draw::mvg::Mvg;
+use zune_imageprocs::equalize::Equalize;
+use zune_imageprocs::level::{AutoLevel, Level};
+use zune_imageprocs::roll::Roll;
+use zune_imageprocs::splice::{Chop, Splice};
+use zune_imageprocs::trim::Trim;
 use zune_imageprocs::average::AverageSequence;
 use zune_imageprocs::blend::Blend;
 use zune_imageprocs::brighten::Brighten;
@@ -445,6 +452,114 @@ pub fn parse_options(
             let function = parse_transfer_function(value)?;
             debug!("Parsed {argument} with {function:?} at {idx}");
             parsed_ops.push((idx, Box::new(TransferCurve::new(function, conversion))));
+        }
+    } else if argument == "level" || argument == "inverse-level" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let parts = value
+                .split(',')
+                .map(|x| x.trim().parse::<f64>())
+                .collect::<Result<Vec<f64>, _>>()
+                .map_err(|_| format!("Could not parse --{argument} {value:?}, expected BLACK,WHITE[,GAMMA]"))?;
+            let (black, white, gamma) = match parts[..] {
+                [black, white] => (black, white, 1.0),
+                [black, white, gamma] if gamma > 0.0 => (black, white, gamma),
+                _ => {
+                    return Err(format!(
+                        "--{argument} expects BLACK,WHITE[,GAMMA] with a positive gamma, got {value:?}"
+                    ))
+                }
+            };
+            let level = if argument == "level" {
+                Level::new(black, white, gamma)
+            } else {
+                Level::inverse(black, white, gamma)
+            };
+            debug!("Parsed {argument} {black},{white},{gamma} at {idx}");
+            parsed_ops.push((idx, Box::new(level)));
+        }
+    } else if argument == "auto-level" || argument == "equalize" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let per_channel = value == "per-channel";
+            debug!("Parsed {argument} ({value}) at {idx}");
+            if argument == "auto-level" {
+                parsed_ops.push((idx, Box::new(AutoLevel::new().per_channel(per_channel))));
+            } else {
+                parsed_ops.push((idx, Box::new(Equalize::new().per_channel(per_channel))));
+            }
+        }
+    } else if argument == "roll" {
+        let values: Vec<&i64> = args.get_many::<i64>(argument).unwrap().collect();
+        let indices: Vec<usize> = args.indices_of(argument).unwrap().collect();
+        for (chunk, idx_chunk) in values.chunks(2).zip(indices.chunks(2)) {
+            debug!("Parsed roll {},{} at {}", chunk[0], chunk[1], idx_chunk[0]);
+            parsed_ops.push((idx_chunk[0], Box::new(Roll::new(*chunk[0], *chunk[1]))));
+        }
+    } else if argument == "splice" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let (sizes, color) = match value.split_once(':') {
+                Some((sizes, color)) => (sizes, crate::magick::parse_color(color.trim())?),
+                None => (value.as_str(), [1.0; 4]),
+            };
+            let parts = sizes
+                .split(',')
+                .map(|x| x.trim().parse::<usize>())
+                .collect::<Result<Vec<usize>, _>>()
+                .map_err(|_| format!("Could not parse --splice {value:?}, expected WIDTH,HEIGHT,X,Y[:COLOR]"))?;
+            let [width, height, x, y] = parts[..] else {
+                return Err(format!(
+                    "--splice expects WIDTH,HEIGHT,X,Y[:COLOR], got {value:?}"
+                ));
+            };
+            debug!("Parsed splice {width}x{height} at {x},{y} at {idx}");
+            parsed_ops.push((idx, Box::new(Splice::new(width, height, x, y).with_color(color))));
+        }
+    } else if argument == "chop" {
+        let values: Vec<&usize> = args.get_many::<usize>(argument).unwrap().collect();
+        let indices: Vec<usize> = args.indices_of(argument).unwrap().collect();
+        for (chunk, idx_chunk) in values.chunks(4).zip(indices.chunks(4)) {
+            debug!("Parsed chop {:?} at {}", chunk, idx_chunk[0]);
+            parsed_ops.push((
+                idx_chunk[0],
+                Box::new(Chop::new(*chunk[0], *chunk[1], *chunk[2], *chunk[3])),
+            ));
+        }
+    } else if argument == "trim" {
+        let values = args.get_many::<f32>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (fuzz, idx) in values.zip(indices) {
+            if !(0.0..=1.0).contains(fuzz) {
+                return Err(format!("--trim fuzz should be between 0 and 1, got {fuzz}"));
+            }
+            debug!("Parsed trim with fuzz {fuzz} at {idx}");
+            parsed_ops.push((idx, Box::new(Trim::new(*fuzz))));
+        }
+    } else if argument == "draw" {
+        let values = args.get_many::<String>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (value, idx) in values.zip(indices) {
+            let script = match value.strip_prefix('@') {
+                Some(path) => std::fs::read_to_string(path)
+                    .map_err(|e| format!("Could not read --draw file {path:?}: {e}"))?,
+                None => value.clone(),
+            };
+            debug!("Parsed draw at {idx}");
+            parsed_ops.push((idx, Box::new(Mvg::new(script))));
+        }
+    } else if argument == "icc-transform" {
+        let values = args.get_many::<std::ffi::OsString>(argument).unwrap();
+        let indices = args.indices_of(argument).unwrap();
+        for (path, idx) in values.zip(indices) {
+            let icc = std::fs::read(path)
+                .map_err(|e| format!("Could not read ICC profile {path:?}: {e}"))?;
+            let transform = IccTransform::new(icc).map_err(|e| format!("--icc-transform: {e}"))?;
+            debug!("Parsed ICC transform to {path:?} at {idx}");
+            parsed_ops.push((idx, Box::new(transform)));
         }
     } else if argument == "hsv-adjust" {
         let values = args.get_many::<String>(argument).unwrap();

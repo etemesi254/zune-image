@@ -234,6 +234,55 @@ const CASES: &[(&[&str], f64)] = &[
     (&["photo.png", "-normalize"], 0.5),
     (&["photo.png", "-contrast-stretch", "5%x3%"], 0.5),
     (&["photo.png", "-sepia-tone", "80%"], 3.0),
+    // filters ported from ImageMagick
+    (&["photo.png", "-edge", "1"], 0.0),
+    (&["photo.png", "-edge", "0"], 0.0),
+    (&["photo.png", "-emboss", "1"], 1.0),
+    (&["photo.png", "-emboss", "0x2"], 1.0),
+    (&["photo.png", "-equalize"], 0.7),
+    (&["alpha.png", "-equalize"], 0.7),
+    (&["photo.png", "-channel", "R", "-equalize"], 0.0),
+    (&["photo.png", "-despeckle"], 0.0),
+    (&["alpha.png", "-despeckle"], 0.0),
+    (&["photo.png", "-bilateral-blur", "5x3"], 0.1),
+    (&["photo.png", "-bilateral-blur", "7x7+20+3"], 0.1),
+    // large windows use layers of brightness
+    (&["photo.png", "-bilateral-blur", "31"], 0.4),
+    (&["photo.png", "-level", "10%,90%,1.6"], 0.0),
+    (&["photo.png", "+level", "10%,90%,0.7"], 0.0),
+    (&["photo.png", "-level", "5000,50000"], 0.0),
+    (&["alpha.png", "-channel", "A", "-level", "30%,70%"], 0.0),
+    (&["photo.png", "-auto-level"], 0.0),
+    (&["photo.png", "-channel", "R", "-auto-level"], 0.0),
+    // moving pixels
+    (&["photo.png", "-roll", "+100-33"], 0.0),
+    (&["photo.png", "-roll", "+50%+10%"], 0.0),
+    (&["photo.png", "-shave", "10x20"], 0.0),
+    (&["photo.png", "-shave", "5%x0"], 0.0),
+    // too large: ImageMagick warns and keeps the image
+    (&["photo.png", "-shave", "300"], 0.0),
+    (&["photo.png", "-chop", "500x1"], 0.0),
+    (&["photo.png", "-chop", "20x10+30+40"], 0.0),
+    (&["photo.png", "-gravity", "center", "-chop", "50%x10%+20-30"], 0.0),
+    (&["photo.png", "-chop", "30x20-10-5"], 0.0),
+    (&["photo.png", "-splice", "20x10+30+40"], 0.0),
+    (&["photo.png", "-background", "red", "-gravity", "center", "-splice", "21x11"], 0.0),
+    (&["photo.png", "-background", "blue", "-gravity", "west", "-splice", "10x10+5+5"], 0.0),
+    (&["alpha.png", "-background", "none", "-gravity", "southeast", "-splice", "7x9"], 0.0),
+    // a line through the middle gray
+    (&["photo.png", "-brightness-contrast", "20"], 0.0),
+    (&["photo.png", "-brightness-contrast", "-10x30"], 0.0),
+    (&["photo.png", "-brightness-contrast", "0x-50"], 0.0),
+    (&["photo.png", "-depth", "16", "-brightness-contrast", "15x25"], 0.1),
+    (&["alpha.png", "-brightness-contrast", "15x25"], 0.1),
+    (&["photo.png", "-channel", "R", "-brightness-contrast", "30x20"], 0.1),
+    // bilinear in linear light, so antialiased edges differ
+    (&["photo.png", "-virtual-pixel", "background", "-background", "black", "-filter", "point", "-interpolate", "bilinear", "-distort", "SRT", "30"], 1.0),
+    (&["photo.png", "-virtual-pixel", "background", "-background", "black", "-filter", "point", "-interpolate", "bilinear", "-distort", "SRT", "50,60,0.8,-20"], 1.0),
+    (&["photo.png", "-virtual-pixel", "background", "-background", "white", "-filter", "point", "-interpolate", "bilinear", "-distort", "AffineProjection", "1,0.2,0.3,1,10,-5"], 2.0),
+    (&["alpha.png", "-virtual-pixel", "transparent", "-filter", "point", "-interpolate", "bilinear", "-distort", "SRT", "1.3,10"], 1.0),
+    (&["photo.png", "(", "photo.png", "-negate", ")", "-compose", "blend", "-define", "compose:args=30", "-composite"], 0.0),
+    (&["photo.png", "(", "photo.png", "-flop", ")", "-compose", "blend", "-define", "compose:args=70x30", "-composite"], 0.1),
 ];
 
 #[test]
@@ -616,11 +665,153 @@ fn reads_drawings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What a command writes to `info:`, through a file
+fn info(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = dir.join("info.txt");
+    let _ = std::fs::remove_file(&out);
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| {
+            let p = dir.join(a);
+            if p.exists() { p.to_string_lossy().into_owned() } else { a.to_string() }
+        })
+        .chain([format!("info:{}", out.display())])
+        .collect();
+    super::run(&args)?;
+    Ok(std::fs::read_to_string(&out).unwrap())
+}
+
+#[test]
+fn formats_and_animations() {
+    let dir = std::env::temp_dir().join(format!("zune-magick-format-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let small = dir.join("small.png");
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    super::run(&["-size", "4x3", "xc:red", &s(&small)].map(String::from)).unwrap();
+
+    let line = info(&dir, &["small.png"]).unwrap();
+    assert!(line.starts_with(&format!("{} PNG 4x3 4x3+0+0 8-bit TrueColor sRGB ", s(&small))), "{line}");
+    let text = info(&dir, &["small.png", "-format", "%wx%h %m %e %t %[fx:w*h/2] %[fx:mean] %[pixel:p{0,0}] %[hex:p{1,1}] %%\\n"]);
+    assert_eq!(text.unwrap(), "4x3 PNG png small 6 0.333333 srgb(255,0,0) FF0000 %\n");
+    let text = info(&dir, &["-size", "2x2", "xc:none", "-format", "%[fx:mean.a] %[fx:-2^2] %[fx:w>1?7:8] %[fx:mod(7,3)] %[fx:1e-7]"]);
+    assert_eq!(text.unwrap(), "0 -4 7 1 1e-07");
+    for bad in ["%[fx:w+]", "%[nonsense]", "%[fx:"] {
+        assert!(info(&dir, &["small.png", "-format", bad]).is_err(), "{bad}");
+    }
+
+    // an animation, with delays for the images read after -delay
+    let gif = s(&dir.join("anim.gif"));
+    let args = ["-delay", "20", &s(&small), &s(&small), "-negate", "-delay", "5x10", &s(&small), "-loop", "3", &gif];
+    super::run(&args.map(String::from)).unwrap();
+    assert_eq!(info(&dir, &["anim.gif", "-format", "%T %s %n|"]).unwrap(), "20 0 3|20 1 3|50 2 3|");
+    let image = load(&dir.join("anim.gif"));
+    assert_eq!((image.frames_ref().len(), image.metadata().loop_count()), (3, Some(3)));
+    // numbered names
+    super::run(&["anim.gif", "frame%02d.png"].map(|a| s(&dir.join(a)))).unwrap();
+    assert!(dir.join("frame02.png").exists());
+    // the frames must have the same size
+    let tall = s(&dir.join("tall.png"));
+    super::run(&["-size", "4x9", "xc:blue", &tall].map(String::from)).unwrap();
+    assert!(super::run(&[s(&small), tall, gif]).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formats_match_imagemagick() {
+    let im = match imagemagick() {
+        Ok(im) => im,
+        Err(reason) => {
+            if std::env::var("ZUNE_REQUIRE_IMAGEMAGICK").is_ok() {
+                panic!("{reason}");
+            }
+            eprintln!("skipping the ImageMagick comparison of escapes: {reason}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("zune-magick-escapes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-images/jpeg/2029.jpg");
+    run_im(&im, &dir, &[source.to_str().unwrap(), "photo.png"]);
+    run_im(&im, &dir, &["photo.png", "-alpha", "set", "-channel", "A", "-fx", "i/w", "+channel", "alpha.png"]);
+    run_im(&im, &dir, &["photo.png", "-colorspace", "gray", "gray.png"]);
+    run_im(&im, &dir, &["-delay", "30", "photo.png", "-resize", "20x20!", "(", "+clone", "-negate", ")", "anim.gif"]);
+
+    let formats = [
+        "%w|%h|%g|%G|%m|%f|%e|%t|%b|%B|%n|%p|%s|%z|%q|%x|%X|%O|%P|%T|%A|%D|%%",
+        "%[mean] %[standard-deviation] %[median] %[min] %[max] %[colors] %[type] %[opaque] %[channels]",
+        "%[fx:mean] %[fx:standard_deviation] %[fx:mean.r] %[fx:maxima.r] %[fx:median] %[fx:w/h]",
+        "%[fx:p{10,20}.g] %[fx:luma] %[fx:2^10] %[fx:-2^2] %[fx:int(w/7)] %[fx:hypot(3,4)] %[fx:QuantumRange]",
+        "%[pixel:p{10,20}] %[hex:p{10,20}]",
+    ];
+    let mut failures = vec![];
+    for file in ["photo.png", "alpha.png", "gray.png", "anim.gif"] {
+        for format in formats {
+            let format = format!("{format}\\n");
+            let expected = Command::new(&im[0])
+                .args(&im[1..])
+                .args([file, "-format", &format, "info:"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            let expected = String::from_utf8_lossy(&expected.stdout).replace(&*dir.to_string_lossy(), "");
+            let actual = info(&dir, &[file, "-format", &format]).unwrap_or_else(|e| e);
+            let actual = actual.replace(&format!("{}/", dir.display()), "");
+            if expected != actual {
+                failures.push(format!("{file} {format}\n  ImageMagick: {expected}\n  zune:        {actual}"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "differences from ImageMagick:\n{}", failures.join("\n"));
+}
+
 #[test]
 fn reports_unsupported_options() {
-    let args: Vec<String> = ["in.png", "-distort", "SRT", "30", "out.png"]
+    let args: Vec<String> = ["in.png", "-morphology", "Convolve", "Sobel", "out.png"]
         .map(String::from)
         .to_vec();
     let err = super::run(&args).unwrap_err();
-    assert!(err.contains("-distort"), "{err}");
+    assert!(err.contains("-morphology"), "{err}");
+}
+
+#[test]
+fn zune_operators_and_compare() {
+    let dir = std::env::temp_dir().join(format!("zune-magick-ops-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-images/jpeg/2029.jpg");
+    let photo = photo.to_str().unwrap().to_string();
+    let out = dir.join("out.png");
+    let out = out.to_str().unwrap();
+    for op in [
+        &["-zune-bilateral", "9,75,75"][..],
+        &["-zune-box-blur", "3"],
+        &["-zune-brighten", "0.2"],
+        &["-zune-contrast", "40"],
+        &["-zune-exposure", "1.5,0.05"],
+        &["-zune-mirror", "East"],
+        &["-zune-sobel"],
+        &["-zune-scharr"],
+        &["-zune-color-transform", "Display-P3"],
+        &["-channel", "G", "-zune-brighten", "0.5"],
+    ] {
+        let mut args = vec![photo.clone()];
+        args.extend(op.iter().map(|x| x.to_string()));
+        args.push(out.to_string());
+        super::run(&args).unwrap_or_else(|e| panic!("{op:?}: {e}"));
+        assert_eq!(load(Path::new(out)).dimensions(), (388, 477), "{op:?}");
+    }
+    let bad = super::run(&[photo.clone(), "-zune-mirror".into(), "up".into(), out.into()]);
+    assert!(bad.unwrap_err().contains("North"));
+
+    let blurred = dir.join("blurred.png").to_str().unwrap().to_string();
+    super::run(&[photo.clone(), "-blur".into(), "0x1".into(), blurred.clone()]).unwrap();
+    let args = |files: &[&str]| -> Vec<String> {
+        ["-metric", "SSIM"].iter().chain(files).map(|x| x.to_string()).collect()
+    };
+    assert_eq!(super::compare(&args(&[&photo, &photo, "null:"])), Ok(true));
+    assert_eq!(super::compare(&args(&[&photo, &blurred, "null:"])), Ok(false));
+    assert!(super::compare(&args(&[&photo, &blurred, out])).is_err());
+    let rmse: Vec<String> = ["-metric", "RMSE", &photo, &blurred].map(String::from).to_vec();
+    assert!(super::compare(&rmse).unwrap_err().contains("SSIM"));
 }

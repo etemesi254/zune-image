@@ -29,30 +29,48 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::metadata::AlphaState;
 use zune_image::traits::OperationsTrait;
+use zune_imageprocs::affine::{AffineDistort, AffineTransform};
 use zune_imageprocs::auto_orient::AutoOrient;
 use zune_imageprocs::average::AverageSequence;
+use zune_imageprocs::bilateral_blur::BilateralBlur;
+use zune_imageprocs::bilateral_filter::BilateralFilter;
+use zune_imageprocs::blend::Blend;
 use zune_imageprocs::blur::Blur;
+use zune_imageprocs::box_blur::BoxBlur;
+use zune_imageprocs::brighten::Brighten;
 use zune_imageprocs::color_matrix::ColorMatrix;
-use zune_imageprocs::color_transform::IccTransform;
+use zune_imageprocs::color_transform::{ColorProfiles, ColorTransform, IccTransform};
 use zune_imageprocs::composite::{Composite, CompositeMethod};
+use zune_imageprocs::contrast::Contrast;
 use zune_imageprocs::crop::Crop;
+use zune_imageprocs::despeckle::Despeckle;
 use zune_imageprocs::draw::mvg::{self, Mvg};
 use zune_imageprocs::draw::text::DrawText;
 use zune_imageprocs::draw::{Affine, FloodFill, Paint, ReplaceColor, Style};
+use zune_imageprocs::edge::{Edge, Emboss};
+use zune_imageprocs::equalize::Equalize;
+use zune_imageprocs::exposure::Exposure;
 use zune_imageprocs::flip::{Flip, FlipDirection};
 use zune_imageprocs::fx::Fx;
 use zune_imageprocs::gamma::Gamma;
 use zune_imageprocs::hald_clut::HaldClut;
 use zune_imageprocs::hsv_adjust::HsvAdjust;
 use zune_imageprocs::invert::Invert;
+use zune_imageprocs::level::{AutoLevel, Level};
 use zune_imageprocs::median::MedianBlur;
+use zune_imageprocs::mirror::{Mirror, MirrorMode};
 use zune_imageprocs::pad::{Pad, PadMethod};
 use zune_imageprocs::premul_alpha::PremultiplyAlpha;
 use zune_imageprocs::resize::{Resize, ResizeDimensions, ResizeMethod};
+use zune_imageprocs::roll::Roll;
 use zune_imageprocs::rotate::Rotate;
+use zune_imageprocs::scharr::Scharr;
 use zune_imageprocs::sharpen::Sharpen;
+use zune_imageprocs::sobel::Sobel;
 use zune_imageprocs::spatial::SpatialOps;
 use zune_imageprocs::spatial_ops::SpatialOperations;
+use zune_imageprocs::ssim::ssim;
+use zune_imageprocs::splice::{Chop, Splice};
 use zune_imageprocs::threshold::{Threshold, ThresholdMethod};
 use zune_imageprocs::transfer_curve::{ConversionType, TransferCurve, TransferFunction};
 use zune_imageprocs::transpose::Transpose;
@@ -61,6 +79,7 @@ use zune_imageprocs::trim::Trim;
 use crate::cmd_parsers::operations::parse_geometry;
 use crate::cmd_parsers::spec::{convolve_from_weights, parse_number_list};
 use crate::magick::color::{parse_color, Rgba};
+use crate::magick::format::{Context, Info, Picture};
 use crate::magick::geometry::{
     parse_index_list, parse_radius_sigma, parse_size, split_offset, Gravity,
 };
@@ -74,8 +93,26 @@ struct Settings {
     /// Channels later operators may change, from `-channel`
     channel: ChannelMask,
     compose: CompositeMethod,
+    /// `-compose Blend`, which isn't a [`CompositeMethod`]
+    blend: bool,
+    /// What `-distort` fills the uncovered area with, from `-virtual-pixel`; `None`
+    /// for `-background`
+    virtual_pixel: Option<Rgba>,
+    /// `-define compose:args=...`, for `-compose Blend`
+    compose_args: Option<String>,
     /// From `-density`, `None` until it is given
     density: Option<f64>,
+    /// `-delay`: ticks, ticks per second, and `<` or `>` to change only longer or shorter
+    /// delays. For images read after it.
+    delay: Option<(usize, usize, Option<char>)>,
+    /// `-dispose`, for images read after it
+    dispose: Option<String>,
+    /// `-format`, for `info:`, `-identify` and `-print`
+    format: Option<String>,
+    /// `-loop`, for animations written
+    loop_count: Option<u32>,
+    /// `-precision`: significant digits of numbers in escapes
+    precision: usize,
     /// What -draw and -annotate start with
     draw: mvg::Settings,
     filter: Option<ResizeMethod>,
@@ -96,7 +133,15 @@ impl Default for Settings {
             bordercolor: [223.0 / 255.0, 223.0 / 255.0, 223.0 / 255.0, 1.0],
             channel: ChannelMask::ALL,
             compose: CompositeMethod::Over,
+            blend: false,
+            virtual_pixel: None,
+            compose_args: None,
             density: None,
+            delay: None,
+            dispose: None,
+            format: None,
+            loop_count: None,
+            precision: 6,
             draw: mvg::Settings::default(),
             filter: None,
             fuzz: 0.0,
@@ -112,10 +157,12 @@ impl Default for Settings {
 
 pub struct Interpreter {
     /// One list of images per level of parentheses
-    stack: Vec<Vec<Image>>,
+    stack: Vec<Vec<Picture>>,
     settings: Settings,
     /// Whether anything was written by `-write`
     written: bool,
+    /// For `identify`, which writes less than `info:`
+    pub identify: bool,
 }
 
 type Res<T = ()> = Result<T, String>;
@@ -145,7 +192,22 @@ const CHANNEL_OPERATORS: &[&str] = &[
     "fx",
     "color-matrix",
     "composite",
+    "edge",
+    "emboss",
+    "equalize",
+    "despeckle",
+    "level",
+    "auto-level",
+    "bilateral-blur",
     "hald-clut",
+    "brightness-contrast",
+    "zune-bilateral",
+    "zune-box-blur",
+    "zune-brighten",
+    "zune-contrast",
+    "zune-exposure",
+    "zune-sobel",
+    "zune-scharr",
 ];
 
 /// ImageMagick 7's default channels: every channel, alpha included. Naming the
@@ -197,6 +259,53 @@ fn parse_channel(arg: &str) -> Res<ChannelMask> {
     Ok(mask)
 }
 
+/// Exactly `count` numbers separated by commas
+fn numbers(arg: &str, count: usize, what: &str) -> Res<Vec<f32>> {
+    let n = parse_number_list(arg)?;
+    if n.len() == count {
+        Ok(n)
+    } else {
+        Err(format!("invalid argument `{arg}`, expected {what}"))
+    }
+}
+
+/// The transform of `-distort method args` for an image of `size`
+fn distortion(method: &str, args: &str, size: (usize, usize)) -> Res<AffineTransform> {
+    let n: Vec<f32> = parse_number_list(args)?;
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    match method.to_lowercase().as_str() {
+        // sx,rx,ry,sy,tx,ty: x' = sx*x + ry*y + tx and y' = rx*x + sy*y + ty
+        "affineprojection" => match n[..] {
+            [sx, rx, ry, sy, tx, ty] => Ok(AffineTransform::new(sx, ry, rx, sy, tx, ty)),
+            [sx, rx, ry, sy] => Ok(AffineTransform::new(sx, ry, rx, sy, 0.0, 0.0)),
+            _ => Err(format!("AffineProjection needs 6 numbers, sx,rx,ry,sy,tx,ty, got `{args}`")),
+        },
+        // [x,y] [scale-x[,scale-y]] angle [new-x,new-y]
+        "scalerotatetranslate" | "srt" => {
+            let (x, y, sx, sy, angle, nx, ny) = match n[..] {
+                [a] => (w / 2.0, h / 2.0, 1.0, 1.0, a, None, None),
+                [s, a] => (w / 2.0, h / 2.0, s, s, a, None, None),
+                [x, y, a] => (x, y, 1.0, 1.0, a, None, None),
+                [x, y, s, a] => (x, y, s, s, a, None, None),
+                [x, y, sx, sy, a] => (x, y, sx, sy, a, None, None),
+                [x, y, s, a, nx, ny] => (x, y, s, s, a, Some(nx), Some(ny)),
+                [x, y, sx, sy, a, nx, ny] => (x, y, sx, sy, a, Some(nx), Some(ny)),
+                _ => return Err(format!("ScaleRotateTranslate needs 1 to 7 numbers, got `{args}`")),
+            };
+            if sx == 0.0 || sy == 0.0 {
+                return Err("ScaleRotateTranslate can't scale by 0".to_string());
+            }
+            Ok(AffineTransform::translation(nx.unwrap_or(x), ny.unwrap_or(y))
+                .then(&AffineTransform::rotation(angle))
+                .then(&AffineTransform::scale(sx, sy))
+                .then(&AffineTransform::translation(-x, -y)))
+        }
+        _ => Err(format!(
+            "distort method `{method}` is not supported, only AffineProjection and ScaleRotateTranslate (SRT)"
+        )),
+    }
+}
+
 fn parse_f64(v: &str, what: &str) -> Res<f64> {
     v.trim()
         .parse::<f64>()
@@ -209,6 +318,7 @@ impl Interpreter {
             stack: vec![vec![]],
             settings: Settings::default(),
             written: false,
+            identify: false,
         }
     }
 
@@ -271,15 +381,15 @@ impl Interpreter {
         Ok(())
     }
 
-    fn list(&mut self) -> &mut Vec<Image> {
+    fn list(&mut self) -> &mut Vec<Picture> {
         self.stack.last_mut().expect("stack is never empty")
     }
 
     fn step(&mut self, token: Token) -> Res {
         match token {
             Token::File(f) => {
-                let image = self.read(&f)?;
-                self.list().push(image);
+                let pictures = self.read(&f)?;
+                self.list().extend(pictures);
                 Ok(())
             }
             Token::Open => {
@@ -315,7 +425,37 @@ impl Interpreter {
                 s.draw.border = s.bordercolor;
             }
             "channel" => s.channel = if plus { d.channel } else { parse_channel(arg)? },
-            "compose" => s.compose = if plus { d.compose } else { parse_compose(arg)? },
+            "compose" => {
+                s.blend = !plus && arg.eq_ignore_ascii_case("blend");
+                s.compose = if plus || s.blend { d.compose } else { parse_compose(arg)? };
+            }
+            "virtual-pixel" => {
+                s.virtual_pixel = if plus {
+                    None
+                } else {
+                    match arg.to_lowercase().as_str() {
+                        "background" => None,
+                        "transparent" => Some([0.0, 0.0, 0.0, 0.0]),
+                        "black" => Some([0.0, 0.0, 0.0, 1.0]),
+                        "white" => Some([1.0, 1.0, 1.0, 1.0]),
+                        "gray" => Some([0.5, 0.5, 0.5, 1.0]),
+                        _ => {
+                            return Err(format!(
+                                "-virtual-pixel {arg} is not supported, only Background, Transparent, Black, White and Gray"
+                            ))
+                        }
+                    }
+                };
+            }
+            "interpolate" => info!("ignoring -interpolate, -distort is always bilinear"),
+            "define" => {
+                let (key, value) = arg.split_once('=').unwrap_or((arg, ""));
+                if key.trim().eq_ignore_ascii_case("compose:args") {
+                    s.compose_args = (!plus).then(|| value.trim().to_string());
+                } else {
+                    info!("ignoring -define {key}, it has no effect");
+                }
+            }
             "fill" => {
                 let paint = if plus {
                     d.draw.style.fill
@@ -324,7 +464,7 @@ impl Interpreter {
                         Ok(color) => Paint::color(color),
                         // a file is used as a tile
                         Err(_) if Path::new(strip_format_prefix(arg)).is_file() => {
-                            tile_paint(self.read(arg)?)?
+                            tile_paint(self.read_first(arg)?)?
                         }
                         Err(e) => return Err(e),
                     }
@@ -332,7 +472,7 @@ impl Interpreter {
                 self.settings.draw.style.fill = paint;
             }
             "tile" => {
-                let paint = if plus { d.draw.style.fill } else { tile_paint(self.read(arg)?)? };
+                let paint = if plus { d.draw.style.fill } else { tile_paint(self.read_first(arg)?)? };
                 self.settings.draw.style.fill = paint;
             }
             "antialias" => {
@@ -391,6 +531,31 @@ impl Interpreter {
                 }
             }
             "strip" => s.strip = true,
+            "format" => s.format = if plus { None } else { Some(arg.to_string()) },
+            "precision" => {
+                s.precision = if plus {
+                    6
+                } else {
+                    let p = parse_f64(arg, "precision")?;
+                    if !(0.0..=1e6).contains(&p) {
+                        return Err(format!("invalid precision `{arg}`"));
+                    }
+                    (p as usize).clamp(1, 17)
+                }
+            }
+            "delay" => s.delay = if plus { None } else { Some(parse_delay(arg)?) },
+            "dispose" => s.dispose = if plus { None } else { Some(parse_dispose(arg)?.to_string()) },
+            "loop" => {
+                s.loop_count = if plus {
+                    None
+                } else {
+                    let n = parse_f64(arg, "loop count")?;
+                    if !(0.0..=f64::from(u32::MAX)).contains(&n) {
+                        return Err(format!("invalid loop count `{arg}`"));
+                    }
+                    Some(n as u32)
+                }
+            }
             "quiet" => log::set_max_level(log::LevelFilter::Error),
             "verbose" => {
                 if !plus {
@@ -405,7 +570,7 @@ impl Interpreter {
                     s.density = (!plus).then_some(s.draw.text.density);
                 }
             }
-            "define" | "units" | "respect-parentheses" | "repage" => {
+            "units" | "respect-parentheses" | "repage" => {
                 info!(
                     "ignoring {}{name}, it has no effect",
                     if plus { '+' } else { '-' }
@@ -420,15 +585,17 @@ impl Interpreter {
                     return Err("no images defined".to_string());
                 }
                 let mut out = vec![];
-                for image in images {
-                    out.extend(crop(image, arg, &settings)?);
+                for Picture { image, info } in images {
+                    let tiles = crop(image, arg, &settings)?;
+                    out.extend(tiles.into_iter().map(|image| Picture { image, info: info.clone() }));
                 }
                 *self.list() = out;
             }
 
             // ---- sequence operators ----
             "append" | "smush" | "average" | "evaluate-sequence" | "composite" | "hald-clut"
-            | "flatten" | "swap" | "delete" | "clone" | "duplicate" | "reverse" | "write" => {
+            | "flatten" | "swap" | "delete" | "clone" | "duplicate" | "reverse" | "write" | "print"
+            | "identify" | "coalesce" | "layers" => {
                 let mask = channel_mask_for(name, &self.settings);
                 for image in self.list().iter_mut() {
                     image.set_channel_mask(mask);
@@ -470,7 +637,7 @@ impl Interpreter {
             } else {
                 parse_index_list(arg, source.len())?
             };
-            let clones: Vec<Image> = indexes.iter().map(|&i| source[i].clone()).collect();
+            let clones: Vec<Picture> = indexes.iter().map(|&i| source[i].clone()).collect();
             self.list().extend(clones);
             return Ok(());
         }
@@ -480,9 +647,22 @@ impl Interpreter {
             self.written = true;
             return Ok(());
         }
+        if name == "print" {
+            let list = &self.stack[parent_len - 1];
+            if list.is_empty() {
+                return Err("no images to print about".to_string());
+            }
+            print!("{}", Context::new(list, 0, settings.precision).interpret(arg)?);
+            return Ok(());
+        }
+        if name == "identify" {
+            let list = &self.stack[parent_len - 1];
+            print!("{}", self.describe(list)?);
+            return Ok(());
+        }
 
         let list = self.list();
-        let need = |n: usize, list: &Vec<Image>| -> Res {
+        let need = |n: usize, list: &Vec<Picture>| -> Res {
             if list.len() < n {
                 Err(format!(
                     "needs at least {n} images, there are {}",
@@ -498,7 +678,7 @@ impl Interpreter {
                 need(1, list)?;
                 let offset = if name == "smush" { parse_f64(arg, "offset")? as i64 } else { 0 };
                 if list.len() > 1 {
-                    join(list, !plus, offset, &settings)?;
+                    with_images(list, |list| join(list, !plus, offset, &settings))?;
                 }
             }
             "average" | "evaluate-sequence" => {
@@ -507,10 +687,10 @@ impl Interpreter {
                 }
                 need(1, list)?;
                 if list.len() > 1 {
-                    harmonize(list)?;
-                    AverageSequence::new()
-                        .execute_multiple(list)
-                        .map_err(|e| e.to_string())?;
+                    with_images(list, |list| {
+                        harmonize(list)?;
+                        AverageSequence::new().execute_multiple(list).map_err(|e| e.to_string())
+                    })?;
                 }
             }
             "composite" => {
@@ -520,19 +700,20 @@ impl Interpreter {
                 }
                 let src = list.pop().unwrap();
                 let dst = list.pop().unwrap();
-                list.push(composite(dst, src, &settings)?);
+                let image = composite(dst.image, src.image, &settings)?;
+                list.push(Picture { image, info: dst.info });
             }
             "hald-clut" => {
                 need(2, list)?;
-                let clut = list.remove(1);
-                let image = list.remove(0);
+                let clut = list.remove(1).image;
+                let Picture { image, info } = list.remove(0);
                 let mut pair = vec![image, clut];
                 // the clut and image need the same depth
                 harmonize(&mut pair)?;
                 HaldClut::new()
                     .execute_multiple(&mut pair)
                     .map_err(|e| e.to_string())?;
-                list.insert(0, pair.pop().unwrap());
+                list.insert(0, Picture { image: pair.pop().unwrap(), info });
             }
             "swap" => {
                 let (a, b) = if plus {
@@ -584,26 +765,158 @@ impl Interpreter {
                 }
             }
             "reverse" => list.reverse(),
+            // frames are always whole, as zune decodes animations that way
+            "coalesce" => coalesce(list),
+            "layers" => match arg.to_ascii_lowercase().replace('-', "").as_str() {
+                "coalesce" => coalesce(list),
+                // the GIF encoder stores only what changes between frames
+                "optimize" | "optimizeframe" | "optimizeplus" | "optimizetransparency" => {}
+                "flatten" => {
+                    need(1, list)?;
+                    let pictures = std::mem::take(list);
+                    let info = pictures[0].info.clone();
+                    let image = flatten(pictures.into_iter().map(|p| p.image).collect(), &settings)?;
+                    list.push(Picture { image, info });
+                }
+                _ => {
+                    return Err(format!(
+                        "`{arg}` is not supported, only Coalesce, Flatten and the Optimize methods"
+                    ))
+                }
+            },
             "flatten" => {
                 need(1, list)?;
-                let images = std::mem::take(list);
-                list.push(flatten(images, &settings)?);
+                let pictures = std::mem::take(list);
+                let info = pictures[0].info.clone();
+                let image = flatten(pictures.into_iter().map(|p| p.image).collect(), &settings)?;
+                list.push(Picture { image, info });
             }
             _ => unreachable!("sequence operator {name}"),
         }
         Ok(())
     }
 
-    fn read(&self, spec: &str) -> Res<Image> {
-        match mvg_path(spec) {
-            Some(path) => read_mvg(path, &self.settings),
-            None => read_image(spec, self.settings.size),
+    /// Read a file, or make an image. The frames of an animation are images of their own,
+    /// as in ImageMagick.
+    fn read(&self, spec: &str) -> Res<Vec<Picture>> {
+        let (image, info) = match mvg_path(spec) {
+            Some(path) => {
+                let bytes = Some(std::fs::metadata(path).map_or(0, |m| m.len()));
+                let info = Info {
+                    filename: path.to_string(),
+                    magick: "MVG".into(),
+                    bytes,
+                    file: true,
+                    ..Info::default()
+                };
+                (read_mvg(path, &self.settings)?, info)
+            }
+            None => read_image(spec, self.settings.size)?,
+        };
+        let dispose = self.settings.dispose.clone().unwrap_or_else(|| "Undefined".to_string());
+        let mut pictures: Vec<Picture> = if image.frames_ref().len() > 1 {
+            let (w, h) = image.dimensions();
+            image
+                .frames_ref()
+                .iter()
+                .enumerate()
+                .map(|(scene, frame)| {
+                    let mut single =
+                        Image::new_frames(vec![frame.clone()], image.depth(), w, h, image.colorspace());
+                    *single.metadata_mut() = image.metadata().clone();
+                    Picture { image: single, info: Info { scene, ..info.clone() } }
+                })
+                .collect()
+        } else {
+            let mut image = image;
+            // a still image is shown without a delay
+            if let Some(frame) = image.frames_mut().first_mut() {
+                frame.set_duration(0, 100);
+            }
+            vec![Picture { image, info }]
+        };
+        // as ImageMagick, only the last frame has the size of the file
+        let last = pictures.len() - 1;
+        for picture in &mut pictures[..last] {
+            picture.info.bytes = None;
         }
+        for picture in &mut pictures {
+            picture.info.dispose.clone_from(&dispose);
+            if let Some((ticks, per_second, condition)) = self.settings.delay {
+                if let Some(frame) = picture.image.frames_mut().first_mut() {
+                    let current = frame.numerator() as f64 / frame.denominator().max(1) as f64;
+                    let wanted = ticks as f64 / per_second.max(1) as f64;
+                    let change = match condition {
+                        Some('>') => current > wanted,
+                        Some('<') => current < wanted,
+                        _ => true,
+                    };
+                    if change {
+                        frame.set_duration(ticks, per_second);
+                        picture.info.delay = Some(ticks);
+                    }
+                }
+            }
+        }
+        Ok(pictures)
     }
 
-    fn write(&self, spec: &str, images: &[Image]) -> Res {
+    /// The first image of a file, for -fill, -tile and `compare`
+    pub fn read_first(&self, spec: &str) -> Res<Image> {
+        Ok(self.read(spec)?.swap_remove(0).image)
+    }
+
+    /// The SSIM of two images of the same size, 1 when they are the same
+    pub fn similarity(a: &Image, b: &Image) -> Res<f64> {
+        if a.dimensions() != b.dimensions() {
+            return Err(format!(
+                "the images have different sizes, {}x{} and {}x{}",
+                a.dimensions().0,
+                a.dimensions().1,
+                b.dimensions().0,
+                b.dimensions().1
+            ));
+        }
+        let mut pair = [a.clone(), b.clone()];
+        harmonize(&mut pair)?;
+        let (_, mean) = ssim(&pair[0], &pair[1]).map_err(|e| format!("SSIM: {e}"))?;
+        Ok(f64::from(mean))
+    }
+
+    /// What `info:` and `-identify` write: `-format` for each image, or a line like
+    /// `identify` writes
+    fn describe(&self, images: &[Picture]) -> Res<String> {
+        let mut out = String::new();
+        for index in 0..images.len() {
+            let mut context = Context::new(images, index, self.settings.precision);
+            match &self.settings.format {
+                Some(format) => out.push_str(&context.interpret(format)?),
+                None => {
+                    out.push_str(&context.identify_line(!self.identify)?);
+                    out.push('\n');
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn write(&self, spec: &str, images: &[Picture]) -> Res {
         if images.is_empty() {
             return Err(format!("no images to write to `{spec}`"));
+        }
+        let lower = spec.to_ascii_lowercase();
+        if lower == "null:" {
+            return Ok(());
+        }
+        if lower.starts_with("info:") {
+            let text = self.describe(images)?;
+            return match &spec[5..] {
+                "" | "-" => {
+                    print!("{text}");
+                    Ok(())
+                }
+                path => std::fs::write(path, text).map_err(|e| format!("unable to write `{path}`: {e}")),
+            };
         }
         let (format_name, path) = match spec.split_once(':') {
             Some((prefix, rest)) if is_format_prefix(prefix) && !rest.is_empty() => {
@@ -640,7 +953,18 @@ impl Interpreter {
             None => {}
         }
 
-        let paths: Vec<String> = if images.len() == 1 {
+        // a GIF holds all the images, as the frames of an animation
+        let joined;
+        let images: &[Picture] = if format == ImageFormat::GIF {
+            joined = [animation(images, self.settings.loop_count)?];
+            &joined
+        } else {
+            images
+        };
+
+        let paths: Vec<String> = if let Some(names) = numbered(path, images.len()) {
+            names
+        } else if images.len() == 1 {
             vec![path.to_string()]
         } else if path == "-" {
             return Err("cannot write more than one image to standard output".to_string());
@@ -679,22 +1003,128 @@ impl Interpreter {
     }
 }
 
+/// Frames are always whole, so coalescing only changes how they are said to be disposed
+fn coalesce(list: &mut [Picture]) {
+    for picture in list {
+        picture.info.dispose = "None".to_string();
+    }
+}
+
+/// `ticks[xticks-per-second][<>]` of `-delay`
+fn parse_delay(arg: &str) -> Res<(usize, usize, Option<char>)> {
+    let arg = arg.trim();
+    let (arg, condition) = match arg.strip_suffix(['<', '>']) {
+        Some(rest) => (rest, arg.chars().last()),
+        None => (arg, None),
+    };
+    let number = |v: &str, what| -> Res<usize> {
+        let n = parse_f64(v, what)?;
+        if !(0.0..=1e9).contains(&n) {
+            return Err(format!("invalid {what} `{v}`"));
+        }
+        Ok(n.round() as usize)
+    };
+    let (ticks, per_second) = match arg.split_once(['x', 'X']) {
+        Some((ticks, per_second)) => (number(ticks, "delay")?, number(per_second, "ticks per second")?.max(1)),
+        None => (number(arg, "delay")?, 100),
+    };
+    Ok((ticks, per_second, condition))
+}
+
+/// A `-dispose` method, by name or number
+fn parse_dispose(arg: &str) -> Res<&'static str> {
+    Ok(match arg.trim().to_ascii_lowercase().as_str() {
+        "undefined" | "0" => "Undefined",
+        "none" | "1" => "None",
+        "background" | "2" => "Background",
+        "previous" | "3" => "Previous",
+        _ => return Err(format!("unrecognized dispose method `{arg}`")),
+    })
+}
+
+/// The file names for `out%d.png` or `out%03d.png`, one for each image, numbered from 0.
+/// `None` without such a number.
+fn numbered(path: &str, count: usize) -> Option<Vec<String>> {
+    let start = path.find('%')?;
+    let rest = &path[start + 1..];
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if !rest[digits..].starts_with('d') {
+        return None;
+    }
+    let width: usize = rest[..digits].parse().unwrap_or(0).min(20);
+    let (before, after) = (&path[..start], &rest[digits + 1..]);
+    Some((0..count).map(|i| format!("{before}{i:0width$}{after}")).collect())
+}
+
+/// The images as one animation, for formats that store one. The loop count is `-loop`,
+/// or the first image's.
+fn animation(images: &[Picture], loop_count: Option<u32>) -> Res<Picture> {
+    let first = &images[0];
+    let mut pictures: Vec<Image> = images.iter().map(|p| p.image.clone()).collect();
+    let size = first.dimensions();
+    if let Some(other) = pictures.iter().find(|p| p.dimensions() != size) {
+        return Err(format!(
+            "the frames of an animation must have the same size, the first is {}x{} and another {}x{}; use -extent to make them the same",
+            size.0, size.1, other.dimensions().0, other.dimensions().1
+        ));
+    }
+    harmonize(&mut pictures)?;
+    let (depth, colorspace) = (pictures[0].depth(), pictures[0].colorspace());
+    let frames = pictures.iter().flat_map(|p| p.frames_ref().iter().cloned()).collect();
+    let mut image = Image::new_frames(frames, depth, size.0, size.1, colorspace);
+    // the first image's metadata, after it was brought to the common depth and colorspace
+    *image.metadata_mut() = pictures[0].metadata().clone();
+    let loops = loop_count.or(first.metadata().loop_count()).unwrap_or(0);
+    image.metadata_mut().set_loop_count(Some(loops));
+    Ok(Picture { image, info: first.info.clone() })
+}
+
 /// The `-density` that draws an MVG file at its own size
 const MVG_DENSITY: f64 = 96.0;
 
 /// Read a file, or make a solid color image of `size`
-fn read_image(spec: &str, size: Option<(usize, usize)>) -> Res<Image> {
+fn read_image(spec: &str, size: Option<(usize, usize)>) -> Res<(Image, Info)> {
     // solid color images, e.g. -size 100x100 xc:red
     for prefix in ["xc:", "canvas:"] {
         if let Some(color) = spec.strip_prefix(prefix) {
             let color = if color.is_empty() { [1.0; 4] } else { parse_color(color)? };
             let (w, h) = size.unwrap_or((1, 1));
-            return solid(w, h, color);
+            let magick = prefix.trim_end_matches(':').to_ascii_uppercase();
+            let info = Info { filename: spec.to_string(), magick, ..Info::default() };
+            return Ok((solid(w, h, color)?, info));
         }
     }
-    let data = read_data(strip_format_prefix(spec))?;
-    Image::read(Cursor::new(data), DecoderOptions::new_cmd())
-        .map_err(|e| format!("unable to read image `{spec}`: {e}"))
+    let path = strip_format_prefix(spec);
+    let data = read_data(path)?;
+    let bytes = Some(data.len() as u64);
+    let image = Image::read(Cursor::new(data), DecoderOptions::new_cmd())
+        .map_err(|e| format!("unable to read image `{spec}`: {e}"))?;
+    let magick = image.metadata().image_format().map_or_else(String::new, magick_name);
+    Ok((image, Info { filename: path.to_string(), magick, bytes, file: true, ..Info::default() }))
+}
+
+/// What ImageMagick calls a format
+fn magick_name(format: ImageFormat) -> String {
+    match format {
+        ImageFormat::JPEG_XL => "JXL".to_string(),
+        ImageFormat::JPEG_2000 => "JP2".to_string(),
+        other => format!("{other:?}").to_uppercase(),
+    }
+}
+
+/// Run `f` on the images of `list`. Images keep where they came from if there are as
+/// many afterwards, otherwise all have the first one's.
+fn with_images(list: &mut Vec<Picture>, f: impl FnOnce(&mut Vec<Image>) -> Res) -> Res {
+    let infos: Vec<Info> = list.iter().map(|p| p.info.clone()).collect();
+    let mut images: Vec<Image> = std::mem::take(list).into_iter().map(|p| p.image).collect();
+    let result = f(&mut images);
+    let same = images.len() == infos.len();
+    *list = images
+        .into_iter()
+        .enumerate()
+        .map(|(i, image)| Picture { image, info: infos[if same { i } else { 0 }].clone() })
+        .collect();
+    result
 }
 
 /// The file of `mvg:file` or `file.mvg`. Drawings are text, so they can't be detected from
@@ -803,10 +1233,10 @@ fn raw_colorspace(name: &str) -> Option<ColorSpace> {
 
 /// Write headerless pixels. Several images follow each other in one file, as in
 /// ImageMagick. 16 bit samples are in native byte order.
-fn write_raw(path: &str, images: &[Image], colorspace: ColorSpace) -> Res {
+fn write_raw(path: &str, images: &[Picture], colorspace: ColorSpace) -> Res {
     let mut data = vec![];
     for image in images {
-        let mut image = image.clone();
+        let mut image = image.image.clone();
         if colorspace.is_grayscale() {
             to_gray(&mut image)?;
         }
@@ -926,6 +1356,136 @@ fn stretch(image: &mut Image, black: f64, white: f64) -> Res {
     exec(&Fx::new(format!("(val - {lo}) / {}", hi - lo)), image)
 }
 
+/// `black[,white][,gamma][%][!]` of `-level`: the black and white points as fractions,
+/// the gamma, and whether `!` asks for the inverse. Without `%` the points are 16 bit
+/// values. A missing white point is as far from white as black is from black.
+fn parse_level(arg: &str) -> Res<(f64, f64, f64, bool)> {
+    let percent = arg.contains('%');
+    let inverse = arg.contains('!');
+    let numbers: Vec<f64> = arg
+        .replace(['%', '!'], "")
+        .split([',', 'x', 'X', '/'])
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| parse_f64(v, "level"))
+        .collect::<Res<_>>()?;
+    let scale = if percent { 100.0 } else { 65535.0 };
+    let (black, white, gamma) = match numbers[..] {
+        [black] => (black / scale, 1.0 - black / scale, 1.0),
+        [black, white] => (black / scale, white / scale, 1.0),
+        [black, white, gamma] => (black / scale, white / scale, gamma),
+        _ => return Err(format!("invalid level `{arg}`, expected black[,white][,gamma]")),
+    };
+    Ok((black, white, gamma, inverse))
+}
+
+/// The `+x+y` of `-roll`, where `y` may be missing, and whether they are percentages. A
+/// size before them is ignored.
+fn parse_offsets(arg: &str) -> Res<(i64, i64, bool)> {
+    let err = || format!("invalid offset `{arg}`, expected +x+y");
+    let percent = arg.contains('%');
+    let arg = arg.trim().replace('%', "");
+    let start = arg.find(['+', '-']).ok_or_else(err)?;
+    let mut numbers = vec![];
+    let mut rest = &arg[start..];
+    while !rest.is_empty() {
+        let end = rest[1..].find(['+', '-']).map_or(rest.len(), |i| i + 1);
+        let value = rest[..end].parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(err)?;
+        numbers.push(value as i64);
+        rest = &rest[end..];
+    }
+    match numbers[..] {
+        [x] => Ok((x, 0, percent)),
+        [x, y] => Ok((x, y, percent)),
+        _ => Err(err()),
+    }
+}
+
+/// `WxH` of `-shave`: `10` is `10x10`, but `x10` doesn't shave the sides
+fn parse_shave(arg: &str, (w, h): (usize, usize)) -> Res<(usize, usize)> {
+    let (size, _) = split_offset(arg)?;
+    let size = parse_size(size)?;
+    let width = size.width.unwrap_or(0.0);
+    let height = size.height.unwrap_or(width);
+    Ok(if size.percent {
+        ((w as f64 * width / 100.0).round() as usize, (h as f64 * height / 100.0).round() as usize)
+    } else {
+        (width.round() as usize, height.round() as usize)
+    })
+}
+
+/// `WxH+x+y` of `-chop` and `-splice`, with the position moved by `gravity` as
+/// ImageMagick does. A missing width or height is the image's, a missing offset 0.
+fn gravity_geometry(
+    arg: &str, (w, h): (usize, usize), gravity: Gravity,
+) -> Res<(usize, usize, i64, i64)> {
+    let arg = arg.trim();
+    let (size_part, offset) = match arg.find(['+', '-']) {
+        Some(start) => (&arg[..start], Some(&arg[start..])),
+        None => (arg, None),
+    };
+    let (x, y) = match offset {
+        Some(offset) => {
+            let (x, y, _) = parse_offsets(offset)?;
+            (x, y)
+        }
+        None => (0, 0),
+    };
+    let (gw, gh) = if size_part.is_empty() {
+        (w, h)
+    } else {
+        let size = parse_size(size_part)?;
+        if size.percent {
+            let pw = size.width.or(size.height).unwrap_or(100.0);
+            let ph = size.height.or(size.width).unwrap_or(100.0);
+            ((w as f64 * pw / 100.0).round() as usize, (h as f64 * ph / 100.0).round() as usize)
+        } else {
+            (
+                size.width.map_or(w, |v| v.round() as usize),
+                size.height.map_or(h, |v| v.round() as usize),
+            )
+        }
+    };
+    let x = match gravity {
+        Gravity::NorthEast | Gravity::East | Gravity::SouthEast => {
+            (w as i64).saturating_sub(gw as i64).saturating_sub(x)
+        }
+        Gravity::North | Gravity::South | Gravity::Center => {
+            (w as f64 / 2.0 - gw as f64 / 2.0 + x as f64) as i64
+        }
+        _ => x,
+    };
+    let y = match gravity {
+        Gravity::SouthWest | Gravity::South | Gravity::SouthEast => {
+            (h as i64).saturating_sub(gh as i64).saturating_sub(y)
+        }
+        Gravity::West | Gravity::East | Gravity::Center => {
+            (h as f64 / 2.0 - gh as f64 / 2.0 + y as f64) as i64
+        }
+        _ => y,
+    };
+    Ok((gw, gh, x, y))
+}
+
+/// What `-chop` removes, limited as ImageMagick does: `None` if it is not inside the image
+/// or would leave nothing
+fn chop_area(
+    (w, h): (usize, usize), (mut cw, mut ch): (usize, usize), (mut x, mut y): (i64, i64),
+) -> Option<(usize, usize, usize, usize)> {
+    // a negative position makes the area smaller
+    for (size, position) in [(&mut cw, &mut x), (&mut ch, &mut y)] {
+        if *position < 0 {
+            *size = size.checked_sub(usize::try_from(position.unsigned_abs()).ok()?)?;
+            *position = 0;
+        }
+    }
+    let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+    if x > w || y > h {
+        return None;
+    }
+    let (cw, ch) = (cw.min(w - x), ch.min(h - y));
+    (cw < w && ch < h).then_some((cw, ch, x, y))
+}
+
 /// `black[%][xwhite[%]]`: fractions of pixels, or pixel counts without %
 fn parse_stretch_points(arg: &str, pixels: usize) -> Res<(f64, f64)> {
     let fraction = |v: &str| -> Res<f64> {
@@ -970,6 +1530,9 @@ fn solid(w: usize, h: usize, color: Rgba) -> Res<Image> {
 /// Composite all images, in order, over a canvas of the background color the size
 /// of the first image
 fn flatten(images: Vec<Image>, settings: &Settings) -> Res<Image> {
+    if settings.blend {
+        return Err("-compose Blend is only supported by -composite".to_string());
+    }
     let (w, h) = images[0].dimensions();
     let mut canvas = solid(w, h, settings.background)?;
     let opaque = settings.background[3] >= 1.0;
@@ -1002,6 +1565,8 @@ fn parse_filter(s: &str) -> Res<ResizeMethod> {
         "hermite" => ResizeMethod::Hermite,
         "sinc" => ResizeMethod::Sinc,
         "triangle" | "bilinear" => ResizeMethod::Bilinear,
+        "point" => ResizeMethod::Nearest,
+        "box" => ResizeMethod::Box,
         _ => return Err(format!("filter `{s}` is not supported")),
     })
 }
@@ -1216,6 +1781,9 @@ fn composite(dst: Image, mut src: Image, settings: &Settings) -> Res<Image> {
     let dst_colorspace = dst.colorspace();
     let mut pair = vec![dst, src];
     harmonize(&mut pair)?;
+    if settings.blend {
+        return blend(pair, (x, y), settings);
+    }
     Composite::new(settings.compose, (x, y))
         .execute_multiple(&mut pair)
         .map_err(|e| e.to_string())?;
@@ -1226,6 +1794,34 @@ fn composite(dst: Image, mut src: Image, settings: &Settings) -> Res<Image> {
         convert(&mut out, to)?;
     }
     Ok(out)
+}
+
+/// `-compose Blend`: the source's share of each pixel is the first number of
+/// `compose:args`, a percentage, and the destination gets the rest
+fn blend(mut pair: Vec<Image>, at: (usize, usize), settings: &Settings) -> Res<Image> {
+    let args = settings
+        .compose_args
+        .as_deref()
+        .ok_or("-compose Blend needs -define compose:args=percent")?;
+    let numbers = parse_number_list(&args.replace(['x', 'X', '%'], ","))?;
+    let source = match numbers[..] {
+        [source] => source,
+        [source, dest] if (source + dest - 100.0).abs() < 1e-3 => source,
+        _ => {
+            return Err(format!(
+                "compose:args `{args}` is not supported, give one percentage for the source (the destination gets the rest)"
+            ))
+        }
+    };
+    let src = pair.pop().unwrap();
+    let mut dst = pair.pop().unwrap();
+    if at != (0, 0) || src.dimensions() != dst.dimensions() {
+        return Err("-compose Blend needs two images of the same size, at +0+0".to_string());
+    }
+    Blend::new(source / 100.0)
+        .blend(&src, &mut dst)
+        .map_err(|e| format!("Blend: {e}"))?;
+    Ok(dst)
 }
 
 fn crop(mut image: Image, arg: &str, settings: &Settings) -> Res<Vec<Image>> {
@@ -1661,6 +2257,175 @@ fn operator(
         }
         "color-matrix" => exec(&parse_color_matrix(arg)?, image)?,
         "trim" => exec(&Trim::new(settings.fuzz), image)?,
+        "edge" => exec(&Edge::new(parse_radius_sigma(arg)?.0), image)?,
+        "emboss" => {
+            let (radius, sigma, _) = parse_radius_sigma(arg)?;
+            exec_draw(&Emboss::new(radius, sigma.unwrap_or(1.0)), image)?;
+        }
+        // one histogram of the brightness, or one for each channel given with -channel
+        "equalize" => exec_draw(&Equalize::new().per_channel(!settings.channel.is_all()), image)?,
+        "despeckle" => exec(&Despeckle::new(), image)?,
+        "level" => {
+            let (black, white, gamma, inverse) = parse_level(arg)?;
+            let level = if plus || inverse {
+                Level::inverse(black, white, gamma)
+            } else {
+                Level::new(black, white, gamma)
+            };
+            exec(&level, image)?;
+        }
+        // all channels together, or each of those given with -channel on its own
+        "auto-level" => exec(&AutoLevel::new().per_channel(!settings.channel.is_all()), image)?,
+        "bilateral-blur" => {
+            let (width, height, rest) = parse_radius_sigma(arg)?;
+            let height = height.unwrap_or(width);
+            if !(width >= 0.0 && height >= 0.0) {
+                return Err(format!("invalid argument `{arg}`, expected width[xheight]"));
+            }
+            let diagonal = width.hypot(height);
+            let intensity = rest.first().copied().unwrap_or(diagonal);
+            let spatial = rest.get(1).copied().unwrap_or(0.25 * diagonal);
+            let blur =
+                BilateralBlur::new(width as usize, height as usize).with_sigmas(intensity, spatial);
+            exec_draw(&blur, image)?;
+        }
+        "roll" => {
+            let (x, y, percent) = parse_offsets(arg)?;
+            let (w, h) = image.dimensions();
+            // as in ImageMagick, a percentage is multiplied by a whole number of pixels
+            let (x, y) = if percent {
+                (x * (w as f64 / 100.0) as i64, y * (h as f64 / 100.0) as i64)
+            } else {
+                (x, y)
+            };
+            exec(&Roll::new(x, y), image)?;
+        }
+        "brightness-contrast" => {
+            let numbers = parse_number_list(&arg.replace(['x', 'X', '%'], ","))?;
+            let (brightness, contrast) = match numbers[..] {
+                [b] => (f64::from(b), 0.0),
+                [b, c] => (f64::from(b), f64::from(c)),
+                _ => return Err(format!("invalid argument `{arg}`, expected brightness[xcontrast]")),
+            };
+            // ImageMagick's line through the middle gray: value * slope + intercept
+            let slope = if contrast < 0.0 {
+                0.01 * contrast + 1.0
+            } else if contrast < 100.0 {
+                100.0 / (100.0 - contrast)
+            } else {
+                // a step at the middle
+                1e12
+            };
+            let intercept = (0.01 * brightness - 0.5) * slope + 0.5;
+            exec(&Level::inverse(intercept, intercept + slope, 1.0), image)?;
+        }
+        "distort" => {
+            let transform = distortion(arg, &args[1], image.dimensions())?;
+            let background = settings.virtual_pixel.unwrap_or(settings.background);
+            prepare_for_fill(image, background)?;
+            let distort = AffineDistort::new(transform)
+                .with_background_rgba(background)
+                .keep_size(!plus);
+            exec(&distort, image)?;
+        }
+        // ---- zune's own, ImageMagick has nothing like them ----
+        "zune-bilateral" => {
+            let n = numbers(arg, 3, "diameter,sigma-color,sigma-space")?;
+            exec(&BilateralFilter::new(n[0] as i32, n[1], n[2]), image)?;
+        }
+        "zune-box-blur" => {
+            let radius = parse_f64(arg, "radius")?;
+            if !(radius >= 0.0 && radius.fract() == 0.0) {
+                return Err(format!("invalid radius `{arg}`, expected a whole number"));
+            }
+            exec(&BoxBlur::new(radius as usize), image)?;
+        }
+        "zune-brighten" => exec(&Brighten::new(parse_f64(arg, "amount")? as f32), image)?,
+        "zune-contrast" => exec(&Contrast::new(parse_f64(arg, "amount")? as f32), image)?,
+        "zune-exposure" => {
+            let n = parse_number_list(arg)?;
+            let (exposure, black) = match n[..] {
+                [e] => (e, 0.0),
+                [e, b] => (e, b),
+                _ => return Err(format!("invalid argument `{arg}`, expected exposure[,black]")),
+            };
+            exec(&Exposure::new(exposure, black), image)?;
+        }
+        "zune-sobel" => exec(&Sobel::new(), image)?,
+        "zune-scharr" => exec(&Scharr::new(), image)?,
+        "zune-mirror" => {
+            let mode = match arg.to_lowercase().as_str() {
+                "north" | "top" => MirrorMode::North,
+                "south" | "bottom" => MirrorMode::South,
+                "east" | "right" => MirrorMode::East,
+                "west" | "left" => MirrorMode::West,
+                _ => return Err(format!("invalid half `{arg}`, expected North, South, East or West")),
+            };
+            exec(&Mirror::new(mode), image)?;
+        }
+        "zune-color-transform" => {
+            let profile = match arg.to_lowercase().as_str() {
+                "srgb" => ColorProfiles::sRGB,
+                "adobe-rgb" | "adobergb" => ColorProfiles::AdobeRgb,
+                "display-p3" => ColorProfiles::DisplayP3,
+                "display-p3-pq" => ColorProfiles::DisplayP3PQ,
+                "bt2020" => ColorProfiles::Bt2020,
+                "dci-p3" => ColorProfiles::DciP3,
+                "acescg" => ColorProfiles::ACEScgLinear,
+                "lab" => ColorProfiles::LAB,
+                _ => {
+                    return Err(format!(
+                        "unknown profile `{arg}`, expected sRGB, Adobe-RGB, Display-P3, Display-P3-PQ, BT2020, DCI-P3, ACEScg or Lab"
+                    ))
+                }
+            };
+            exec(&ColorTransform::new(profile), image)?;
+        }
+        "shave" => {
+            let (w, h) = image.dimensions();
+            let (sw, sh) = parse_shave(arg, (w, h))?;
+            if sw.saturating_mul(2) >= w || sh.saturating_mul(2) >= h {
+                log::warn!("-shave {arg}: the image is too small, it is left as it is");
+            } else {
+                exec(&Crop::new(w - 2 * sw, h - 2 * sh, sw, sh), image)?;
+            }
+        }
+        "chop" => {
+            let (w, h) = image.dimensions();
+            let (cw, ch, x, y) = gravity_geometry(arg, (w, h), settings.gravity)?;
+            match chop_area((w, h), (cw, ch), (x, y)) {
+                Some((cw, ch, x, y)) => exec(&Chop::new(cw, ch, x, y), image)?,
+                None => {
+                    log::warn!("-chop {arg}: the area is not inside the image, it is left as it is");
+                }
+            }
+        }
+        "splice" => {
+            let (w, h) = image.dimensions();
+            let (sw, sh, x, y) = gravity_geometry(arg, (w, h), settings.gravity)?;
+            // ImageMagick moves the new area once more by gravity, by its width for west
+            let (dx, dy) = match settings.gravity {
+                Gravity::NorthWest => (0, 0),
+                Gravity::North => (sw / 2, 0),
+                Gravity::NorthEast => (sw, 0),
+                Gravity::West => (0, sw / 2),
+                Gravity::Center => (sw / 2, sh / 2),
+                Gravity::East => (sw, sh / 2),
+                Gravity::SouthWest => (0, sh),
+                Gravity::South => (sw / 2, sh),
+                Gravity::SouthEast => (sw, sh),
+            };
+            let x = x.saturating_add(dx as i64).clamp(0, w as i64) as usize;
+            let y = y.saturating_add(dy as i64).clamp(0, h as i64) as usize;
+            let color = settings.background;
+            prepare_for_fill(image, color)?;
+            let gray = color[0] == color[1] && color[1] == color[2];
+            if image.colorspace().is_grayscale() && !gray {
+                let alpha = image.colorspace().has_alpha();
+                convert(image, if alpha { ColorSpace::RGBA } else { ColorSpace::RGB })?;
+            }
+            exec(&Splice::new(sw, sh, x, y).with_color(color), image)?;
+        }
         "normalize" => stretch(image, 0.02, 0.01)?,
         "contrast-stretch" => {
             let (w, h) = image.dimensions();
