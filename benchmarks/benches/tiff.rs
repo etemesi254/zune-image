@@ -12,6 +12,7 @@
 //! The files are made from a photo when the benchmark starts. They are read by
 //! both crates, and hold samples that both give in the same form.
 
+use std::cell::LazyCell;
 use std::fs::read;
 use std::hint::black_box;
 use std::io::Cursor;
@@ -23,7 +24,7 @@ use zune_jpeg::JpegDecoder;
 use zune_tiff::zune_core::bytestream::ZCursor;
 use zune_tiff::zune_core::colorspace::ColorSpace;
 use zune_tiff::zune_core::options::{DecoderOptions, EncoderOptions};
-use zune_tiff::{Compression, TiffDecoder, TiffEncoder, TiffSamples};
+use zune_tiff::{Compression, Region, TiffDecoder, TiffEncoder, TiffSamples};
 
 struct Photo {
     width: usize,
@@ -145,11 +146,82 @@ fn encode_photo(c: &mut Criterion) {
     }
 }
 
+/// The photo as one strip, which is read a few rows at a time
+fn one_strip(photo: &Photo, compression: tiff::encoder::Compression) -> Vec<u8> {
+    use tiff::encoder::{Compression as Reference, Predictor};
+
+    let TiffSamples::U8(pixels) = &photo.samples else {
+        unreachable!()
+    };
+    // zune-tiff reads a predictor only with a compression that has one, as
+    // libtiff does, and the encoder would apply it to any
+    let predictor = match compression {
+        Reference::Uncompressed => Predictor::None,
+        _ => Predictor::Horizontal,
+    };
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = tiff::encoder::TiffEncoder::new(&mut out)
+        .unwrap()
+        .with_compression(compression)
+        .with_predictor(predictor);
+    let mut image = encoder
+        .new_image::<tiff::encoder::colortype::RGB8>(photo.width as u32, photo.height as u32)
+        .unwrap();
+    image.rows_per_strip(photo.height as u32).unwrap();
+    image.write_data(pixels).unwrap();
+    drop(encoder);
+    out.into_inner()
+}
+
+fn decode_rows(data: &[u8], rows: usize) -> u64 {
+    let mut decoder = TiffDecoder::new(ZCursor::new(data));
+    decoder.decode_headers().unwrap();
+    let (width, height) = decoder.dimensions().unwrap();
+    let page = Region {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let mut session = decoder.scanline_output(page).unwrap();
+    let mut out = vec![0; rows * session.output_row_bytes()];
+    let mut sum = 0;
+    while session.read_scanlines(&mut out).unwrap() > 0 {
+        sum += u64::from(out[0]);
+    }
+    sum
+}
+
+fn decode_strip(c: &mut Criterion) {
+    use tiff::encoder::{Compression as Reference, DeflateLevel};
+
+    let photo = photo();
+    for (name, compression) in [
+        ("uncompressed", Reference::Uncompressed),
+        ("LZW", Reference::Lzw),
+        ("Deflate", Reference::Deflate(DeflateLevel::Balanced)),
+    ] {
+        // made only if a benchmark of the group runs
+        let data = LazyCell::new(|| one_strip(&photo, compression));
+        let mut group = c.benchmark_group(format!("tiff: decode one strip 2500x1786, {name}"));
+        group.throughput(Throughput::Bytes(photo.samples.as_bytes().len() as u64));
+        group.bench_function("whole", |b| b.iter(|| black_box(decode_zune(&data, 1))));
+        // rows that go through the buffer of the decoder, and that are
+        // decompressed to where they are asked for
+        for rows in [4, 256] {
+            group.bench_function(format!("{rows} rows at a time"), |b| {
+                b.iter(|| black_box(decode_rows(&data, rows)))
+            });
+        }
+        group.finish();
+    }
+}
+
 criterion_group!(
     name = benches;
     config = Criterion::default()
         .measurement_time(Duration::from_secs(3))
         .sample_size(10);
-    targets = decode, encode_photo
+    targets = decode, decode_strip, encode_photo
 );
 criterion_main!(benches);
