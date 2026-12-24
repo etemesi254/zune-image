@@ -2708,13 +2708,182 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn post_process(
         &mut self, pixels: &mut [u8], output_stride: usize, i: usize, mcu_height: usize,
         width: usize, padded_width: usize, pixels_written: &mut usize,
         upsampler_scratch_space: &mut [i16]
     ) -> Result<(), DecodeErrors> {
+        self.post_ctx().post_process_rows(
+            &mut self.components,
+            pixels,
+            output_stride,
+            i,
+            mcu_height,
+            width,
+            padded_width,
+            pixels_written,
+            upsampler_scratch_space
+        )
+    }
+
+    pub(crate) fn post_ctx(&self) -> PostCtx {
+        PostCtx {
+            out_colorspace:    self.options.jpeg_get_out_colorspace(),
+            input_colorspace:  self.input_colorspace,
+            color_convert_16:  self.color_convert_16,
+            color_convert_row: self.color_convert_row,
+            #[cfg(all(feature = "neon", target_arch = "aarch64", target_feature = "neon"))]
+            use_fused:         self.options.use_neon(),
+            #[cfg(all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))]
+            use_fused:         self.options.use_avx2(),
+            is_interleaved:    self.is_interleaved,
+            coeff:             self.coeff,
+            h_max:             self.h_max,
+            v_max:             self.v_max,
+            height:            usize::from(self.info.height),
+            expects_dnl:       self.expects_dnl,
+            sample_ratio:      self.info.sample_ratio
+        }
+    }
+
+    /// Flush the vertically-sampled rows held back from the previous MCU row
+    /// when baseline decoding stops early, clamping the lower chroma neighbor
+    /// to the last available chroma row.
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn flush_delayed_rows(
+        &mut self, pixels: &mut [u8], output_stride: usize, width: usize, padded_width: usize,
+        pixels_written: &mut usize, upsampler_scratch_space: &mut [i16]
+    ) -> Result<(), DecodeErrors> {
+        if !self.is_interleaved || self.options.jpeg_get_out_colorspace() == ColorSpace::Luma {
+            return Ok(());
+        }
+        let is_vertically_sampled = self
+            .components
+            .iter()
+            .any(|c| c.sample_ratio == SampleRatios::HV || c.sample_ratio == SampleRatios::V);
+        if !is_vertically_sampled {
+            return Ok(());
+        }
+
         let out_colorspace_components = self.options.jpeg_get_out_colorspace().num_components();
+        let row_bytes = width
+            .checked_mul(out_colorspace_components)
+            .ok_or(DecodeErrors::FormatStatic("output row size overflow"))?;
+        if output_stride < row_bytes {
+            return Err(DecodeErrors::FormatStatic(
+                "output stride is smaller than the converted row width"
+            ));
+        }
+
+        for component in &mut self.components {
+            if !component.needed {
+                continue;
+            }
+            match component.sample_ratio {
+                SampleRatios::V | SampleRatios::HV => {
+                    let stride_bytes_written =
+                        component.width_stride * component.sample_ratio.sample();
+                    let Some(dest) = component
+                        .first_row_upsample_dest
+                        .get_mut(0..stride_bytes_written)
+                    else {
+                        return Err(DecodeErrors::FormatStatic(
+                            "Upsample carry-over buffer is too small"
+                        ));
+                    };
+                    let row = &component.row[..];
+                    let row_up = &component.row_up[..];
+                    (component.up_sampler)(row, row_up, row, upsampler_scratch_space, dest);
+                }
+                SampleRatios::H | SampleRatios::Generic(_, _) => {
+                    let length = component.first_row_upsample_dest.len();
+                    let start = component
+                        .upsample_dest
+                        .len()
+                        .checked_sub(length)
+                        .ok_or(DecodeErrors::FormatStatic(
+                            "Upsample destination is too small"
+                        ))?;
+                    component
+                        .first_row_upsample_dest
+                        .copy_from_slice(&component.upsample_dest[start..]);
+                }
+                SampleRatios::None => {}
+            }
+        }
+
+        let comp_len = self.components.len().min(MAX_COMPONENTS);
+        let mut samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
+        for (samp, component) in samples.iter_mut().zip(self.components.iter()) {
+            *samp = &component.first_row_upsample_dest;
+        }
+
+        let mut px = *pixels_written;
+        let num_iters = self.coeff * self.v_max;
+        if let Some(remaining) = pixels.get_mut(px..) {
+            for (pos, output) in remaining
+                .chunks_exact_mut(output_stride)
+                .take(num_iters)
+                .enumerate()
+            {
+                let mut raw_samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
+                for (j, samp) in raw_samples.iter_mut().enumerate().take(comp_len) {
+                    let Some(temp) = samples[j].get(pos * padded_width..(pos + 1) * padded_width)
+                    else {
+                        return Err(DecodeErrors::FormatStatic("Missing samples"));
+                    };
+                    *samp = temp;
+                }
+                color_convert(
+                    &raw_samples,
+                    self.color_convert_16,
+                    self.color_convert_row,
+                    self.input_colorspace,
+                    self.options.jpeg_get_out_colorspace(),
+                    &mut output[..row_bytes],
+                    width,
+                    padded_width
+                )?;
+                px += output_stride;
+            }
+        }
+        *pixels_written = px;
+        Ok(())
+    }
+}
+
+/// The decoder state post-processing reads besides the components, so that bands of MCU
+/// rows can be post-processed on other threads with their own copy of the components.
+#[derive(Clone, Copy)]
+pub(crate) struct PostCtx {
+    pub out_colorspace:ColorSpace,
+    input_colorspace:  ColorSpace,
+    color_convert_16:  crate::decoder::ColorConvert16Ptr,
+    color_convert_row: Option<crate::color_convert::ColorConvertRowPtr>,
+    #[cfg(any(
+        all(feature = "neon", target_arch = "aarch64", target_feature = "neon"),
+        all(feature = "x86", any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")
+    ))]
+    use_fused:         bool,
+    pub is_interleaved:bool,
+    pub coeff:         usize,
+    h_max:             usize,
+    pub v_max:         usize,
+    height:            usize,
+    expects_dnl:       bool,
+    pub sample_ratio:  SampleRatios
+}
+
+impl PostCtx {
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) fn post_process_rows(
+        &self, comps: &mut [crate::components::Components], pixels: &mut [u8], output_stride: usize, i: usize, mcu_height: usize,
+        width: usize, padded_width: usize, pixels_written: &mut usize,
+        upsampler_scratch_space: &mut [i16]
+    ) -> Result<(), DecodeErrors> {
+        let out_colorspace_components = self.out_colorspace.num_components();
         let row_bytes = width
             .checked_mul(out_colorspace_components)
             .ok_or(DecodeErrors::FormatStatic("output row size overflow"))?;
@@ -2728,13 +2897,13 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if self.h_max == 0 || self.v_max == 0 {
             return Err(DecodeErrors::FormatStatic("Invalid component sampling"));
         }
-        for component in &mut self.components {
+        for component in comps.iter_mut() {
             if component.raw_coeff.is_empty() {
                 continue;
             }
             let visible_width = (width * component.horizontal_sample).div_ceil(self.h_max);
             let visible_height =
-                (usize::from(self.info.height) * component.vertical_sample).div_ceil(self.v_max);
+                (self.height * component.vertical_sample).div_ceil(self.v_max);
             let stride = component.width_stride;
             if visible_width == 0
                 || visible_width > stride
@@ -2771,18 +2940,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             }
         }
         // indicates whether image is vertically up-sampled
-        let is_vertically_sampled = self
-            .components
+        let is_vertically_sampled = comps
             .iter()
             .any(|c| c.sample_ratio == SampleRatios::HV || c.sample_ratio == SampleRatios::V);
 
-        let mut comp_len = self.components.len();
+        let mut comp_len = comps.len();
 
         // If we are moving from YCbCr -> Luma, we do not allocate storage for other components, so we
         // will panic when we are trying to read samples, so for that case,
         // hardcode it so that we  don't panic when doing
         //   *samp = &samples[j][pos * padded_width..(pos + 1) * padded_width]
-        if out_colorspace_components < comp_len && self.options.jpeg_get_out_colorspace() == Luma {
+        if out_colorspace_components < comp_len && self.out_colorspace == Luma {
             comp_len = out_colorspace_components;
         }
         let mut color_conv_function =
@@ -2808,7 +2976,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         self.color_convert_16,
                         self.color_convert_row,
                         self.input_colorspace,
-                        self.options.jpeg_get_out_colorspace(),
+                        self.out_colorspace,
                         &mut output[..row_bytes],
                         width,
                         padded_width
@@ -2818,33 +2986,17 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 Ok(())
             };
 
-        let comps = &mut self.components[..];
-
         #[cfg(any(
             all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
             all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
         ))]
-        let out_cs = self.options.jpeg_get_out_colorspace();
-        #[cfg(any(
-            all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
-            all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
-        ))]
-        let use_fused_h1v2 = {
-            #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
-            {
-                self.options.use_neon()
-            }
-            #[cfg(all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2")))]
-            {
-                self.options.use_avx2()
-            }
-        };
+        let out_cs = self.out_colorspace;
         #[cfg(any(
             all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")),
             all(feature = "x86", all(any(target_arch = "x86", target_arch = "x86_64"), target_feature = "sse2"))
         ))]
         if self.is_interleaved
-            && use_fused_h1v2
+            && self.use_fused
             && self.input_colorspace == ColorSpace::YCbCr
             && matches!(
                 out_cs,
@@ -2976,7 +3128,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
 
         #[cfg(all(feature = "neon", all(target_arch = "aarch64", target_feature = "neon")))]
         if self.is_interleaved
-            && self.options.use_neon()
+            && self.use_fused
             && self.input_colorspace == ColorSpace::YCbCr
             && matches!(
                 out_cs,
@@ -3107,7 +3259,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             return Ok(());
         }
 
-        if self.is_interleaved && self.options.jpeg_get_out_colorspace() != ColorSpace::Luma {
+        if self.is_interleaved && self.out_colorspace != ColorSpace::Luma {
             for comp in comps.iter_mut() {
                 upsample(
                     comp,
@@ -3202,124 +3354,18 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         } else {
             let mut channels_ref: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
 
-            self.components
+            comps
                 .iter()
                 .enumerate()
                 .for_each(|(pos, x)| channels_ref[pos] = &x.raw_coeff);
 
-            if let SampleRatios::Generic(_, v) = self.info.sample_ratio {
+            if let SampleRatios::Generic(_, v) = self.sample_ratio {
                 color_conv_function(8 * v * self.coeff, channels_ref)?;
             } else {
                 color_conv_function(8 * self.coeff, channels_ref)?;
             }
         }
 
-        *pixels_written = px;
-        Ok(())
-    }
-
-    /// Flush the vertically-sampled rows held back from the previous MCU row
-    /// when baseline decoding stops early, clamping the lower chroma neighbor
-    /// to the last available chroma row.
-    #[cold]
-    #[allow(clippy::too_many_arguments)]
-    fn flush_delayed_rows(
-        &mut self, pixels: &mut [u8], output_stride: usize, width: usize, padded_width: usize,
-        pixels_written: &mut usize, upsampler_scratch_space: &mut [i16]
-    ) -> Result<(), DecodeErrors> {
-        if !self.is_interleaved || self.options.jpeg_get_out_colorspace() == ColorSpace::Luma {
-            return Ok(());
-        }
-        let is_vertically_sampled = self
-            .components
-            .iter()
-            .any(|c| c.sample_ratio == SampleRatios::HV || c.sample_ratio == SampleRatios::V);
-        if !is_vertically_sampled {
-            return Ok(());
-        }
-
-        let out_colorspace_components = self.options.jpeg_get_out_colorspace().num_components();
-        let row_bytes = width
-            .checked_mul(out_colorspace_components)
-            .ok_or(DecodeErrors::FormatStatic("output row size overflow"))?;
-        if output_stride < row_bytes {
-            return Err(DecodeErrors::FormatStatic(
-                "output stride is smaller than the converted row width"
-            ));
-        }
-
-        for component in &mut self.components {
-            if !component.needed {
-                continue;
-            }
-            match component.sample_ratio {
-                SampleRatios::V | SampleRatios::HV => {
-                    let stride_bytes_written =
-                        component.width_stride * component.sample_ratio.sample();
-                    let Some(dest) = component
-                        .first_row_upsample_dest
-                        .get_mut(0..stride_bytes_written)
-                    else {
-                        return Err(DecodeErrors::FormatStatic(
-                            "Upsample carry-over buffer is too small"
-                        ));
-                    };
-                    let row = &component.row[..];
-                    let row_up = &component.row_up[..];
-                    (component.up_sampler)(row, row_up, row, upsampler_scratch_space, dest);
-                }
-                SampleRatios::H | SampleRatios::Generic(_, _) => {
-                    let length = component.first_row_upsample_dest.len();
-                    let start = component
-                        .upsample_dest
-                        .len()
-                        .checked_sub(length)
-                        .ok_or(DecodeErrors::FormatStatic(
-                            "Upsample destination is too small"
-                        ))?;
-                    component
-                        .first_row_upsample_dest
-                        .copy_from_slice(&component.upsample_dest[start..]);
-                }
-                SampleRatios::None => {}
-            }
-        }
-
-        let comp_len = self.components.len().min(MAX_COMPONENTS);
-        let mut samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
-        for (samp, component) in samples.iter_mut().zip(self.components.iter()) {
-            *samp = &component.first_row_upsample_dest;
-        }
-
-        let mut px = *pixels_written;
-        let num_iters = self.coeff * self.v_max;
-        if let Some(remaining) = pixels.get_mut(px..) {
-            for (pos, output) in remaining
-                .chunks_exact_mut(output_stride)
-                .take(num_iters)
-                .enumerate()
-            {
-                let mut raw_samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
-                for (j, samp) in raw_samples.iter_mut().enumerate().take(comp_len) {
-                    let Some(temp) = samples[j].get(pos * padded_width..(pos + 1) * padded_width)
-                    else {
-                        return Err(DecodeErrors::FormatStatic("Missing samples"));
-                    };
-                    *samp = temp;
-                }
-                color_convert(
-                    &raw_samples,
-                    self.color_convert_16,
-                    self.color_convert_row,
-                    self.input_colorspace,
-                    self.options.jpeg_get_out_colorspace(),
-                    &mut output[..row_bytes],
-                    width,
-                    padded_width
-                )?;
-                px += output_stride;
-            }
-        }
         *pixels_written = px;
         Ok(())
     }
