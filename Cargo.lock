@@ -3019,7 +3019,7 @@ dependencies = [
 
 [[package]]
 name = "zune-python"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "numpy",
  "pyo3",
