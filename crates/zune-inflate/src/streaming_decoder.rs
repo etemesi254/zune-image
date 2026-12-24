@@ -53,16 +53,20 @@ pub(crate) enum DeflateState {
     DecodingData,
     /// Block is completely done
     Done,
+    /// Waiting to read the two bytes before the deflate data of a zlib stream
+    #[cfg(feature = "zlib")]
+    ReadingZlibHeader,
 }
+
 /// A deflate decoder that takes its input in pieces.
 ///
 /// [`DeflateDecoder`](crate::DeflateDecoder) needs the whole compressed stream up
 /// front. `StreamingDecoder` is for data that arrives in pieces, such as a network
 /// stream, or a PNG image whose compressed data is split across `IDAT` chunks.
 ///
-/// The decoder reads raw deflate data. It does not read zlib or gzip headers or
-/// verify their checksums, so for zlib data skip the 2 byte header first (and the
-/// 4 byte Adler-32 checksum after the stream is not read).
+/// A decoder made with [`new`](Self::new) reads raw deflate data, and one made
+/// with [`new_zlib`](Self::new_zlib) a zlib stream, whose Adler-32 checksum it
+/// can verify. gzip headers and checksums are not read.
 ///
 /// You give it the compressed data one chunk at a time through
 /// [`decode_chunk`](Self::decode_chunk), and it writes the decompressed bytes to an
@@ -131,6 +135,9 @@ pub struct StreamingDecoder {
     // set when a stored block was cut short by the output limit: its remaining
     // bytes are not decoded, and the stream ends in an `OutputLimitExceeded` error
     stored_clamped: bool,
+    // Adler-32 of the output so far, for a zlib stream whose checksum is verified
+    #[cfg(feature = "zlib")]
+    checksum: Option<simd_adler32::Adler32>,
 }
 impl Default for StreamingDecoder {
     /// The same as [`StreamingDecoder::new`].
@@ -154,6 +161,27 @@ impl StreamingDecoder {
             max_bytes: usize::MAX,
             window_slid_bytes: 0,
             stored_clamped: false,
+            #[cfg(feature = "zlib")]
+            checksum: None,
+        }
+    }
+    /// Create a decoder for a new zlib stream, with no limit on the output size.
+    ///
+    /// The chunks are the whole stream: its 2 byte header, the deflate data and
+    /// the 4 byte Adler-32 checksum of the output.
+    ///
+    /// With `confirm_checksum` the decoder verifies the checksum before it
+    /// returns [`Finished`](DecodeStatus::Finished), and returns a
+    /// [`MismatchedAdler`](crate::errors::DecodeErrorStatus::MismatchedAdler)
+    /// error if it is wrong. Without it the stream is finished at the end of the
+    /// deflate data, and the checksum after that is not read.
+    #[cfg(feature = "zlib")]
+    #[must_use]
+    pub fn new_zlib(confirm_checksum: bool) -> Self {
+        StreamingDecoder {
+            state: DeflateState::ReadingZlibHeader,
+            checksum: confirm_checksum.then(simd_adler32::Adler32::new),
+            ..StreamingDecoder::new()
         }
     }
     /// Whether to merge literals in a new table, see [`pair_literals`].
@@ -489,7 +517,11 @@ impl StreamingDecoder {
     pub fn decode_chunk(
         &mut self, chunk: &[u8], is_final_chunk: bool, out_block: &mut [u8],
     ) -> DecodeStatus {
+        #[cfg(feature = "zlib")]
+        let start = self.dest_offset;
         let status = self.decode_chunk_inner(chunk, is_final_chunk, out_block);
+        #[cfg(feature = "zlib")]
+        let status = self.finish_zlib(status, chunk, &out_block[start..self.dest_offset]);
         if let DecodeStatus::NeedsMoreInput = status {
             if is_final_chunk {
                 // There is no more input, so the stream is truncated. Report it
@@ -510,6 +542,40 @@ impl StreamingDecoder {
         status
     }
 
+    /// Add `decoded`, the output of one call, to the checksum of a zlib stream,
+    /// and compare it with the stored one after the end of the deflate data.
+    ///
+    /// Returns `status`, or what reading the stored checksum from `chunk` gives
+    /// in place of [`Finished`](DecodeStatus::Finished).
+    #[cfg(feature = "zlib")]
+    fn finish_zlib(&mut self, status: DecodeStatus, chunk: &[u8], decoded: &[u8]) -> DecodeStatus {
+        let Some(adler) = &mut self.checksum else {
+            return status;
+        };
+        adler.write(decoded);
+        if !matches!(status, DecodeStatus::Finished) {
+            return status;
+        }
+        // the deflate data can end inside of a byte
+        self.stream.drop_bits(self.stream.get_bits_left() & 7);
+        // the stored checksum stays in the bit buffer until all of it is there
+        self.stream.refill(chunk);
+        if self.stream.input_bytes_in_buffer() < 4 {
+            return DecodeStatus::NeedsMoreInput;
+        }
+        let expected = (0..4).fold(0, |sum, _| sum << 8 | self.stream.get_bits(8) as u32);
+        let found = adler.finish();
+        if expected == found {
+            // a later call does not read it again
+            self.checksum = None;
+            DecodeStatus::Finished
+        } else {
+            DecodeStatus::Error(InflateDecodeErrors::new_with_error(
+                DecodeErrorStatus::MismatchedAdler(expected, found),
+            ))
+        }
+    }
+
     fn decode_chunk_inner(
         &mut self, chunk: &[u8], is_final_chunk: bool, out_block: &mut [u8],
     ) -> DecodeStatus {
@@ -526,6 +592,22 @@ impl StreamingDecoder {
             // Calculate the max allowed offset for the current out_block slice
             let max_dest_offset = self.max_bytes.saturating_sub(self.window_slid_bytes);
             match self.state {
+                #[cfg(feature = "zlib")]
+                DeflateState::ReadingZlibHeader => {
+                    if !self.stream.has(16) {
+                        return DecodeStatus::NeedsMoreInput;
+                    }
+                    let cmf = self.stream.get_bits(8);
+                    let flg = self.stream.get_bits(8);
+                    // deflate, and the check bits. The window size is not needed:
+                    // matches copy from the output, however far back
+                    if cmf & 15 != 8 || (cmf * 256 + flg) % 31 != 0 {
+                        return DecodeStatus::Error(InflateDecodeErrors::new_with_error(
+                            DecodeErrorStatus::Generic("Invalid zlib header"),
+                        ));
+                    }
+                    self.state = DeflateState::ReadingBlockHeader;
+                }
                 DeflateState::ReadingBlockHeader => {
                     if !self.stream.has(3) {
                         return DecodeStatus::NeedsMoreInput;

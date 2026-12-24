@@ -1237,4 +1237,81 @@ mod encoder_levels {
             assert_eq!(DeflateDecoder::new(&gzip).decode_gzip().unwrap(), data);
         }
     }
+
+    /// A zlib stream in chunks of any size, into an output that slides. The header
+    /// and the checksum can be cut anywhere
+    #[test]
+    fn zlib_streams_in_chunks() {
+        use crate::errors::DecodeErrorStatus;
+        use crate::{DecodeStatus, StreamingDecoder};
+
+        const WINDOW: usize = 1 << 15;
+
+        /// Returns how many bytes of `data` came out, and how decoding ended
+        fn decode(zlib: &[u8], chunk_size: usize, data: &[u8]) -> (usize, DecodeStatus) {
+            let mut decoder = StreamingDecoder::new_zlib(true);
+            let mut out = vec![0u8; 3 * WINDOW];
+            let mut chunks = zlib.chunks(chunk_size).peekable();
+            let mut chunk = chunks.next().unwrap_or(&[]);
+            let mut checked = 0;
+            loop {
+                let is_final = chunks.peek().is_none();
+                let status = decoder.decode_chunk(chunk, is_final, &mut out);
+                let decoded = decoder.decoded_bytes();
+                let new = &out[decoder.current_dest_offset() - (decoded - checked)..];
+                assert!(new[..decoded - checked] == data[checked..decoded]);
+                checked = decoded;
+                match status {
+                    DecodeStatus::NeedsMoreInput => chunk = chunks.next().unwrap(),
+                    DecodeStatus::NeedsMoreOutput { .. } => {
+                        let kept = decoder.current_dest_offset() - WINDOW;
+                        out.copy_within(kept..kept + WINDOW, 0);
+                        decoder.slide_window(kept);
+                    }
+                    status => return (decoded, status)
+                }
+            }
+        }
+
+        let data: Vec<u8> = (0..300_000_u64).map(|i| (i * i / 7 % 251) as u8).collect();
+        for level in [0, 1, 6] {
+            let options = DeflateEncodingOptions::default().set_level(level);
+            let zlib = DeflateEncoder::new_with_options(&data, options).encode_zlib();
+            for chunk_size in [1, 2, 3, 5, 4096, zlib.len() - 1, zlib.len()] {
+                let what = format!("level {level}, chunks of {chunk_size}");
+                let (decoded, status) = decode(&zlib, chunk_size, &data);
+                assert!(matches!(status, DecodeStatus::Finished), "{what}: {status:?}");
+                assert_eq!(decoded, data.len(), "{what}");
+
+                let mut wrong = zlib.clone();
+                *wrong.last_mut().unwrap() ^= 1;
+                let (decoded, status) = decode(&wrong, chunk_size, &data);
+                let DecodeStatus::Error(e) = status else {
+                    panic!("{what}: a wrong checksum is accepted")
+                };
+                assert!(matches!(e.error, DecodeErrorStatus::MismatchedAdler(..)), "{what}: {e:?}");
+                assert_eq!(decoded, data.len(), "{what}");
+
+                // not looked at when it is not asked for
+                let mut decoder = StreamingDecoder::new_zlib(false);
+                let mut out = vec![0u8; data.len()];
+                let status = decoder.decode_chunk(&wrong[..wrong.len() - 4], true, &mut out);
+                assert!(matches!(status, DecodeStatus::Finished), "{what}: {status:?}");
+                assert!(out == data, "{what}");
+
+                for cut in 1..=4 {
+                    let (_, status) = decode(&zlib[..zlib.len() - cut], chunk_size, &data);
+                    let DecodeStatus::Error(e) = status else {
+                        panic!("{what}: a checksum without its last {cut} bytes is accepted")
+                    };
+                    assert!(matches!(e.error, DecodeErrorStatus::InsufficientData), "{what}: {e:?}");
+                }
+            }
+            let mut wrong = zlib.clone();
+            wrong[1] ^= 1;
+            let (decoded, status) = decode(&wrong, 4096, &data);
+            assert!(matches!(status, DecodeStatus::Error(_)), "level {level}: {status:?}");
+            assert_eq!(decoded, 0);
+        }
+    }
 }
