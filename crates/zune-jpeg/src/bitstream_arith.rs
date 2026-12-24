@@ -301,7 +301,7 @@ impl BitStreamArithmetic {
                 self.c |= 0xFF00;
             } else {
                 // Found a marker
-                self.marker = Marker::from_u8(b2);
+                self.marker = Some(Marker::from_u8(b2));
             }
         } else {
             self.c += u32::from(b) << 8;

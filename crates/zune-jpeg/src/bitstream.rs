@@ -722,18 +722,16 @@ impl BitStreamHuffman {
                     self.aligned_buffer = 0;
                 }
                 let marker = Marker::from_u8(next_byte as u8);
-                self.marker = marker;
+                self.marker = Some(marker);
                 self.marker_bits = Some(self.bits_left);
                 // Empty restart segments still need safe zero-symbol lookahead.
-                if self.baseline && matches!(marker, Some(Marker::RST(_))) && self.bits_left < 32 {
+                if self.baseline && matches!(marker, Marker::RST(_)) && self.bits_left < 32 {
                     self.fill_marker_zeros();
-                }
-                if let Some(Marker::UNKNOWN(_)) = marker {
+                } else if marker == Marker::UNKNOWN {
                     return Err(DecodeErrors::Format(
                         "Unknown marker in bit stream".to_string()
                     ));
-                }
-                if matches!(marker, Some(Marker::EOI)) {
+                } else if marker == Marker::EOI {
                     // Special handling for EOI (0xD9): pad 8 zero bits so short
                     // trailing codes can finish without underflowing; `marker_bits`
                     // above still tracks the real bits before EOI.

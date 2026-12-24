@@ -1686,8 +1686,7 @@ where
             }
 
             if r != 0 {
-                return Marker::from_u8(r)
-                    .ok_or_else(|| DecodeErrors::Format(format!("Unknown marker 0xFF{r:X}")));
+                return Ok(Marker::from_u8(r));
             }
         }
     }

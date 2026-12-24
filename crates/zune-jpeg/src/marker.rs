@@ -52,47 +52,28 @@ pub enum Marker {
     /// Comment
     COM,
     /// Unknown markers
-    UNKNOWN(u8)
+    UNKNOWN
 }
 
 impl Marker {
-    #[must_use] 
-    pub fn from_u8(n: u8) -> Option<Marker> {
+    #[must_use]
+    pub fn from_u8(n: u8) -> Marker {
         use self::Marker::{APP, COM, DAC, DHT, DNL, DQT, DRI, EOI, RST, SOF, SOI, SOS, UNKNOWN};
 
         match n {
-            0xFE => Some(COM),
-            0xC0 => Some(SOF(0)),
-            0xC1 => Some(SOF(1)),
-            0xC2 => Some(SOF(2)),
-            0xC3 => Some(SOF(3)),
-            0xC4 => Some(DHT),
-            0xC5 => Some(SOF(5)),
-            0xC6 => Some(SOF(6)),
-            0xC7 => Some(SOF(7)),
-            0xC9 => Some(SOF(9)),
-            0xCA => Some(SOF(10)),
-            0xCB => Some(SOF(11)),
-            0xCC => Some(DAC),
-            0xCD => Some(SOF(13)),
-            0xCE => Some(SOF(14)),
-            0xCF => Some(SOF(15)),
-            0xD0 => Some(RST(0)),
-            0xD1 => Some(RST(1)),
-            0xD2 => Some(RST(2)),
-            0xD3 => Some(RST(3)),
-            0xD4 => Some(RST(4)),
-            0xD5 => Some(RST(5)),
-            0xD6 => Some(RST(6)),
-            0xD7 => Some(RST(7)),
-            0xD8 => Some(SOI),
-            0xD9 => Some(EOI),
-            0xDA => Some(SOS),
-            0xDB => Some(DQT),
-            0xDC => Some(DNL),
-            0xDD => Some(DRI),
-            0xE0..=0xEF => Some(APP(n - 0xE0)),
-            _ => Some(UNKNOWN(n))
+            0xC4 => DHT,
+            0xCC => DAC,
+            0xC0..=0xCF => SOF(n & 0x0F),
+            0xD0..=0xD7 => RST(n & 0x07),
+            0xD8 => SOI,
+            0xD9 => EOI,
+            0xDA => SOS,
+            0xDB => DQT,
+            0xDC => DNL,
+            0xDD => DRI,
+            0xE0..=0xEF => APP(n & 0x0F),
+            0xFE => COM,
+            _ => UNKNOWN
         }
     }
 }
