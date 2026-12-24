@@ -56,7 +56,7 @@ fn cross(
         for (c, channel) in frame.channels_mut(colorspace, false).iter_mut().enumerate() {
             for_depth!(depth, "Splice", T => {
                 let src = channel.reinterpret_as::<T>()?;
-                let mut out = Channel::new_with_length::<T>(out_columns * out_rows);
+                let mut out = Channel::new_with_length::<T>(bytes);
                 let lines = out.reinterpret_as_mut::<T>()?.chunks_exact_mut(out_columns.max(1));
                 if let Some(fill) = insert {
                     let fill = T::from_f32(fill[c] * max);
@@ -267,6 +267,13 @@ mod tests {
             .to_vec()
     }
 
+    fn values16(image: &Image) -> Vec<u16> {
+        image.channels_ref(false)[0]
+            .reinterpret_as::<u16>()
+            .unwrap()
+            .to_vec()
+    }
+
     #[test]
     fn splices() {
         let mut image = grid();
@@ -312,5 +319,28 @@ mod tests {
         for (w, h, x, y) in [(4, 0, 0, 0), (0, 3, 0, 0), (1, 1, 5, 0)] {
             assert!(Chop::new(w, h, x, y).execute(&mut grid()).is_err());
         }
+    }
+
+    #[test]
+    fn chops_and_splices_16_bit() {
+        // the same values as `grid()`
+        let pixels: Vec<u16> = (0..12).collect();
+        let mut image = Image::from_u16(&pixels, 4, 3, ColorSpace::Luma);
+        Chop::new(2, 1, 1, 1).execute(&mut image).unwrap();
+        assert_eq!(
+            (image.dimensions(), values16(&image)),
+            ((2, 2), vec![0, 3, 8, 11])
+        );
+
+        let mut image = Image::from_u16(&pixels, 4, 3, ColorSpace::Luma);
+        Splice::new(1, 1, 1, 1)
+            .with_color([0.0, 0.0, 0.0, 1.0])
+            .execute(&mut image)
+            .unwrap();
+        assert_eq!(image.dimensions(), (5, 4));
+        assert_eq!(
+            values16(&image),
+            [0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 4, 0, 5, 6, 7, 8, 0, 9, 10, 11]
+        );
     }
 }
