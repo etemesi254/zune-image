@@ -95,8 +95,6 @@ where
         ) -> Result<(ProcessingStatus, bool), PngDecodeErrors>,
     {
         let mut processed_bytes = 0;
-        // The 2-byte zlib header may be split across IDAT chunks
-        let mut zlib_header_left = 2;
         let mut is_final_chunk = false;
         let mut finished = false;
 
@@ -160,12 +158,6 @@ where
             };
 
             self.current_idat_bytes_left = self.current_idat_bytes_left.saturating_sub(chunk_size);
-
-            if zlib_header_left > 0 {
-                let skip = zlib_header_left.min(chunk_size.saturating_sub(chunk_pos));
-                chunk_pos += skip;
-                zlib_header_left -= skip;
-            }
 
             'decoding: loop {
                 let input_slice: &[u8] = if chunk_size == 0 && is_final_chunk {
@@ -550,7 +542,8 @@ where
         let mut major_buf = vec![0u8; read_size + inflate_size];
         let (byte_buf, deflate_buf) = major_buf.split_at_mut(read_size);
 
-        let mut decoder = zune_inflate::StreamingDecoder::new();
+        let confirm_checksum = self.options.inflate_get_confirm_adler();
+        let mut decoder = zune_inflate::StreamingDecoder::new_zlib(confirm_checksum);
         decoder.set_limit(total_expected_bytes);
 
         self.process_zlib_stream(
@@ -700,7 +693,8 @@ where
         let mut major_buf = vec![0u8; read_size + inflate_size];
         let (byte_buf, deflate_buf) = major_buf.split_at_mut(read_size);
 
-        let mut decoder = zune_inflate::StreamingDecoder::new();
+        let confirm_checksum = self.options.inflate_get_confirm_adler();
+        let mut decoder = zune_inflate::StreamingDecoder::new_zlib(confirm_checksum);
         decoder.set_limit(decoder_limit);
 
         let mut current_row_idx = 0;
