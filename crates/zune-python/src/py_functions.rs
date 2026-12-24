@@ -135,7 +135,7 @@ fn decode_result(
 /// - Qoi: Always supported
 /// - HDR: Always supported
 /// - JXL: Always supported,output is in f32 between, Library for decoding is  https://github.com/tirr-c/jxl-oxide
-/// - WEBP, HEIC and JPEG 2000: Supported, decoded through `Image.open` (first frame only)
+/// - WEBP, HEIC, JPEG 2000, TIFF and TGA: Supported, decoded through `Image.open` (first frame only)
 ///
 /// # Animated images
 /// - Animated PNG (APNG): The decoder will only decode the first frame
