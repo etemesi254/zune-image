@@ -47,8 +47,9 @@ image.save("small.webp")
 ### Operations change the image
 
 An operation changes the image it is called on and returns that same image, so calls
-chain. Nothing is copied behind your back, since a copy of a 24-megapixel photo is 72 MB
-more memory. When you need the original as well, copy it yourself with `clone()`:
+chain. Nothing is copied implicitly: image copies use a lot of memory and can become a
+hidden performance bottleneck. When you need the original as well, copy it yourself with
+`clone()`:
 
 ```python
 photo = Image.open("photo.jpg")

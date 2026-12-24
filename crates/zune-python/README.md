@@ -45,7 +45,7 @@ image = Image.open("image.png")
 # Operations change the image and return it, so they chain
 image.auto_orient().resize(256, 256, fit=ResizeFit.ShrinkToFit)
 
-# Nothing is copied unless you ask: clone() to keep the original
+# Nothing is copied implicitly: clone() to keep the original
 edges = image.clone().sobel()
 
 # Limit operations to some channels

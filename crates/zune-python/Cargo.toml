@@ -4,6 +4,11 @@ version = "0.5.2"
 rust-version = "1.87.0"
 edition = "2021"
 repository = "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-python"
+description = "Python bindings for zune-image"
+license = "MIT OR Apache-2.0 OR Zlib"
+# build output: --out dist would otherwise put the source package inside itself, and
+# this crate isn't in the workspace, so it builds into its own target/
+exclude = ["dist/", "target/"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [lib]

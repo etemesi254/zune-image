@@ -254,8 +254,8 @@ fn exec_multiple_into<T: OperationsTrait>(
 /// e.g to get the width after decoding an image, one can use `image.width()` function to achieve that.
 ///
 /// Operations change the image they are called on and return it, so they chain:
-/// `image.auto_orient().resize(800, 800).save("small.jpg")`. Nothing is copied unless
-/// you ask: to keep the original, work on `image.clone()` instead.
+/// `image.auto_orient().resize(800, 800).save("small.jpg")`. Nothing is copied implicitly:
+/// to keep the original, work on `image.clone()` instead.
 ///
 /// # Animated images.
 /// The library supports animated images from the following formats

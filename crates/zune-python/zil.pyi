@@ -1,8 +1,8 @@
 """Python bindings for zune-image.
 
 Operations change the image they are called on and return it, so they chain:
-`image.auto_orient().resize(800, 800).save("small.jpg")`. Nothing is copied unless
-you ask: call `image.clone()` first to keep the original.
+`image.auto_orient().resize(800, 800).save("small.jpg")`. Nothing is copied implicitly:
+call `image.clone()` first to keep the original.
 """
 from os import PathLike
 from typing import Any, ClassVar, Optional, Sequence, final
