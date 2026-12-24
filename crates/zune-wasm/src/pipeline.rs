@@ -6,12 +6,14 @@
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
 
-//! What a pipeline will do, and the order it does it in.
+//! What a pipeline will do.
 //!
-//! As in sharp, each method sets one option, a later call replacing an
-//! earlier one, and the image goes through the steps in a fixed order: a
-//! resize, rotation or extend means the same thing wherever it is called.
-//! [`Baton`] holds the options and [`Baton::run`] runs the steps.
+//! Every method adds a step, and the steps run in the order they were added,
+//! sharp's methods and zune's own alike: `extend` before `resize` pads the
+//! original, after it the resized image. Only the output settings, the
+//! colourspace and depth that `toColourspace` and `toDepth` ask for, apply at
+//! the end, after every step. [`Baton`] holds the steps and [`Baton::run`]
+//! runs them.
 
 use zune_core::bit_depth::BitDepth;
 use zune_core::colorspace::ColorSpace;
@@ -29,48 +31,33 @@ use zune_imageprocs::rotate::Rotate;
 use crate::color::Rgba;
 use crate::extra::Step;
 use crate::geometry::{Canvas, ResizeSpec};
-use crate::ops::{add_alpha, composite, to_grey, ChannelSelect, Layer, Op, OpReport, Target};
+use crate::ops::{add_alpha, composite, to_grey, Layer, Op, OpReport, Target};
 
-/// The options of a pipeline, one per step; see the module docs
+/// One step of a pipeline
+#[derive(Clone)]
+pub enum Stage {
+    /// An operation of sharp's that [`Op`] carries out
+    Op(Op),
+    Resize(ResizeSpec),
+    /// A rotation, clockwise; multiples of 90 degrees turn the image exactly
+    Rotate {
+        angle: f64,
+        background: Rgba,
+    },
+    Flip(FlipDirection),
+    AutoOrient,
+    Greyscale,
+    Composite(Vec<Layer>),
+    /// One of zune's own operations
+    Extra(Step),
+}
+
+/// The steps of a pipeline and its output settings; see the module docs
 #[derive(Clone, Default)]
 pub struct Baton {
-    /// A rotation by a multiple of 90 degrees
-    pub angle: i32,
-    /// A rotation by any other angle, and the background it shows
-    pub rotation: Option<(f32, Rgba)>,
-    /// Rotate (and flip) before trim, extract and resize
-    pub rotate_before: bool,
-    pub flip: bool,
-    pub flop: bool,
-    pub trim: Option<Op>,
-    pub extract_pre: Option<Op>,
-    pub extract_post: Option<Op>,
-    pub resize: Option<ResizeSpec>,
-    pub flatten: Option<Rgba>,
-    pub gamma: Option<f32>,
-    pub greyscale: bool,
-    pub affine: Option<Op>,
-    pub extend: Option<Op>,
-    pub median: Option<Op>,
-    pub threshold: Option<Op>,
-    pub dilate: Option<Op>,
-    pub erode: Option<Op>,
-    pub blur: Option<Op>,
-    pub convolve: Option<Op>,
-    pub recomb: Option<Op>,
-    pub modulate: Option<Op>,
-    pub sharpen: Option<Op>,
-    pub composite: Vec<Layer>,
-    pub linear: Option<Op>,
-    pub normalise: Option<Op>,
-    pub tint: Option<Op>,
-    pub remove_alpha: bool,
-    pub ensure_alpha: Option<f32>,
-    pub extract_channel: Option<ChannelSelect>,
+    pub steps: Vec<Stage>,
+    /// The output's colourspace
     pub colourspace: Option<Target>,
-    pub negate: Option<Op>,
-    /// Operations sharp doesn't have, run in this order
-    pub extra: Vec<Step>,
     /// The output's depth
     pub depth: Option<BitDepth>,
 }
@@ -82,148 +69,57 @@ pub struct Report {
 }
 
 impl Baton {
-    fn rotation_expected(&self) -> bool {
-        self.angle.rem_euclid(360) != 0 || self.rotation.is_some()
+    pub fn push(&mut self, stage: Stage) {
+        self.steps.push(stage);
     }
 
-    pub fn set_resize(&mut self, spec: ResizeSpec) {
-        self.resize = Some(spec);
-        if self.rotation_expected() {
-            self.rotate_before = true;
-        }
-    }
-
-    /// `rotate(angle)`: a later rotation replaces an earlier one
-    pub fn set_rotate(&mut self, angle: f64, background: Rgba) {
-        self.angle = 0;
-        self.rotation = None;
-        if angle.fract() == 0.0 && (angle as i64) % 90 == 0 {
-            self.angle = ((angle as i64) % 360) as i32;
-        } else {
-            self.rotation = Some((angle as f32, background));
-        }
-    }
-
-    /// `extract(region)`: before the resize if none is set yet, else after
-    pub fn set_extract(&mut self, op: Op) {
-        if self.resize.is_some() || self.extract_pre.is_some() {
-            self.extract_post = Some(op);
-        } else {
-            self.extract_pre = Some(op);
-            if self.rotation_expected() {
-                self.rotate_before = true;
-            }
-        }
-    }
-
-    pub fn set_trim(&mut self, op: Op) {
-        self.trim = Some(op);
-        if self.rotation_expected() {
-            self.rotate_before = true;
-        }
-    }
-
-    /// Run every step in order
+    /// Run every step, in the order they were added
     pub fn run(&self, image: &mut Image, auto_orient: bool) -> Result<Report, ImageErrors> {
-        let mut report = Report::default();
         let mut ops = OpReport::default();
-
+        // `{ autoOrient: true }` when opening applies to the input itself
         if auto_orient {
             AutoOrient.execute(image)?;
         }
-        let rotate_step = |image: &mut Image| -> Result<(), ImageErrors> {
-            if self.flip {
-                Flip::new(FlipDirection::Vertical).execute(image)?;
-            }
-            if self.flop {
-                Flip::new(FlipDirection::Horizontal).execute(image)?;
-            }
-            match self.angle.rem_euclid(360) {
-                0 => {}
-                a => Rotate::new(a as f32).execute(image)?,
-            }
-            if let Some((angle, background)) = self.rotation {
-                Op::Rotate { angle, background }.apply(image, &mut OpReport::default())?;
-            }
-            Ok(())
-        };
-        if self.rotate_before {
-            rotate_step(image)?;
-        }
-        if let Some(op) = &self.trim {
-            op.apply(image, &mut ops)?;
-            report.trim_offset = ops.trim_offset;
-        }
-        if let Some(op) = &self.extract_pre {
-            op.apply(image, &mut ops)?;
-        }
-        if let Some(background) = self.flatten {
-            Op::Flatten(background).apply(image, &mut ops)?;
-        }
-        if let Some(gamma) = self.gamma {
-            Op::Gamma(gamma).apply(image, &mut ops)?;
-        }
-        if self.greyscale {
-            to_grey(image)?;
-        }
-        if let Some(spec) = &self.resize {
-            let (w, h) = image.dimensions();
-            let size = spec.scaled(w, h);
-            if size != (w, h) {
-                Resize::new(ResizeDimensions::Exact(size.0, size.1), spec.kernel).execute(image)?;
+        for stage in &self.steps {
+            match stage {
+                Stage::Op(op) => op.apply(image, &mut ops)?,
+                Stage::Resize(spec) => {
+                    let (w, h) = image.dimensions();
+                    let size = spec.scaled(w, h);
+                    if size != (w, h) {
+                        Resize::new(ResizeDimensions::Exact(size.0, size.1), spec.kernel)
+                            .execute(image)?;
+                    }
+                    crop_or_embed(image, spec)?;
+                }
+                Stage::Rotate { angle, background } => {
+                    let quarter = angle.fract() == 0.0 && (*angle as i64) % 90 == 0;
+                    if quarter {
+                        let a = (*angle as i64).rem_euclid(360);
+                        if a != 0 {
+                            Rotate::new(a as f32).execute(image)?;
+                        }
+                    } else {
+                        Op::Rotate {
+                            angle: *angle as f32,
+                            background: *background,
+                        }
+                        .apply(image, &mut ops)?;
+                    }
+                }
+                Stage::Flip(direction) => Flip::new(*direction).execute(image)?,
+                Stage::AutoOrient => AutoOrient.execute(image)?,
+                Stage::Greyscale => to_grey(image)?,
+                Stage::Composite(layers) => composite(image, layers)?,
+                Stage::Extra(step) => step(image)?,
             }
         }
-        if !self.rotate_before {
-            rotate_step(image)?;
-        }
-        if let Some(spec) = &self.resize {
-            crop_or_embed(image, spec)?;
-        }
-        let steps = [
-            &self.extract_post,
-            &self.affine,
-            &self.extend,
-            &self.median,
-            &self.threshold,
-            &self.dilate,
-            &self.erode,
-            &self.blur,
-            &self.convolve,
-            &self.recomb,
-            &self.modulate,
-            &self.sharpen,
-        ];
-        for op in steps.into_iter().flatten() {
-            op.apply(image, &mut ops)?;
-        }
-        if !self.composite.is_empty() {
-            composite(image, &self.composite)?;
-        }
-        for op in [&self.linear, &self.normalise, &self.tint]
-            .into_iter()
-            .flatten()
-        {
-            op.apply(image, &mut ops)?;
-        }
-        if self.remove_alpha {
-            Op::RemoveAlpha.apply(image, &mut ops)?;
-        }
-        if let Some(alpha) = self.ensure_alpha {
-            Op::EnsureAlpha(alpha).apply(image, &mut ops)?;
-        }
-        for step in &self.extra {
-            step(image)?;
-        }
-        // the mask is for the operations above
+        // a channel mask is for the steps; the output conversion is for every channel
         image.set_channel_mask(ChannelMask::ALL);
         to_output_colourspace(image, self.colourspace, self.depth)?;
-        if let Some(select) = self.extract_channel {
-            Op::ExtractChannel(select).apply(image, &mut ops)?;
-        }
-        if let Some(op) = &self.negate {
-            op.apply(image, &mut ops)?;
-        }
-        Ok(report)
+        Ok(Report {
+            trim_offset: ops.trim_offset,
+        })
     }
 }
 
@@ -294,4 +190,106 @@ fn to_output_colourspace(
         image.convert_depth(depth)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use zune_core::colorspace::ColorSpace;
+    use zune_image::image::Image;
+    use zune_imageprocs::flip::FlipDirection;
+
+    use super::{Baton, Stage};
+    use crate::color::Rgba;
+    use crate::geometry::{ExtendMode, Fit, ResizeSpec};
+    use crate::ops::{gravity, kernel, Op};
+
+    fn extend(n: usize) -> Stage {
+        Stage::Op(Op::Extend {
+            sides: [n; 4],
+            mode: ExtendMode::Background,
+            background: Rgba::BLACK,
+        })
+    }
+
+    fn width(w: usize) -> Stage {
+        Stage::Resize(ResizeSpec {
+            width: Some(w),
+            height: None,
+            fit: Fit::parse("cover").unwrap(),
+            position: gravity("centre").unwrap(),
+            background: Rgba::BLACK,
+            kernel: kernel("lanczos3").unwrap(),
+            without_enlargement: false,
+            without_reduction: false,
+        })
+    }
+
+    fn run(steps: Vec<Stage>) -> Image {
+        let mut image = Image::fill(200_u8, ColorSpace::RGB, 100, 50);
+        let baton = Baton {
+            steps,
+            ..Baton::default()
+        };
+        baton.run(&mut image, false).unwrap();
+        image
+    }
+
+    #[test]
+    fn steps_run_in_the_order_they_were_added() {
+        // padded then resized, or resized then padded
+        assert_eq!(run(vec![extend(10), width(60)]).dimensions().0, 60);
+        assert_eq!(run(vec![width(60), extend(10)]).dimensions(), (80, 50));
+        // a rotation after a resize turns the resized image
+        let turned = run(vec![
+            width(60),
+            Stage::Rotate {
+                angle: 90.0,
+                background: Rgba::BLACK,
+            },
+        ]);
+        assert_eq!(turned.dimensions(), (30, 60));
+    }
+
+    #[test]
+    fn a_step_added_twice_runs_twice() {
+        assert_eq!(run(vec![extend(5), extend(5)]).dimensions(), (120, 70));
+    }
+
+    #[test]
+    fn flips_and_rotations_follow_the_calls() {
+        let mut image = Image::fill(0_u8, ColorSpace::Luma, 3, 2);
+        // a marker in the top-left corner
+        image.frames_mut()[0].channels_vec()[0]
+            .reinterpret_as_mut::<u8>()
+            .unwrap()[0] = 255;
+        let corner = |steps: Vec<Stage>| {
+            let mut copy = image.clone();
+            Baton {
+                steps,
+                ..Baton::default()
+            }
+            .run(&mut copy, false)
+            .unwrap();
+            let pixels = copy.flatten_to_u8().remove(0);
+            let w = copy.dimensions().0;
+            pixels
+                .iter()
+                .position(|&p| p == 255)
+                .map(|i| (i % w, i / w))
+        };
+        let quarter = || Stage::Rotate {
+            angle: 90.0,
+            background: Rgba::BLACK,
+        };
+        // flipped to the bottom-left, then turned clockwise: top-left
+        assert_eq!(
+            corner(vec![Stage::Flip(FlipDirection::Vertical), quarter()]),
+            Some((0, 0))
+        );
+        // turned to the top-right, then flipped: bottom-right
+        assert_eq!(
+            corner(vec![quarter(), Stage::Flip(FlipDirection::Vertical)]),
+            Some((1, 2))
+        );
+    }
 }

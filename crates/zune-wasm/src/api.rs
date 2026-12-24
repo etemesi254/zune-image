@@ -20,6 +20,7 @@ use zune_image::errors::ImageErrors;
 use zune_image::image::Image;
 use zune_image::traits::OperationsTrait;
 use zune_imageprocs::auto_orient::AutoOrient;
+use zune_imageprocs::flip::FlipDirection;
 use zune_imageprocs::threshold::ThresholdMethod;
 
 use crate::color::Rgba;
@@ -33,7 +34,7 @@ use crate::options::{
     TrimOptions,
 };
 use crate::output::{encode, Info, OutFormat, Output};
-use crate::pipeline::{Baton, Report};
+use crate::pipeline::{Baton, Report, Stage};
 
 // Argument types, declared as imported JS types so the generated TypeScript
 // names them (and marks optional ones with `?`); values pass through as is
@@ -262,9 +263,14 @@ impl Zune {
         self.clone()
     }
 
-    /// Set (or with `None`, clear) one operation of the pipeline
-    fn slot(&self, field: fn(&mut Baton) -> &mut Option<Op>, op: Option<Op>) -> Zune {
-        self.with(|s| *field(&mut s.baton) = op)
+    /// Add a step to the end of the pipeline
+    fn add(&self, stage: Stage) -> Zune {
+        self.with(|s| s.baton.push(stage))
+    }
+
+    /// Add one of sharp's operations to the end of the pipeline
+    fn add_op(&self, op: Op) -> Zune {
+        self.add(Stage::Op(op))
     }
 
     fn set_output(&self, format: OutFormat, options: FormatOptions) -> Zune {
@@ -392,7 +398,7 @@ impl Zune {
 
     /// Resize to `width` x `height`. One may be left out (or `null`) to keep
     /// the aspect ratio; the options pick how the image fits (default
-    /// `cover`). Only the last `resize` of a pipeline is used.
+    /// `cover`). Each call resizes the image as it is at that point.
     pub fn resize(
         &self, width: Option<NumberNullResizeoptionsArg>, height: Option<NumberNullArg>,
         options: Option<ResizeoptionsArg>,
@@ -426,7 +432,7 @@ impl Zune {
             without_enlargement: o.without_enlargement.unwrap_or(false),
             without_reduction: o.without_reduction.unwrap_or(false),
         };
-        Ok(self.with(|s| s.baton.set_resize(spec)))
+        Ok(self.add(Stage::Resize(spec)))
     }
 
     /// Add pixels around the edges: one number for every edge, or
@@ -451,15 +457,12 @@ impl Zune {
             side(o.right, "right")?,
             side(o.bottom, "bottom")?,
         ];
-        Ok(self.slot(
-            |b| &mut b.extend,
-            Some(Op::Extend {
-                sides,
-                mode: ExtendMode::parse(o.extend_with.as_deref().unwrap_or("background"))
-                    .map_err(err)?,
-                background: o.background.unwrap_or(Rgba::BLACK),
-            }),
-        ))
+        Ok(self.add_op(Op::Extend {
+            sides,
+            mode: ExtendMode::parse(o.extend_with.as_deref().unwrap_or("background"))
+                .map_err(err)?,
+            background: o.background.unwrap_or(Rgba::BLACK),
+        }))
     }
 
     /// Crop to `{ left, top, width, height }`. Before `resize` it crops the
@@ -474,7 +477,7 @@ impl Zune {
             width: positive_integer(o.width, "width")?,
             height: positive_integer(o.height, "height")?,
         };
-        Ok(self.with(|s| s.baton.set_extract(op)))
+        Ok(self.add_op(op))
     }
 
     /// Remove edges that match the top-left pixel, within `threshold`
@@ -500,42 +503,53 @@ impl Zune {
             threshold: threshold as f32,
             margin: non_negative_integer(o.margin.unwrap_or(0.0), "margin")?,
         };
-        Ok(self.with(|s| s.baton.set_trim(op)))
+        Ok(self.add_op(op))
     }
 
     // ------------------------------------------------------------- operation
 
     /// Rotate by `angle` degrees clockwise; without an angle, orient by EXIF
-    /// like `autoOrient()`. Only the last `rotate` of a pipeline is used.
+    /// like `autoOrient()`.
     pub fn rotate(
         &self, angle: Option<NumberArg>, options: Option<RotateoptionsArg>,
     ) -> Result<Zune, JsError> {
         let angle = optional(angle);
         let options = optional(options);
         match opt_number(&angle, "angle")? {
-            None => Ok(self.with(|s| s.input.auto_orient = true)),
+            None => Ok(self.add(Stage::AutoOrient)),
             Some(a) => {
                 let o: BackgroundOptions = options::parse(&options, "rotate options")?;
                 let background = o.background.unwrap_or(Rgba::BLACK);
-                Ok(self.with(|s| s.baton.set_rotate(a, background)))
+                Ok(self.add(Stage::Rotate {
+                    angle: a,
+                    background,
+                }))
             }
         }
     }
 
-    /// Rotate and flip as the EXIF orientation says, before anything else
+    /// Rotate and flip as the EXIF orientation says
     #[wasm_bindgen(js_name = autoOrient)]
     pub fn auto_orient(&self) -> Zune {
-        self.with(|s| s.input.auto_orient = true)
+        self.add(Stage::AutoOrient)
     }
 
-    /// Mirror vertically (upside down); before any rotation
+    /// Mirror vertically (top to bottom)
     pub fn flip(&self, flip: Option<bool>) -> Zune {
-        self.with(|s| s.baton.flip = flag(flip))
+        if flag(flip) {
+            self.add(Stage::Flip(FlipDirection::Vertical))
+        } else {
+            self.clone()
+        }
     }
 
-    /// Mirror horizontally (left to right); before any rotation
+    /// Mirror horizontally (left to right)
     pub fn flop(&self, flop: Option<bool>) -> Zune {
-        self.with(|s| s.baton.flop = flag(flop))
+        if flag(flop) {
+            self.add(Stage::Flip(FlipDirection::Horizontal))
+        } else {
+            self.clone()
+        }
     }
 
     /// Apply a 2x2 affine matrix `[a, b, c, d]` (or `[[a, b], [c, d]]`),
@@ -569,14 +583,11 @@ impl Zune {
         if o.idx.unwrap_or(0.0) != 0.0 || o.idy.unwrap_or(0.0) != 0.0 {
             return Err(err("affine idx and idy are not supported"));
         }
-        Ok(self.slot(
-            |b| &mut b.affine,
-            Some(Op::Affine {
-                matrix: [flat[0], flat[1], flat[2], flat[3]],
-                odx: o.odx.unwrap_or(0.0),
-                ody: o.ody.unwrap_or(0.0),
-            }),
-        ))
+        Ok(self.add_op(Op::Affine {
+            matrix: [flat[0], flat[1], flat[2], flat[3]],
+            odx: o.odx.unwrap_or(0.0),
+            ody: o.ody.unwrap_or(0.0),
+        }))
     }
 
     /// Sharpen: without options a fast, mild 3x3 sharpen; with `sigma` an
@@ -585,24 +596,18 @@ impl Zune {
         let options = optional(options);
         let o: SharpenOptions = options::parse(&options, "sharpen options")?;
         match o.sigma {
-            None => Ok(self.slot(|b| &mut b.sharpen, Some(Op::SharpenMild))),
-            Some(sigma) => Ok(self.slot(
-                |b| &mut b.sharpen,
-                Some(Op::Sharpen {
-                    sigma: in_range(f64::from(sigma), 0.000_001, 10.0, "sigma")?,
-                    threshold: o.x1.unwrap_or(2.0),
-                    amount: o.m2.unwrap_or(2.0),
-                }),
-            )),
+            None => Ok(self.add_op(Op::SharpenMild)),
+            Some(sigma) => Ok(self.add_op(Op::Sharpen {
+                sigma: in_range(f64::from(sigma), 0.000_001, 10.0, "sigma")?,
+                threshold: o.x1.unwrap_or(2.0),
+                amount: o.m2.unwrap_or(2.0),
+            })),
         }
     }
 
     /// Median filter over a `size` x `size` square (default 3)
     pub fn median(&self, size: Option<f64>) -> Result<Zune, JsError> {
-        Ok(self.slot(
-            |b| &mut b.median,
-            Some(Op::Median(positive_integer(size.unwrap_or(3.0), "size")?)),
-        ))
+        Ok(self.add_op(Op::Median(positive_integer(size.unwrap_or(3.0), "size")?)))
     }
 
     /// Blur: without arguments a fast 3x3 box blur; with a sigma (a number or
@@ -610,7 +615,7 @@ impl Zune {
     pub fn blur(&self, options: Option<NumberBooleanBluroptionsArg>) -> Result<Zune, JsError> {
         let options = optional(options);
         if options.as_bool() == Some(false) {
-            return Ok(self.slot(|b| &mut b.blur, None));
+            return Ok(self.clone());
         }
         let sigma = if let Some(s) = options.as_f64() {
             Some(s)
@@ -621,42 +626,33 @@ impl Zune {
             None
         };
         match sigma {
-            None => Ok(self.slot(|b| &mut b.blur, Some(Op::BlurBox))),
-            Some(s) => Ok(self.slot(
-                |b| &mut b.blur,
-                Some(Op::BlurGaussian(in_range(s, 0.3, 1000.0, "sigma")?)),
-            )),
+            None => Ok(self.add_op(Op::BlurBox)),
+            Some(s) => Ok(self.add_op(Op::BlurGaussian(in_range(s, 0.3, 1000.0, "sigma")?))),
         }
     }
 
     /// Grow light areas by `width` pixels (default 1)
     pub fn dilate(&self, width: Option<f64>) -> Result<Zune, JsError> {
-        Ok(self.slot(
-            |b| &mut b.dilate,
-            Some(Op::Dilate(positive_integer(width.unwrap_or(1.0), "width")?)),
-        ))
+        Ok(self.add_op(Op::Dilate(positive_integer(width.unwrap_or(1.0), "width")?)))
     }
 
     /// Shrink light areas by `width` pixels (default 1)
     pub fn erode(&self, width: Option<f64>) -> Result<Zune, JsError> {
-        Ok(self.slot(
-            |b| &mut b.erode,
-            Some(Op::Erode(positive_integer(width.unwrap_or(1.0), "width")?)),
-        ))
+        Ok(self.add_op(Op::Erode(positive_integer(width.unwrap_or(1.0), "width")?)))
     }
 
     /// Merge alpha onto a background (default black) and remove it
     pub fn flatten(&self, options: Option<BooleanFlattenoptionsArg>) -> Result<Zune, JsError> {
         let options = optional(options);
         if options.as_bool() == Some(false) {
-            return Ok(self.with(|s| s.baton.flatten = None));
+            return Ok(self.clone());
         }
         let o: BackgroundOptions = if options.is_object() {
             options::parse(&options, "flatten options")?
         } else {
             BackgroundOptions::default()
         };
-        Ok(self.with(|s| s.baton.flatten = Some(o.background.unwrap_or(Rgba::BLACK))))
+        Ok(self.add_op(Op::Flatten(o.background.unwrap_or(Rgba::BLACK))))
     }
 
     /// Not available in zune
@@ -664,7 +660,7 @@ impl Zune {
         Err(err("unflatten is not supported"))
     }
 
-    /// Gamma correction by `gamma / gammaOut`, before resizing. Both 1.0 to
+    /// Gamma correction by `gamma / gammaOut`. Both 1.0 to
     /// 3.0; `gamma` defaults to 2.2 and `gammaOut` to `gamma`, which leaves
     /// the image as it is.
     pub fn gamma(
@@ -675,26 +671,23 @@ impl Zune {
             None => g,
             Some(v) => in_range(v, 1.0, 3.0, "gammaOut")?,
         };
-        Ok(self.with(|s| s.baton.gamma = Some(g / out)))
+        Ok(self.add_op(Op::Gamma(g / out)))
     }
 
     /// Invert colors, and alpha unless `{ alpha: false }`
     pub fn negate(&self, options: Option<BooleanNegateoptionsArg>) -> Result<Zune, JsError> {
         let options = optional(options);
         if options.as_bool() == Some(false) {
-            return Ok(self.slot(|b| &mut b.negate, None));
+            return Ok(self.clone());
         }
         let o: NegateOptions = if options.is_object() {
             options::parse(&options, "negate options")?
         } else {
             NegateOptions::default()
         };
-        Ok(self.slot(
-            |b| &mut b.negate,
-            Some(Op::Negate {
-                alpha: flag(o.alpha),
-            }),
-        ))
+        Ok(self.add_op(Op::Negate {
+            alpha: flag(o.alpha),
+        }))
     }
 
     /// Stretch luminance so the `lower` percentile (default 1) becomes black
@@ -702,7 +695,7 @@ impl Zune {
     pub fn normalise(&self, options: Option<BooleanNormaliseoptionsArg>) -> Result<Zune, JsError> {
         let options = optional(options);
         if options.as_bool() == Some(false) {
-            return Ok(self.slot(|b| &mut b.normalise, None));
+            return Ok(self.clone());
         }
         let o: NormaliseOptions = if options.is_object() {
             options::parse(&options, "normalise options")?
@@ -714,7 +707,7 @@ impl Zune {
         if lower >= upper {
             return Err(err("Expected lower to be less than upper"));
         }
-        Ok(self.slot(|b| &mut b.normalise, Some(Op::Normalise { lower, upper })))
+        Ok(self.add_op(Op::Normalise { lower, upper }))
     }
 
     /// Alternative spelling of `normalise`
@@ -754,13 +747,10 @@ impl Zune {
         if scale == 0.0 {
             return Err(err("Expected a non-zero kernel scale"));
         }
-        Ok(self.slot(
-            |b| &mut b.convolve,
-            Some(Op::Convolve {
-                kernel: k.kernel,
-                scale,
-            }),
-        ))
+        Ok(self.add_op(Op::Convolve {
+            kernel: k.kernel,
+            scale,
+        }))
     }
 
     /// Pixels at or above `threshold` (default 128) become white, others
@@ -778,14 +768,11 @@ impl Zune {
             Some("toZero") => ThresholdMethod::ThreshToZero,
             Some(other) => return Err(err(format!("Unsupported threshold method {other:?}"))),
         };
-        Ok(self.slot(
-            |b| &mut b.threshold,
-            Some(Op::Threshold {
-                threshold: t,
-                greyscale: flag(o.greyscale.or(o.grayscale)),
-                method,
-            }),
-        ))
+        Ok(self.add_op(Op::Threshold {
+            threshold: t,
+            greyscale: flag(o.greyscale.or(o.grayscale)),
+            method,
+        }))
     }
 
     /// Not available in zune
@@ -817,13 +804,10 @@ impl Zune {
                 })
             }
         };
-        Ok(self.slot(
-            |b| &mut b.linear,
-            Some(Op::Linear {
-                a: values(&a, "a")?,
-                b: values(&b, "b")?,
-            }),
-        ))
+        Ok(self.add_op(Op::Linear {
+            a: values(&a, "a")?,
+            b: values(&b, "b")?,
+        }))
     }
 
     /// Recombine channels with a 3x3 (RGB) or 4x4 (RGBA) matrix
@@ -835,7 +819,7 @@ impl Zune {
         if !(size == 3 || size == 4) || rows.iter().any(|r| r.len() != size) {
             return Err(err("Expected a 3x3 or 4x4 array of numbers for recomb"));
         }
-        Ok(self.slot(|b| &mut b.recomb, Some(Op::Recomb(rows))))
+        Ok(self.add_op(Op::Recomb(rows)))
     }
 
     /// Change brightness and saturation (multipliers), hue (degrees) and
@@ -852,15 +836,12 @@ impl Zune {
                 ))),
             }
         };
-        Ok(self.slot(
-            |b| &mut b.modulate,
-            Some(Op::Modulate {
-                brightness: positive(o.brightness, "brightness")?,
-                saturation: positive(o.saturation, "saturation")?,
-                hue: o.hue.unwrap_or(0.0),
-                lightness: o.lightness.unwrap_or(0.0),
-            }),
-        ))
+        Ok(self.add_op(Op::Modulate {
+            brightness: positive(o.brightness, "brightness")?,
+            saturation: positive(o.saturation, "saturation")?,
+            hue: o.hue.unwrap_or(0.0),
+            lightness: o.lightness.unwrap_or(0.0),
+        }))
     }
 
     // ---------------------------------------------------------------- colour
@@ -870,12 +851,16 @@ impl Zune {
         let color: JsValue = color.into();
         let c: Rgba =
             serde_wasm_bindgen::from_value(color).map_err(|e| err(format!("Invalid tint: {e}")))?;
-        Ok(self.slot(|b| &mut b.tint, Some(Op::Tint(c))))
+        Ok(self.add_op(Op::Tint(c)))
     }
 
     /// Convert to greyscale, keeping three identical channels
     pub fn greyscale(&self, greyscale: Option<bool>) -> Zune {
-        self.with(|s| s.baton.greyscale = flag(greyscale))
+        if flag(greyscale) {
+            self.add(Stage::Greyscale)
+        } else {
+            self.clone()
+        }
     }
 
     /// Alternative spelling of `greyscale`
@@ -930,14 +915,14 @@ impl Zune {
     /// Remove the alpha channel, if any
     #[wasm_bindgen(js_name = removeAlpha)]
     pub fn remove_alpha(&self) -> Zune {
-        self.with(|s| s.baton.remove_alpha = true)
+        self.add_op(Op::RemoveAlpha)
     }
 
     /// Add an alpha channel of `alpha` (0 to 1, default 1) if missing
     #[wasm_bindgen(js_name = ensureAlpha)]
     pub fn ensure_alpha(&self, alpha: Option<f64>) -> Result<Zune, JsError> {
         let alpha = in_range(alpha.unwrap_or(1.0), 0.0, 1.0, "alpha")?;
-        Ok(self.with(|s| s.baton.ensure_alpha = Some(alpha)))
+        Ok(self.add_op(Op::EnsureAlpha(alpha)))
     }
 
     /// Keep one channel: an index or `red`, `green`, `blue`, `alpha`
@@ -955,7 +940,7 @@ impl Zune {
                 _ => return Err(err("Expected a channel index or red, green, blue or alpha")),
             }
         };
-        Ok(self.with(|s| s.baton.extract_channel = Some(select)))
+        Ok(self.add_op(Op::ExtractChannel(select)))
     }
 
     /// Not available in zune
@@ -1005,7 +990,7 @@ impl Zune {
                 tile: o.tile.unwrap_or(false),
             });
         }
-        Ok(self.with(|s| s.baton.composite = layers))
+        Ok(self.add(Stage::Composite(layers)))
     }
 
     // ---------------------------------------------------------------- output

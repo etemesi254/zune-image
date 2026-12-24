@@ -97,26 +97,20 @@ const { zune, average, fromFrames } = require("zune-image");
 ## How a pipeline runs
 
 Methods only record what to do, and nothing runs until you ask for a result, such as with
-`toBuffer()`. There are two kinds:
-
-- **sharp's methods** (`resize`, `rotate`, `blur`, `composite`, ...) each set one step of a
-  fixed order, as in sharp. Calling one again replaces its settings. The
-  [order](../../crates/zune-wasm/README.md#api) does not depend on the order of the calls.
-- **zune's own operations** run after those, in the order you call them, as often as you
-  call them: `append`, `autoLevel`, `average`, `bilateral`, `bilateralBlur`, `blend`,
-  `boxBlur`, `brighten`, `channelMask`, `chop`, `colorMatrix`, `colorTransform`,
-  `contrast`, `despeckle`, `edge`, `emboss`, `equalize`, `exposure`, `fx`, `haldClut`,
-  `iccTransform`, `level`, `mirror`, `premultiplyAlpha`, `roll`, `scharr`, `smush`,
-  `sobel`, `spatial`, `splice`, `stretchContrast`, `transferCurve`, `transpose` and
-  `unpremultiplyAlpha`.
-
-To run steps in another order, make two pipelines, and give the result of one to the other:
+`toBuffer()`. Then the steps run in the order the methods were called, and a method called
+twice runs twice:
 
 ```js
-// blur first, then resize
-const blurred = await zune(photo).blur(5).png().toBuffer();
-const output = await zune(blurred).resize(200).png().toBuffer();
+// blur, then resize
+const output = await zune(photo).blur(5).resize(200).png().toBuffer();
+// resize, then blur: a stronger blur, relative to the smaller image
+const other = await zune(photo).resize(200).blur(5).png().toBuffer();
 ```
+
+sharp works differently: it runs its operations in a fixed order whatever order they are
+written in, and keeps only the last call of each, so code written for sharp may need its
+calls reordered. Only the output settings apply at the end, after every step: the format,
+and the colourspace and depth from `toColourspace` and `toDepth`.
 
 `clone()` branches a pipeline, to make several outputs:
 
@@ -245,7 +239,7 @@ For the alpha channel, `flatten({ background })` merges it onto a color, `remove
 drops it, `ensureAlpha()` adds an opaque one, and `extractChannel("alpha")` makes it a
 grayscale image, as it can any other channel.
 
-`greyscale()` converts to grayscale before resizing. `toColourspace` takes `"srgb"`,
+`greyscale()` converts to grayscale. `toColourspace` takes `"srgb"`,
 `"rgb16"`, `"b-w"`, `"grey16"` and `"cmyk"`, and for raw output also `"bgr"`, `"bgra"`,
 `"argb"`, `"hsl"` and `"hsv"`. Arguments such as thresholds are from 0 to 255 whatever the
 depth is.
@@ -323,8 +317,7 @@ The median, bilateral and spatial filters work on 8 and 16-bit images.
 
 ### Ported from ImageMagick
 
-These give the same pixels as ImageMagick 7's options of the same name. They are zune's
-own operations, so they run in the order you call them.
+These give the same pixels as ImageMagick 7's options of the same name.
 
 ```js
 const leveled = image.clone().level(0.1, 0.9, 1.2); // black, white, gamma
@@ -428,8 +421,8 @@ with it, they are measured from that side or corner.
 
 ## Change only some channels
 
-A mask limits [zune's own operations](#how-a-pipeline-runs) called after it, like
-ImageMagick's `-channel`. It does not affect sharp's methods.
+A mask limits the operations called after it to some channels, like ImageMagick's
+`-channel`. Operations that change the size or colorspace still work on every channel.
 
 ```js
 const image = zune(photo)

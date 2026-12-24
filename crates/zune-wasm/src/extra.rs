@@ -9,10 +9,8 @@
 //! What zune_imageprocs and zune_image offer that sharp has no method for, so
 //! that everything the Rust library does is available from JavaScript.
 //!
-//! Unlike sharp's methods, which set one step of a fixed pipeline each, these
-//! operations are [`Step`]s: they run in the order they are called, and can be
-//! called more than once. They come after sharp's steps, just before the
-//! conversion to the output colorspace and depth.
+//! Like sharp's methods, each adds a step that runs in the order it was
+//! called, and can be called more than once.
 
 use std::rc::Rc;
 
@@ -63,6 +61,7 @@ use crate::color::Rgba;
 use crate::input::{Input, Source};
 use crate::options::{self, ConstructorOptions, Delay};
 use crate::output::set_delays;
+use crate::pipeline::Stage;
 
 /// One operation, run in the order it was called
 pub type Step = Rc<dyn Fn(&mut Image) -> Result<(), ImageErrors>>;
@@ -170,7 +169,7 @@ impl Zune {
     pub(crate) fn step(
         &self, step: impl Fn(&mut Image) -> Result<(), ImageErrors> + 'static,
     ) -> Result<Zune, JsError> {
-        Ok(self.with(|s| s.baton.extra.push(Rc::new(step))))
+        Ok(self.with(|s| s.baton.push(Stage::Extra(Rc::new(step)))))
     }
 
     pub(crate) fn operation(&self, op: impl OperationsTrait + 'static) -> Result<Zune, JsError> {
@@ -533,7 +532,7 @@ impl Zune {
         self.operation(PremultiplyAlpha::new(AlphaState::NonPreMultiplied))
     }
 
-    /// Limit the zune operations called after this to some channels: letters
+    /// Limit the operations called after this to some channels: letters
     /// (`"R"`, `"GB"`, `"RGBA"`), names (`"red"`, `"alpha"`) or numbers
     /// (`"0,2"`). `null` selects all again.
     #[wasm_bindgen(js_name = channelMask)]

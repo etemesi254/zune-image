@@ -10,8 +10,7 @@
 //! images made from a drawing.
 //!
 //! There are no font files or installed fonts in WebAssembly, so text uses the fonts
-//! given to [`add_font`]. Drawing is one of zune's own operations: it runs in the order it
-//! is called, after sharp's steps.
+//! given to [`add_font`]. Drawing runs in the order it is called, like every other step.
 
 use std::sync::Arc;
 

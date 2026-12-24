@@ -57,7 +57,6 @@ const small = await zune(photo)
 |---------------------------|-----------------------------|-----------------------------|------------------------|-----------------------------|
 | An operation              | Takes the image, returns it | Changes the image and returns it | Changes the image | Is recorded, and runs with `toBuffer()` |
 | A copy of an image        | `image.clone()`             | `image.clone()`             | `zil_zimg_clone`       | Not needed                  |
-| Order of operations       | As called                   | As called                   | As called              | [Fixed for sharp's methods](javascript.md#how-a-pipeline-runs), then as called |
 | Errors                    | `Result`                    | Exceptions                  | `ZStatus`              | Exceptions, rejected promises |
 | Files                     | Yes                         | Yes                         | Yes                    | No, bytes only              |
 | Ranges such as thresholds | Those of the image's depth  | Those of the image's depth  | Those of the image's depth | 0 to 255                |

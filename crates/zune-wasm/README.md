@@ -205,25 +205,15 @@ zune(input: Uint8Array | ArrayBuffer | ArrayBufferView, options?: ZuneOptions): 
 zune(options: { create: CreateOptions }): Zune
 ```
 
-As in sharp, each method sets one step of a fixed pipeline, and calling a
-method again replaces its earlier settings. So the order steps run in does
-not depend on the order of the calls: `extend(10).resize(100)` resizes, then
-extends. The order is:
+Every method adds a step, and the steps run in the order they were called:
+`extend(10).resize(100)` pads the image and then resizes it, while
+`resize(100).extend(10)` resizes and then pads. Calling a method twice runs it
+twice. This differs from sharp, which runs its operations in a fixed order and
+keeps only the last call of each.
 
-1. auto-orientation;
-2. the rotation and flips, if `rotate` came before `resize`, `extract` or `trim`;
-3. trim, then an extract given before `resize`;
-4. flatten, gamma, greyscale;
-5. resize;
-6. otherwise, the rotation and flips;
-7. the crop or embed of `cover` and `contain`;
-8. an extract given after `resize`;
-9. affine, extend, median, threshold, dilate, erode, blur, convolve, recomb, modulate, sharpen;
-10. composite;
-11. linear, normalise, tint, removeAlpha, ensureAlpha;
-12. [zune's own operations](#zunes-own-operations), in the order they were called;
-13. output colourspace and depth, and extractChannel;
-14. negate.
+Only the output settings apply at the end, after every step: the format, and
+the colourspace and depth from `toColourspace` and `toDepth`. Opening with
+`{ autoOrient: true }` orients the input before the first step.
 
 The TypeScript declarations (`zune_wasm.d.ts`) type every method and option.
 
@@ -283,8 +273,8 @@ Each row names the zune-imageprocs operation behind the method.
 
 ### Zune's own operations
 
-Operations sharp has no method for. They run in the order they are called, after the
-steps that follow sharp, and can be called more than once.
+Operations sharp has no method for. Like the others, they run in the order they are
+called, and can be called more than once.
 
 | Method | Done by | Notes |
 |---|---|---|
@@ -302,7 +292,7 @@ steps that follow sharp, and can be called more than once.
 | `roll(x, y)`, `splice(width, height, left, top, background)`, `chop(width, height, left, top)` | the same | ImageMagick's `-roll`, `-splice` and `-chop`; splice is white by default |
 | `premultiplyAlpha()`, `unpremultiplyAlpha()` | `PremultiplyAlpha` | |
 | `blend(image, alpha)`, `append(images, direction)`, `smush(images, direction, offset)` | the same | the images are converted to match |
-| `channelMask(channels)` | | limits the operations of this table called after it |
+| `channelMask(channels)` | | limits the operations called after it to some channels; those that change the size or colorspace still work on every channel |
 | `draw(mvg)` | `Mvg` | shapes, paths and text in ImageMagick's drawing language, as in `magick -draw`; the `image` primitive is not supported |
 | `text(text, { left, top, gravity, align, font, weight, style, size, fill, stroke, strokeWidth, background, letterSpacing, lineSpacing })` | `DrawText` | lines split at `\n`; without `gravity`, `top` is the baseline |
 
