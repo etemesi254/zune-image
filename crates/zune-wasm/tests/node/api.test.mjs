@@ -128,7 +128,7 @@ describe("resize", () => {
     });
   }
 
-  test("width and height arguments, the last resize wins", async () => {
+  test("width and height arguments; every resize runs", async () => {
     const i = await info(zune(jpeg).resize(10, 10).resize(64, 32));
     assert.deepEqual([i.width, i.height], [64, 32]);
   });
@@ -140,10 +140,10 @@ describe("resize", () => {
   });
 });
 
-describe("operation order is fixed, whatever the call order", () => {
-  test("a 90 degree rotation applies before the crop of a resize", async () => {
+describe("operations run in the order they are called", () => {
+  test("a rotation after a resize turns the resized image", async () => {
     const i = await info(zune(jpeg).resize(200, 100).rotate(90));
-    assert.deepEqual([i.width, i.height], [200, 100]);
+    assert.deepEqual([i.width, i.height], [100, 200]);
   });
 
   test("extract before resize crops the input, after it the output", async () => {
@@ -152,15 +152,23 @@ describe("operation order is fixed, whatever the call order", () => {
     assert.deepEqual([pre.width, pre.height, post.width, post.height], [150, 100, 100, 50]);
   });
 
-  test("extend happens after resize whatever the call order", async () => {
-    const i = await info(zune(jpeg).extend(10).resize(100));
-    assert.deepEqual([i.width, i.height], [120, 143]);
+  test("extend before resize pads the input, after it the output", async () => {
+    const before = await info(zune(jpeg).extend(10).resize(100));
+    const after = await info(zune(jpeg).resize(100).extend(10));
+    assert.deepEqual([before.width, after.width, after.height], [100, 120, 143]);
   });
 
-  test("flip and flop run before the rotation", async () => {
+  test("flip then rotate is the same as rotate then flop", async () => {
     const a = await zune(jpeg).flip().rotate(90).raw().toBuffer();
-    const b = await zune(jpeg).rotate(90).flip().raw().toBuffer();
+    const b = await zune(jpeg).rotate(90).flop().raw().toBuffer();
+    const c = await zune(jpeg).rotate(90).flip().raw().toBuffer();
     assert.deepEqual(a, b);
+    assert.notDeepEqual(a, c);
+  });
+
+  test("every call runs, so extending twice adds both", async () => {
+    const twice = await info(zune(jpeg).extend(5).extend(5));
+    assert.deepEqual([twice.width, twice.height], [408, 497]);
   });
 });
 
@@ -269,7 +277,7 @@ describe("drawing", () => {
     "C:\\Windows\\Fonts\\arial.ttf",
   ].find((file) => existsSync(file));
 
-  test("draw runs ImageMagick's drawing language, after sharp's steps", async () => {
+  test("draw runs ImageMagick's drawing language, in call order", async () => {
     const pixel = ({ data, info: i }, x) => [...data.subarray(x * i.channels, x * i.channels + 3)];
     const red = "fill red rectangle 0,0 4,9";
 
@@ -279,10 +287,10 @@ describe("drawing", () => {
     assert.deepEqual(pixel(rolled, 0), [255, 255, 255]);
     assert.deepEqual(pixel(rolled, 10), [255, 0, 0]);
 
-    // sharp's methods come first, whatever the order: flopped, then drawn on the left
+    // sharp's methods too: drawn on the left, then flopped to the right
     const flopped = await raw(solid(20, 10, "white").draw(red).flop());
-    assert.deepEqual(pixel(flopped, 0), [255, 0, 0]);
-    assert.deepEqual(pixel(flopped, 19), [255, 255, 255]);
+    assert.deepEqual(pixel(flopped, 0), [255, 255, 255]);
+    assert.deepEqual(pixel(flopped, 19), [255, 0, 0]);
 
     await assert.rejects(solid(4, 4, "white").draw("fill red nonsense 1,1").toBuffer(), /nonsense/);
   });
