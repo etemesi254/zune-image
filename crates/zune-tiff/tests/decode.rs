@@ -458,6 +458,28 @@ fn damaged_files_decode_as_far_as_they_go() {
 }
 
 #[test]
+fn wrong_checksums_of_deflate_data_are_found() {
+    let strict = DecoderOptions::default().set_strict_mode(true);
+    // the last byte of the last tile, which still inflates
+    let mut data = read("rgb_deflate_predictor_tiles_be");
+    let end = {
+        let mut decoder = decoder(&data);
+        let mut last = |tag| {
+            let values: TagValue = decoder.tag(tag).unwrap().unwrap();
+            *values.to_u64s().unwrap().last().unwrap() as usize
+        };
+        last(tags::TILE_OFFSETS) + last(tags::TILE_BYTE_COUNTS)
+    };
+    data[end - 1] ^= 1;
+    assert!(decoder(&data).decode().unwrap().u8().unwrap() == photo());
+    let mut decoder = TiffDecoder::new_with_options(ZCursor::new(&data), strict);
+    assert!(matches!(
+        decoder.decode(),
+        Err(TiffDecoderErrors::Corrupt(_))
+    ));
+}
+
+#[test]
 fn not_a_tiff() {
     for data in [
         &b""[..],

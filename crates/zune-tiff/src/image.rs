@@ -124,6 +124,8 @@ pub(crate) struct Image {
     pub endian: ByteEndian,
     /// The bits of each byte are in reverse
     pub low_bit_first: bool,
+    /// The checksums of Deflate data are compared
+    pub confirm_checksum: bool,
     /// Depth of the decoded image, `None` if it does not fit in one
     pub depth: Option<BitDepth>,
     pub colorspace: ColorSpace,
@@ -416,6 +418,7 @@ impl Image {
             info,
             endian,
             low_bit_first: !is_jpeg && tags.integer(tags::FILL_ORDER)? == Some(LOW_BIT_FIRST),
+            confirm_checksum: options.inflate_get_confirm_adler(),
             depth,
             colorspace,
             color,
