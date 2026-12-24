@@ -917,6 +917,8 @@ where
                     // before expanding them in a separate pass
                     let in_width_bytes = (self.width * usize::from(self.depth)).div_ceil(8);
                     let mut in_width_buf = vec![0_u8; in_width_bytes];
+                    // rows are padded to a multiple of 4 bytes
+                    let padding_bytes = in_width_bytes.wrapping_neg() & 3;
 
                     let scanline_size = width_bytes * 3;
                     let mut scanline_bytes = vec![0_u8; scanline_size];
@@ -926,6 +928,7 @@ where
                     {
                         // read a whole width scanline before expanding
                         self.bytes.read_exact_bytes(&mut in_width_buf)?;
+                        self.bytes.skip(padding_bytes)?;
 
                         expand_bits_to_byte(
                             self.depth as usize,
