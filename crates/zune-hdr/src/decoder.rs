@@ -36,6 +36,8 @@ pub struct HdrDecoder<T: ZByteReaderTrait> {
     metadata: BTreeMap<String, String>,
     width: usize,
     height: usize,
+    /// `+X M -Y N` files store M scanlines of N pixels, and scanline k is column k of the image
+    transposed: bool,
     decoded_headers: bool,
 }
 
@@ -97,6 +99,7 @@ where
             options,
             width: 0,
             height: 0,
+            transposed: false,
             metadata: BTreeMap::new(),
             decoded_headers: false,
         }
@@ -183,6 +186,7 @@ where
             ("+X", "-Y") => {
                 self.height = coords2.parse::<usize>()?;
                 self.width = coords1.parse::<usize>()?;
+                self.transposed = true;
             }
             (_, _) => {
                 return Err(HdrDecodeErrors::UnsupportedOrientation(
@@ -313,13 +317,33 @@ where
             return Err(HdrDecodeErrors::Generic("Width cannot be 0"));
         }
 
-        // single width scanline
+        // the length of one scanline in pixels: the width, or the height for `+X M -Y N`
+        let scanline_len = if self.transposed { self.height } else { self.width };
+
+        // single scanline, R,G,B,E
         let mut scanline = vec![
             0_u8;
-            self.width
+            scanline_len
                 .checked_mul(4)
-                .ok_or(HdrDecodeErrors::Generic("Width too large"))?
-        ]; // R,G,B,E
+                .ok_or(HdrDecodeErrors::Generic("Scanline too large"))?
+        ];
+
+        if self.transposed {
+            // M scanlines of N pixels. Scanline k is column k of the image, so each one is
+            // converted to a column and written into every row of that column
+            let mut column = vec![0.0_f32; scanline_len * 3];
+
+            for k in 0..self.width {
+                self.read_scanline(&mut scanline, scanline_len)?;
+                convert_scanline(&scanline, &mut column);
+
+                for (j, rgb) in column.chunks_exact(3).enumerate() {
+                    let at = (j * self.width + k) * 3;
+                    buffer[at..at + 3].copy_from_slice(rgb);
+                }
+            }
+            return Ok(());
+        }
 
         let output_scanline_size = self.width * 3; // RGB, * width gives us size of one scanline
 
@@ -328,77 +352,80 @@ where
             .chunks_exact_mut(output_scanline_size)
             .take(self.height)
         {
-            if self.width < 8 || self.width > 0x7fff {
-                self.decompress(&mut scanline, self.width as i32, 0)?;
-                convert_scanline(&scanline, out_scanline);
-                continue;
-            }
-
-            let mut i = self.buf.read_u8_err()?;
-
-            if i != 2 {
-                // undo byte read
-                self.buf.rewind(1)?;
-
-                self.decompress(&mut scanline, self.width as i32, 0)?;
-                convert_scanline(&scanline, out_scanline);
-                continue;
-            }
-
-            scanline[1] = self.buf.read_u8_err()?;
-            scanline[2] = self.buf.read_u8_err()?;
-            i = self.buf.read_u8_err()?;
-
-            if scanline[1] != 2 || (scanline[2] & 128) != 0 {
-                scanline[0] = 2;
-                scanline[3] = i;
-
-                self.decompress(&mut scanline[4..], self.width as i32 - 1, 0)?;
-                convert_scanline(&scanline, out_scanline);
-                continue;
-            }
-
-            for i in 0..4 {
-                let new_scanline = &mut scanline[i..];
-
-                let mut j = 0;
-
-                loop {
-                    if j >= self.width * 4 {
-                        break;
-                    }
-                    let mut run = i32::from(self.buf.read_u8_err()?);
-
-                    if run > 128 {
-                        let val = self.buf.read_u8();
-                        run &= 127;
-
-                        while run > 0 {
-                            run -= 1;
-
-                            if j >= self.width * 4 {
-                                break;
-                            }
-                            new_scanline[j] = val;
-                            j += 4;
-                        }
-                    } else if run > 0 {
-                        while run > 0 {
-                            run -= 1;
-
-                            if j >= self.width * 4 {
-                                break;
-                            }
-
-                            new_scanline[j] = self.buf.read_u8();
-                            j += 4;
-                        }
-                    }
-                }
-            }
+            self.read_scanline(&mut scanline, self.width)?;
             convert_scanline(&scanline, out_scanline);
         }
 
+        Ok(())
+    }
+
+    /// Read one scanline of `len` pixels into `scanline`, which holds `len * 4` bytes
+    ///
+    /// Scanlines of 8 to 32767 pixels may be new style RLE, otherwise they are flat
+    /// or old style RLE.
+    fn read_scanline(&mut self, scanline: &mut [u8], len: usize) -> Result<(), HdrDecodeErrors> {
+        if !(8..=0x7fff).contains(&len) {
+            return self.decompress(scanline, len as i32, 0);
+        }
+
+        let mut i = self.buf.read_u8_err()?;
+
+        if i != 2 {
+            // undo byte read
+            self.buf.rewind(1)?;
+
+            return self.decompress(scanline, len as i32, 0);
+        }
+
+        scanline[1] = self.buf.read_u8_err()?;
+        scanline[2] = self.buf.read_u8_err()?;
+        i = self.buf.read_u8_err()?;
+
+        if scanline[1] != 2 || (scanline[2] & 128) != 0 {
+            scanline[0] = 2;
+            scanline[3] = i;
+
+            return self.decompress(&mut scanline[4..], len as i32 - 1, 0);
+        }
+
+        for i in 0..4 {
+            let new_scanline = &mut scanline[i..];
+
+            let mut j = 0;
+
+            loop {
+                if j >= len * 4 {
+                    break;
+                }
+                let mut run = i32::from(self.buf.read_u8_err()?);
+
+                if run > 128 {
+                    let val = self.buf.read_u8();
+                    run &= 127;
+
+                    while run > 0 {
+                        run -= 1;
+
+                        if j >= len * 4 {
+                            break;
+                        }
+                        new_scanline[j] = val;
+                        j += 4;
+                    }
+                } else if run > 0 {
+                    while run > 0 {
+                        run -= 1;
+
+                        if j >= len * 4 {
+                            break;
+                        }
+
+                        new_scanline[j] = self.buf.read_u8();
+                        j += 4;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -510,4 +537,128 @@ fn convert_pos(val: i32, exponent: i32) -> f32 {
 fn convert_neg(val: i32, exponent: i32) -> f32 {
     let v = (val as f32) / 256.0;
     ldexp_neg(v, exponent.unsigned_abs() & 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use zune_core::bytestream::ZCursor;
+
+    use crate::HdrDecoder;
+
+    /// A file with the resolution line `resolution` followed by the raw scanlines
+    fn file(resolution: &str, scanlines: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n".to_vec();
+        data.extend_from_slice(resolution.as_bytes());
+        for line in scanlines {
+            data.extend_from_slice(line);
+        }
+        data
+    }
+
+    /// A flat scanline. The exponent is 136, so each colour channel equals its value
+    fn flat(values: &[u8]) -> Vec<u8> {
+        values.iter().flat_map(|&v| [v, v, v, 136]).collect()
+    }
+
+    /// A new style RLE scanline of at most 127 pixels: one literal run per colour
+    /// channel and one repeat run for the exponent
+    fn rle(values: &[u8]) -> Vec<u8> {
+        let n = values.len() as u8;
+        let mut line = vec![2, 2, 0, n];
+        for _ in 0..3 {
+            line.push(n);
+            line.extend_from_slice(values);
+        }
+        line.extend_from_slice(&[0x80 | n, 136]);
+        line
+    }
+
+    /// Distinct values for scanline `k` of `n` pixels. They start at 3, because a flat
+    /// pixel of 1 1 1 is a run marker and a flat line starting 2 2 is an RLE header
+    fn values(k: u8, n: u8) -> Vec<u8> {
+        (0..n).map(|j| 3 + 20 * k + j).collect()
+    }
+
+    /// Grey pixels, three channels per value
+    fn grey(values: &[u8]) -> Vec<f32> {
+        values.iter().flat_map(|&v| [f32::from(v); 3]).collect()
+    }
+
+    #[test]
+    fn plus_x_first_flat_scanlines() {
+        // two scanlines of three pixels. Scanline k is column k, read top to bottom
+        let data = file("+X 2 -Y 3\n", &[flat(&[3, 4, 5]), flat(&[13, 14, 15])]);
+        let mut decoder = HdrDecoder::new(ZCursor::new(&data));
+        let pixels = decoder.decode().unwrap();
+
+        assert_eq!(decoder.dimensions(), Some((2, 3)));
+        // three rows of two pixels
+        assert_eq!(pixels, grey(&[3, 13, 4, 14, 5, 15]));
+    }
+
+    #[test]
+    fn plus_x_first_rle_scanlines() {
+        // three scanlines of nine pixels. The RLE header gives the scanline length,
+        // which is nine here, not the image width of three
+        let columns = [values(0, 9), values(1, 9), values(2, 9)];
+        let lines: Vec<Vec<u8>> = columns.iter().map(|c| rle(c)).collect();
+        let data = file("+X 3 -Y 9\n", &lines);
+        let mut decoder = HdrDecoder::new(ZCursor::new(&data));
+        let pixels = decoder.decode().unwrap();
+
+        assert_eq!(decoder.dimensions(), Some((3, 9)));
+        // row j holds pixel j of every scanline
+        let expected: Vec<f32> = (0..9)
+            .flat_map(|j| grey(&[columns[0][j], columns[1][j], columns[2][j]]))
+            .collect();
+        assert_eq!(pixels, expected);
+    }
+
+    /// The scanlines read as `-Y m +X n` (rows) and as `+X m -Y n` (columns) must
+    /// give the same pixels, transposed
+    fn assert_columns_are_transposed_rows(lines: &[Vec<u8>], n: usize) {
+        let m = lines.len();
+        let standard = file(&format!("-Y {m} +X {n}\n"), lines);
+        let rows = HdrDecoder::new(ZCursor::new(&standard)).decode().unwrap();
+        let transposed = file(&format!("+X {m} -Y {n}\n"), lines);
+        let mut decoder = HdrDecoder::new(ZCursor::new(&transposed));
+        let columns = decoder.decode().unwrap();
+
+        assert_eq!(decoder.dimensions(), Some((m, n)));
+        let mut expected = Vec::new();
+        for j in 0..n {
+            for k in 0..m {
+                expected.extend_from_slice(&rows[(k * n + j) * 3..][..3]);
+            }
+        }
+        assert_eq!(columns, expected);
+    }
+
+    #[test]
+    fn plus_x_first_is_the_transpose_of_standard_order() {
+        // flat scanlines of eight pixels. A first byte other than 2 means no RLE header
+        let flat_lines: Vec<Vec<u8>> = (0..4).map(|k| flat(&values(k, 8))).collect();
+        assert_columns_are_transposed_rows(&flat_lines, 8);
+
+        // new style RLE scanlines, long enough for the RLE header
+        let rle_lines: Vec<Vec<u8>> = (0..3).map(|k| rle(&values(k, 33))).collect();
+        assert_columns_are_transposed_rows(&rle_lines, 33);
+    }
+
+    #[test]
+    fn plus_x_first_truncated_files_are_errors() {
+        let data = file("+X 2 -Y 3\n", &[flat(&[1, 2, 3]), flat(&[11, 12, 13])]);
+        for end in 0..data.len() {
+            assert!(
+                HdrDecoder::new(ZCursor::new(&data[..end]))
+                    .decode()
+                    .is_err(),
+                "{end} bytes"
+            );
+        }
+    }
 }
