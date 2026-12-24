@@ -39,19 +39,29 @@ The module is called `zil`, and comes with type stubs for editors and type check
 import zil
 from zil import Image, ResizeFit
 
-image = Image.open("photo.jpg").auto_orient()
-small = image.resize(800, 800, fit=ResizeFit.ShrinkToFit).sharpen(1.0, percentage=50)
-small.save("small.webp")
+image = Image.open("photo.jpg")
+image.auto_orient().resize(800, 800, fit=ResizeFit.ShrinkToFit).sharpen(1.0, percentage=50)
+image.save("small.webp")
 ```
 
-Every operation returns a new image. With `in_place=True` it changes the image itself and
-returns `None`, which saves a copy:
+### Operations change the image
+
+An operation changes the image it is called on and returns that same image, so calls
+chain. Nothing is copied behind your back, since a copy of a 24-megapixel photo is 72 MB
+more memory. When you need the original as well, copy it yourself with `clone()`:
 
 ```python
-image.gaussian_blur(2.0, in_place=True)
+photo = Image.open("photo.jpg")
+thumbnail = photo.clone().resize(200)  # photo keeps its size
+photo.save("full.webp")
+thumbnail.save("thumbnail.webp")
 ```
 
-The examples below assume `from zil import *`.
+`image.copy()`, `copy.copy(image)` and `copy.deepcopy(image)` do the same. The Rust
+library's `FilterExt` works this way too.
+
+The examples below assume `from zil import *`. In the lists of examples, each line is an
+example of its own, on an image you have opened.
 
 ## Open images
 
@@ -170,7 +180,7 @@ that is a view with strides has to be made contiguous first:
 ```python
 bgr = array[:, :, ::-1]
 image = Image.from_numpy(np.ascontiguousarray(bgr), ColorSpace.BGR)
-image.convert_colorspace(ColorSpace.RGB, in_place=True)
+image.convert_colorspace(ColorSpace.RGB)
 ```
 
 More than 4 channels give a `ColorSpace.MultiBand` image, for example for satellite bands.
@@ -194,21 +204,20 @@ Images keep the depth of their file until you convert them:
 
 ```python
 image = Image.open("photo.jpg")
-gray = image.convert_depth(ImageDepth.U16).convert_colorspace(ColorSpace.Luma)
-gray.save("gray.png")  # a 16-bit grayscale PNG
+image.convert_depth(ImageDepth.U16).convert_colorspace(ColorSpace.Luma)
+image.save("gray.png")  # a 16-bit grayscale PNG
 ```
 
 ## Resize, crop and rotate
 
 ```python
 image = Image.open("photo.jpg")  # 388 x 477
+image.resize(100)  # 100 wide; or new_height=..., to keep the aspect ratio
+assert image.dimensions() == (100, 123)
 
-exact = image.resize(200, 200)
-wide = image.resize(100)  # or new_height=..., to keep the aspect ratio
-assert wide.dimensions() == (100, 123)
-
-thumbnail = image.resize(150, 150, ResizeMethod.Mitchell, fit=ResizeFit.ShrinkToFit)
-half = image.resize(50, 50, fit=ResizeFit.Percentage)
+image.resize(200, 200)  # exactly that size
+image.resize(150, 150, ResizeMethod.Mitchell, fit=ResizeFit.ShrinkToFit)
+image.resize(50, 50, fit=ResizeFit.Percentage)
 ```
 
 | `ResizeFit`    | The result                                                              |
@@ -226,38 +235,39 @@ half = image.resize(50, 50, fit=ResizeFit.Percentage)
 `Lanczos2`, `Bicubic`, `CatmullRom`, `BSpline`, `Hermite` and `Sinc`.
 
 ```python
-cropped = image.crop(200, 100, 50, 60)  # width, height, x, y
-upright = image.auto_orient()  # as the EXIF orientation says
-flipped = image.flip(FlipDirection.Horizontal)
-mirrored = image.mirror(MirrorMode.West)  # the left half, reflected
-transposed = image.transpose()
+image.crop(200, 100, 50, 60)  # width, height, x, y
+image.auto_orient()  # as the EXIF orientation says
+image.flip(FlipDirection.Horizontal)
+image.mirror(MirrorMode.West)  # the left half, reflected
+image.transpose()
 
-turned = image.rotate(90)  # clockwise
-tilted = image.rotate(12.5, background=(1.0, 0.5, 0.0))  # normalized RGB or RGBA
+image.rotate(90)  # clockwise
+image.rotate(12.5, background=(1.0, 0.5, 0.0))  # normalized RGB or RGBA
 
 # a white border, 20 pixels at the sides and 10 at the top and bottom
-framed = image.pad(20, 10, fill=1.0)
-trimmed = framed.trim(0.05)  # cut it away again, with some tolerance
+image.pad(20, 10, fill=1.0)
+# cut away a border of one color, with some tolerance
+image.trim(0.05)
 
 # transforms combine with @, the right one is applied first
-transformed = image.transform(AffineTransform.scale(2, 2) @ AffineTransform.shear(0.2, 0))
+image.transform(AffineTransform.scale(2, 2) @ AffineTransform.shear(0.2, 0))
 ```
 
 ## Filters
 
 ```python
-blurred = image.gaussian_blur(3.0)  # sigma
-boxed = image.box_blur(5)  # radius
-denoised = image.median_filter(2)  # radius
-smoothed = image.bilateral(9, 50.0, 50.0)  # keeps edges
-sharp = image.sharpen(1.5, threshold=0, percentage=80)
+image.gaussian_blur(3.0)  # sigma
+image.box_blur(5)  # radius
+image.median_filter(2)  # radius
+image.bilateral(9, 50.0, 50.0)  # keeps edges
+image.sharpen(1.5, threshold=0, percentage=80)
 
-edges = image.sobel()
-more_edges = image.scharr()
-dilated = image.spatial(1, SpatialOperation.Maximum)  # Minimum erodes
+image.sobel()
+image.scharr()
+image.spatial(1, SpatialOperation.Maximum)  # dilate; Minimum erodes
 
 # a 3x3, 5x5 or 7x7 kernel; results are multiplied by scale
-embossed = image.convolve([[-2, -1, 0], [-1, 1, 1], [0, 1, 2]], scale=1.0)
+image.convolve([[-2, -1, 0], [-1, 1, 1], [0, 1, 2]], scale=1.0)
 ```
 
 The median, bilateral and spatial filters work on 8 and 16-bit images. Convert float
@@ -268,38 +278,35 @@ images first.
 These give the same pixels as ImageMagick 7's options of the same name.
 
 ```python
-leveled = image.level(0.1, 0.9, gamma=1.2)  # black and white points, as fractions
-washed = image.level(0.2, 0.8, inverse=True)  # +level: less contrast
-stretched = image.auto_level()  # per_channel=True also removes a color cast
-equalized = image.equalize()  # of the brightness, or per_channel=True
+image.level(0.1, 0.9, gamma=1.2)  # black and white points, as fractions
+image.level(0.2, 0.8, inverse=True)  # +level: less contrast
+image.auto_level()  # per_channel=True also removes a color cast
+image.equalize()  # of the brightness, or per_channel=True
 
-edges = image.edge(1.0)  # radius
-raised = image.emboss(1.0, sigma=1.0)
-clean = image.despeckle()
-smooth = image.bilateral_blur(7)  # window; also height, intensity_sigma, spatial_sigma
+image.edge(1.0)  # radius
+image.emboss(1.0, sigma=1.0)
+image.despeckle()
+image.bilateral_blur(7)  # window; also height, intensity_sigma, spatial_sigma
 
-rolled = image.roll(100, -50)  # wraps around
-banded = image.splice(0, 20, 0, 0, fill=(1.0, 0.0, 0.0))  # 20 red rows on top
-cut = image.chop(0, 20, 0, 0)  # and takes them away
+image.roll(100, -50)  # wraps around
+image.splice(0, 20, 0, 0, fill=(1.0, 0.0, 0.0))  # 20 red rows on top
+image.chop(0, 20, 0, 0)  # and takes 20 rows away
 ```
 
 ## Tone and color
 
 ```python
-brighter = image.exposure(1.5)  # multiply by 1.5
-lifted = image.brighten(0.1)  # add 10%, from -1.0 to 1.0
-contrasty = image.contrast(30.0)  # -255.0 to 255.0
-stretched = image.stretch_contrast(20, 230)  # in the range of the depth
-gamma = image.gamma(2.2)
-vivid = image.hsl_adjust(0, 1.4, 1.0)  # hue in degrees, saturation, lightness
-negative = image.invert()
+image.exposure(1.5)  # multiply by 1.5
+image.brighten(0.1)  # add 10%, from -1.0 to 1.0
+image.contrast(30.0)  # -255.0 to 255.0
+image.stretch_contrast(20, 230)  # in the range of the depth
+image.gamma(2.2)
+image.hsl_adjust(0, 1.4, 1.0)  # hue in degrees, saturation, lightness
+image.invert()
 
-gray = image.convert_colorspace(ColorSpace.Luma)
-bilevel = gray.threshold(128, ImageThresholdType.Binary)
-
-# rows are the red, green, blue and alpha that come out,
+# sepia: rows are the red, green, blue and alpha that come out,
 # columns those that go in and an offset
-sepia = image.color_matrix([
+image.color_matrix([
     [0.393, 0.769, 0.189, 0, 0],
     [0.349, 0.686, 0.168, 0, 0],
     [0.272, 0.534, 0.131, 0, 0],
@@ -307,25 +314,29 @@ sepia = image.color_matrix([
 ])
 
 # a math expression for every sample (0.0 to 1.0), or those of one channel
-darker = image.fx("val * 0.8")
-warm = image.fx("r: r * 1.1")
+image.fx("val * 0.8")  # darker
+image.fx("r: r * 1.1")  # warmer
 
-linear = image.transfer_curve(TransferFunction.Srgb, TransferDirection.GammaToLinear)
+image.transfer_curve(TransferFunction.Srgb, TransferDirection.GammaToLinear)
 
 # a Hald color lookup table, an image such as film simulations come as
-styled = image.hald_clut(Image.open("lut.png"))
+image.hald_clut(Image.open("lut.png"))
+
+# black and white
+image.convert_colorspace(ColorSpace.Luma).threshold(128, ImageThresholdType.Binary)
 ```
 
 ## Combine images
 
-Images have to have the same depth and colorspace.
+Images have to have the same depth and colorspace. The image a method is called on is the
+one that changes; the others stay as they are.
 
 ```python
 photo = Image.open("photo.jpg").convert_colorspace(ColorSpace.RGBA)
 logo = Image.open("logo.png")  # RGBA
 
-marked = photo.composite(logo, gravity=Gravity.BottomRight)
-placed = photo.composite(logo, CompositeMethod.Multiply, x=10, y=20)
+photo.composite(logo, gravity=Gravity.BottomRight)
+photo.composite(logo, CompositeMethod.Multiply, x=10, y=20)
 ```
 
 `CompositeMethod` has the Porter-Duff operators (`Over`, `SrcIn`, `DstOut`, `Xor`, ...) and
@@ -335,23 +346,25 @@ the blend modes (`Multiply`, `Screen`, `Overlay`, `SoftLight`, `Difference`, ...
 a = Image.open("photo.jpg")
 b = Image.open("other.jpg")
 
-mixed = a.blend(b, 0.25)  # 25% of b
-side_by_side = a.append(b)  # or a list of images
-with_gap = a.smush([b], JoinDirection.Vertical, offset=10)
-averaged = zil.average([a, b])  # several exposures of one scene, to reduce noise
-
 similarity = a.ssim(b)  # 1.0 if they are identical
+averaged = zil.average([a, b])  # a new image; several exposures of one scene, less noise
+
+a.blend(b, 0.25)  # 25% of b
+a.append(b)  # side by side; or a list of images
+a.smush([b], JoinDirection.Vertical, offset=10)  # with a gap
 ```
+
+To combine an image with itself, pass a copy: `a.blend(a.clone(), 0.5)`.
 
 ## Change only some channels
 
 A mask limits every operation after it, like ImageMagick's `-channel`. It belongs to the
-image, and its copies keep it.
+image, and `clone()` keeps it.
 
 ```python
 image = Image.open("photo.jpg")
 image.set_channel_mask("RG")
-image.gaussian_blur(4.0, in_place=True)  # blue stays sharp
+image.gaussian_blur(4.0)  # blue stays sharp
 image.set_channel_mask(None)
 ```
 
@@ -364,8 +377,8 @@ each of them. GIF and PNG save them.
 animation = Image.open("animation.gif")
 print(animation.frames_len(), animation.loop_count(), animation.frame_delays()[0])
 
+animation.frame(0).save("first.png")  # frame() returns a new image
 animation.resize(48).save("small.gif")
-animation.frame(0).save("first.png")
 for number, frame in enumerate(animation.frames()):
     print(number, frame.dimensions())
 ```
@@ -396,8 +409,8 @@ with open("profile.icc", "rb") as file:
 image.set_icc_profile(profile)  # only embed a profile
 
 # convert the pixels from the embedded profile (sRGB if there is none) and embed the new one
-p3 = image.color_transform(ColorProfile.DisplayP3)
-custom = p3.icc_transform(profile)
+image.color_transform(ColorProfile.DisplayP3)
+image.icc_transform(profile)
 ```
 
 EXIF data and the profile are written when saving, by the formats that can. Use

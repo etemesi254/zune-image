@@ -42,16 +42,15 @@ pixels = zil.imread("image.png")
 # Or work with the image in Rust
 image = Image.open("image.png")
 
-# Filters return a new image by default...
-edges = image.sobel()
-thumb = image.resize(256, 256, fit=ResizeFit.ShrinkToFit)
+# Operations change the image and return it, so they chain
+image.auto_orient().resize(256, 256, fit=ResizeFit.ShrinkToFit)
 
-# ...or change the image itself with in_place=True
-image.gaussian_blur(2.0, in_place=True)
+# Nothing is copied unless you ask: clone() to keep the original
+edges = image.clone().sobel()
 
 # Limit operations to some channels
 image.set_channel_mask("G")
-image.invert(in_place=True)  # only green changes
+image.invert()  # only green changes
 image.set_channel_mask(None)
 
 # Save (the format comes from the extension) or encode to bytes

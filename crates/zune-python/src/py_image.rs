@@ -5,6 +5,10 @@
  *
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
+// The operations name `'py` so the image they return is tied to the one they were
+// called on
+#![allow(clippy::needless_lifetimes, clippy::elidable_lifetime_names)]
+
 mod numpy_bindings;
 
 use std::any::TypeId;
@@ -177,51 +181,63 @@ fn op_error(name: &str, error: impl std::fmt::Display) -> PyErr {
     PyErr::new::<PyException, _>(format!("{name}: {error}"))
 }
 
-/// Run a multi-image operation on `images` and return the single image it leaves
-fn exec_multiple<T: OperationsTrait>(op: &T, mut images: Vec<ZImage>) -> PyResult<ZImage> {
-    op.execute_multiple(&mut images)
-        .map_err(|e| op_error(op.name(), e))?;
-    images
-        .pop()
-        .ok_or_else(|| op_error(op.name(), "the operation left no image"))
+/// Run `f` on the image and hand the image back, so that calls chain:
+/// `image.resize(800).blur(2).save(...)`
+fn chain<'py>(
+    slf: Bound<'py, Image>, f: impl FnOnce(&mut Image) -> PyResult<()>
+) -> PyResult<Bound<'py, Image>> {
+    let mut image = slf.try_borrow_mut().map_err(|_| {
+        PyValueError::new_err(
+            "an image can't be combined with itself; pass a copy, image.clone(), instead"
+        )
+    })?;
+    f(&mut image)?;
+    drop(image);
+    Ok(slf)
 }
 
-/// Run `f` on the image itself (`in_place`) or on a copy that is returned
-fn apply<F>(img: &mut Image, in_place: bool, f: F) -> PyResult<Option<Image>>
+/// Run `f` on the image's pixels
+fn apply<F>(img: &mut Image, f: F) -> PyResult<()>
 where
     F: FnOnce(&mut ZImage) -> PyResult<()>
 {
-    if in_place {
-        f(&mut img.image)?;
-        Ok(None)
-    } else {
-        let mut copy = img.image.clone();
-        f(&mut copy)?;
-        Ok(Some(Image::new(copy)))
-    }
+    f(&mut img.image)
 }
 
-/// Execute a single filter on an image
+/// Execute a single filter on an image, changing it
 ///
 /// This executes anything that implements OperationsTrait, returning an error if the
 /// operation returned an error or okay if operation was successful
 #[allow(clippy::needless_pass_by_value)]
-fn exec_filter<T: OperationsTrait>(
-    img: &mut Image, filter: T, in_place: bool
-) -> PyResult<Option<Image>> {
-    let exec = |image: &mut Image| -> PyResult<()> {
-        filter
-            .execute(&mut image.image)
-            .map_err(|e| op_error(filter.name(), e))
-    };
-    if in_place {
-        exec(img)?;
-        Ok(None)
-    } else {
-        let mut im_clone = img.clone();
-        exec(&mut im_clone)?;
+fn exec_filter<T: OperationsTrait>(img: &mut Image, filter: T) -> PyResult<()> {
+    filter
+        .execute(&mut img.image)
+        .map_err(|e| op_error(filter.name(), e))
+}
 
-        Ok(Some(im_clone))
+/// Run a multi-image operation with this image first and `others` after it, and
+/// make its result this image. The image is moved into the operation, not copied;
+/// if the operation fails it is put back.
+fn exec_multiple_into<T: OperationsTrait>(
+    img: &mut Image, op: &T, others: Vec<ZImage>
+) -> PyResult<()> {
+    let placeholder = ZImage::fill(0_u8, zune_core::colorspace::ColorSpace::Luma, 1, 1);
+    let mut images = Vec::with_capacity(others.len() + 1);
+    images.push(std::mem::replace(&mut img.image, placeholder));
+    images.extend(others);
+    match op.execute_multiple(&mut images) {
+        Ok(()) => {
+            img.image = images
+                .pop()
+                .ok_or_else(|| op_error(op.name(), "the operation left no image"))?;
+            Ok(())
+        }
+        Err(e) => {
+            if !images.is_empty() {
+                img.image = images.swap_remove(0);
+            }
+            Err(op_error(op.name(), e))
+        }
     }
 }
 
@@ -237,9 +253,9 @@ fn exec_filter<T: OperationsTrait>(
 /// To carry out operations/filters on the image, one can use the methods attached to the class.
 /// e.g to get the width after decoding an image, one can use `image.width()` function to achieve that.
 ///
-/// All operations have an `in_place` argument which is usually set to `False`.
-/// `in_place` modifies as to whether operations are running in the current copy or if the library
-/// should create a copy modify the copy and return it preserving the current copy.
+/// Operations change the image they are called on and return it, so they chain:
+/// `image.auto_orient().resize(800, 800).save("small.jpg")`. Nothing is copied unless
+/// you ask: to keep the original, work on `image.clone()` instead.
 ///
 /// # Animated images.
 /// The library supports animated images from the following formats
@@ -278,17 +294,37 @@ impl Image {
     ///  A larger value of the parameter means that farther pixels will influence each other as
     ///   long as their colors are close enough (see sigma_color ).
     ///   When d>0, it specifies the neighborhood size regardless of sigma_space. Otherwise, d is proportional to sigma_space.
-    /// - in_place: Whether to perform the conversion in place or to create a copy and convert that
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (d, sigma_color, sigma_space, in_place = false))]
-    pub fn bilateral(
-        &mut self, d: i32, sigma_color: f32, sigma_space: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let filter = BilateralFilter::new(d, sigma_color, sigma_space);
-        exec_filter(self, filter, in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (d, sigma_color, sigma_space))]
+    pub fn bilateral<'py>(
+        slf: Bound<'py, Self>, d: i32, sigma_color: f32, sigma_space: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = BilateralFilter::new(d, sigma_color, sigma_space);
+            exec_filter(this, filter)
+        })
+    }
+    /// A copy of the image, pixels and metadata included
+    ///
+    /// Operations change the image they are called on. Clone it first to keep the
+    /// original: `small = image.clone().resize(800, 800)`. This is the only method
+    /// that copies the pixels, so copies only happen where you can see them.
+    pub fn clone(&self) -> Image {
+        Clone::clone(self)
+    }
+    /// The same as `clone()`, named like Pillow's `Image.copy()`
+    pub fn copy(&self) -> Image {
+        Clone::clone(self)
+    }
+    /// Support for `copy.copy(image)`
+    fn __copy__(&self) -> Image {
+        Clone::clone(self)
+    }
+    /// Support for `copy.deepcopy(image)`
+    #[pyo3(signature = (_memo = None))]
+    fn __deepcopy__(&self, _memo: Option<Bound<'_, PyAny>>) -> Image {
+        Clone::clone(self)
     }
     /// Get the image dimensions as a tuple of width and height
     ///
@@ -325,17 +361,16 @@ impl Image {
     ///
     /// # Arguments
     /// - to: The new colorspace to convert to
-    /// - in_place: Whether to perform the conversion in place or to create a copy and convert that
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (to, in_place = false))]
-    pub fn convert_colorspace(
-        &mut self, to: ColorSpace, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let color = to.to_colorspace();
-        exec_filter(self, ColorspaceConv::new(color), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (to))]
+    pub fn convert_colorspace<'py>(
+        slf: Bound<'py, Self>, to: ColorSpace
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let color = to.to_colorspace();
+            exec_filter(this, ColorspaceConv::new(color))
+        })
     }
     /// Return the image depth
     ///
@@ -346,7 +381,6 @@ impl Image {
     ///  - Eight: u8 (1 byte per pixel)
     ///  - Sixteen: u16 (2 bytes per pixel)
     ///  - F32: Float f32 (4 bytes per pixel, float type)
-    ///  
     pub fn depth(&self) -> ImageDepth {
         ImageDepth::from(self.image.depth())
     }
@@ -384,7 +418,6 @@ impl Image {
     /// - new_width: Out width, how wide the new image should be
     /// - new_height: Out height, how tall the new image should be
     /// - method : Resizing algorithm to use, `ResizeMethod.Lanczos3` by default
-    ///  - in_place: Whether to carry out the resize in place or create a clone for which to resize
     /// - fit (keyword only): How the image fits the width and height, `ResizeFit.Exact`
     ///   by default. With `ResizeFit.Percentage` they are percentages of the current size.
     ///
@@ -392,33 +425,31 @@ impl Image {
     /// the aspect ratio (`fit` is then ignored). With `ResizeFit.Area`, `new_width` is
     /// the number of pixels in total.
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
+    /// Changes the image and returns it, so calls can be chained.
     #[pyo3(signature = (
         new_width = None,
         new_height = None,
         method = ResizeMethod::Lanczos3,
-        in_place = false,
         *,
         fit = ResizeFit::Exact
     ))]
-    pub fn resize(
-        &mut self, new_width: Option<usize>, new_height: Option<usize>, method: ResizeMethod,
-        in_place: bool, fit: ResizeFit
-    ) -> PyResult<Option<Image>> {
-        let dims = match (new_width, new_height) {
-            (Some(w), None) if matches!(fit, ResizeFit::Area) => ResizeDimensions::Area(w),
-            (Some(w), Some(h)) => fit.to_dimensions(w, h),
-            (Some(w), None) => ResizeDimensions::WidthOnly(w),
-            (None, Some(h)) => ResizeDimensions::HeightOnly(h),
-            (None, None) => {
-                return Err(PyValueError::new_err(
-                    "resize needs new_width, new_height or both"
-                ))
-            }
-        };
-        exec_filter(self, Resize::new(dims, method.to_resizemethod()), in_place)
+    pub fn resize<'py>(
+        slf: Bound<'py, Self>, new_width: Option<usize>, new_height: Option<usize>, method: ResizeMethod, fit: ResizeFit
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let dims = match (new_width, new_height) {
+                (Some(w), None) if matches!(fit, ResizeFit::Area) => ResizeDimensions::Area(w),
+                (Some(w), Some(h)) => fit.to_dimensions(w, h),
+                (Some(w), None) => ResizeDimensions::WidthOnly(w),
+                (None, Some(h)) => ResizeDimensions::HeightOnly(h),
+                (None, None) => {
+                    return Err(PyValueError::new_err(
+                        "resize needs new_width, new_height or both"
+                    ))
+                }
+            };
+            exec_filter(this, Resize::new(dims, method.to_resizemethod()))
+        })
     }
     /// Crop an image
     ///
@@ -428,33 +459,30 @@ impl Image {
     /// - x : How many pixels horizontally from the origin should the cropping start from
     /// - y : How many pixels vertically from the origin should the cropping start from.
     ///
-    ///  - in_place: Whether to carry out the crop in place or create a clone for which to crop
     ///
     /// Origin is defined from the top left of the image.
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (width, height, x, y, in_place = false))]
-    pub fn crop(
-        &mut self, width: usize, height: usize, x: usize, y: usize, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, Crop::new(width, height, x, y), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (width, height, x, y))]
+    pub fn crop<'py>(
+        slf: Bound<'py, Self>, width: usize, height: usize, x: usize, y: usize
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Crop::new(width, height, x, y))
+        })
     }
     /// Transpose the image.
     ///
     /// This rewrites pixels into `dst(i,j)=src(j,i)`
     ///
     /// # Arguments
-    /// - inplace: Whether to transpose the image in place or generate a clone
-    /// and transpose the new clone
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (in_place = false))]
-    pub fn transpose(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Transpose, in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = ())]
+    pub fn transpose<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Transpose)
+        })
     }
 
     /// Convert from one depth to another
@@ -468,14 +496,15 @@ impl Image {
     ///
     /// # Arguments
     /// - to: The new depth to convert to
-    /// - in_place: Whether to perform the conversion in place or to create a copy and convert that
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (to, in_place = false))]
-    pub fn convert_depth(&mut self, to: ImageDepth, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Depth::new(to.to_depth()), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (to))]
+    pub fn convert_depth<'py>(
+        slf: Bound<'py, Self>, to: ImageDepth
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Depth::new(to.to_depth()))
+        })
     }
     /// Applies a fixed-level threshold to each array element.
     ///
@@ -486,41 +515,40 @@ impl Image {
     ///  - value: Non-zero value assigned to the pixels for which the condition is satisfied
     ///  - method: The thresholding method used, defaults to binary which generates a black
     /// and white image from a grayscale image
-    ///  - in_place: Whether to perform the operation in-place or to clone and return a copy
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (value, method = ImageThresholdType::Binary, in_place = false))]
-    pub fn threshold(
-        &mut self, value: f32, method: ImageThresholdType, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, Threshold::new(value, method.to_threshold()), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (value, method = ImageThresholdType::Binary))]
+    pub fn threshold<'py>(
+        slf: Bound<'py, Self>, value: f32, method: ImageThresholdType
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Threshold::new(value, method.to_threshold()))
+        })
     }
     /// Invert (negate) an image
     ///
     /// # Arguments
-    ///  - in_place: Whether to perform the operation in-place or to clone and return a copy
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (in_place = false))]
-    pub fn invert(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Invert, in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = ())]
+    pub fn invert<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Invert)
+        })
     }
 
     /// Blur the image using a box blur operation
     ///
     /// # Arguments
-    ///  - in_place: Whether to perform the operation in-place or to clone and return a copy
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (radius, in_place = false))]
-    pub fn box_blur(&mut self, radius: usize, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, BoxBlur::new(radius), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (radius))]
+    pub fn box_blur<'py>(
+        slf: Bound<'py, Self>, radius: usize
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, BoxBlur::new(radius))
+        })
     }
 
     /// Adjust the exposure and black level of the image
@@ -536,14 +564,14 @@ impl Image {
     /// For 8 bit and 16 bit images, values are clamped to their limits,
     /// for floating point, no clamping occurs
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (exposure, black_point = 0.0, in_place = false))]
-    pub fn exposure(
-        &mut self, exposure: f32, black_point: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, Exposure::new(exposure, black_point), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (exposure, black_point = 0.0))]
+    pub fn exposure<'py>(
+        slf: Bound<'py, Self>, exposure: f32, black_point: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Exposure::new(exposure, black_point))
+        })
     }
 
     /// Creates a vertical mirror image by reflecting
@@ -558,12 +586,12 @@ impl Image {
     /// └─────────┘   └──────────┘
     /// ```
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (in_place = false))]
-    pub fn vertical_flip(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Flip::new(ZFlipDirection::Vertical), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = ())]
+    pub fn vertical_flip<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Flip::new(ZFlipDirection::Vertical))
+        })
     }
 
     /// Creates a horizontal mirror image by
@@ -577,12 +605,12 @@ impl Image {
     ///└─────────┘   └──────────┘
     ///```
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (in_place = false))]
-    pub fn horizontal_flip(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Flip::new(ZFlipDirection::Horizontal), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = ())]
+    pub fn horizontal_flip<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Flip::new(ZFlipDirection::Horizontal))
+        })
     }
     /// Gamma adjust an image
     ///
@@ -591,26 +619,29 @@ impl Image {
     /// # Arguments
     /// - gamma: The gamma value, typically from 0.8 to 2.3
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (gamma, in_place = false))]
-    pub fn gamma(&mut self, gamma: f32, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Gamma::new(gamma), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (gamma))]
+    pub fn gamma<'py>(
+        slf: Bound<'py, Self>, gamma: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Gamma::new(gamma))
+        })
     }
 
     /// Blur the image using a gaussian blur filter
     ///
     /// # Arguments
     ///   - sigma: Strength of blur
-    ///  - in_place: Whether to perform the operation in-place or to clone and return a copy
     ///
-    /// # Returns
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (sigma, in_place = false))]
-    pub fn gaussian_blur(&mut self, sigma: f32, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Blur::new(sigma), in_place)
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (sigma))]
+    pub fn gaussian_blur<'py>(
+        slf: Bound<'py, Self>, sigma: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Blur::new(sigma))
+        })
     }
 
     /// Auto orient the image based on the exif metadata
@@ -618,9 +649,11 @@ impl Image {
     ///
     /// This operation is also a no-op if the image does not have
     /// exif metadata
-    #[pyo3(signature = (in_place = false))]
-    pub fn auto_orient(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, AutoOrient, in_place)
+    #[pyo3(signature = ())]
+    pub fn auto_orient<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, AutoOrient)
+        })
     }
 
     /// Calculate the sobel derivative of an image
@@ -639,12 +672,11 @@ impl Image {
     ///  0, 0, 0,
     ///  1, 2, 1
     /// ```
-    ///
-    ///  # Arguments
-    /// - in-place: Whether to carry the operation in place or clone and operate on the copy
-    #[pyo3(signature = (in_place = false))]
-    pub fn sobel(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Sobel, in_place)
+    #[pyo3(signature = ())]
+    pub fn sobel<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Sobel)
+        })
     }
     /// Calculate the scharr derivative of an image
     ///
@@ -663,12 +695,11 @@ impl Image {
     ///  0,  0, 0,
     ///  3, 10, 3
     /// ```
-    ///
-    ///  # Arguments
-    /// - in-place: Whether to carry the operation in place or clone and operate on the copy
-    #[pyo3(signature = (in_place = false))]
-    pub fn scharr(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Scharr, in_place)
+    #[pyo3(signature = ())]
+    pub fn scharr<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Scharr)
+        })
     }
 
     /// Linearly stretches the contrast in an image in place,
@@ -683,17 +714,16 @@ impl Image {
     /// `0`-`65535` for 16 bit images and `0.0`-`1.0` for float images.
     ///
     ///
-    /// Returns:
-    ///
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (lower, upper, in_place = false))]
-    pub fn stretch_contrast(
-        &mut self, lower: f32, upper: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let stretch_contrast = StretchContrast::new(lower, upper);
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (lower, upper))]
+    pub fn stretch_contrast<'py>(
+        slf: Bound<'py, Self>, lower: f32, upper: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let stretch_contrast = StretchContrast::new(lower, upper);
 
-        exec_filter(self, stretch_contrast, in_place)
+            exec_filter(this, stretch_contrast)
+        })
     }
     /// Convert the image bytes to a numpy array
     ///
@@ -800,27 +830,19 @@ impl Image {
     ///  0 will cause the destination image to completely fill the image.
     ///
     ///
-    /// Returns:
-    ///
-    ///  - If `in_place=True`: Nothing on success, on error returns error that occurred
-    ///  - If `in_place=False`: An image copy on success on error, returns error that occurred
-    #[pyo3(signature = (image,src_alpha, in_place = false))]
-    pub fn blend(
-        &mut self, image: &Image, src_alpha: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let filter = Blend::new(src_alpha);
-        let to_err =
-            |error| PyErr::new::<PyException, _>(format!("Error blending: {error:?}"));
+    /// Changes the image and returns it, so calls can be chained.
+    #[pyo3(signature = (image,src_alpha))]
+    pub fn blend<'py>(
+        slf: Bound<'py, Self>, image: &Image, src_alpha: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = Blend::new(src_alpha);
+            let to_err =
+                |error| PyErr::new::<PyException, _>(format!("Error blending: {error:?}"));
 
-        // the source is only borrowed, so it is never copied
-        if in_place {
-            filter.blend(&image.image, &mut self.image).map_err(to_err)?;
-            Ok(None)
-        } else {
-            let mut blended = self.image.clone();
-            filter.blend(&image.image, &mut blended).map_err(to_err)?;
-            Ok(Some(Image::new(blended)))
-        }
+            // the source is only borrowed, so it is never copied
+            filter.blend(&image.image, &mut this.image).map_err(to_err)
+        })
     }
 
     /// Adjust the hue saturation and lightness of an image
@@ -834,22 +856,28 @@ impl Image {
     /// produce a black image, higher values increase the brightness of the image, 1.0 doesn't do anything
     /// to image lightness
 
-    #[pyo3(signature = (hue,saturation,lightness, in_place = false))]
-    pub fn hsl_adjust(
-        &mut self, hue: f32, saturation: f32, lightness: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let filter = HsvAdjust::new(hue, saturation, lightness);
-        exec_filter(self, filter, in_place)
+    #[pyo3(signature = (hue,saturation,lightness))]
+    pub fn hsl_adjust<'py>(
+        slf: Bound<'py, Self>, hue: f32, saturation: f32, lightness: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = HsvAdjust::new(hue, saturation, lightness);
+            exec_filter(this, filter)
+        })
     }
 
     /// Applies a median filter of given radius to an image. Each output pixel is the median
     /// of the pixels in a `(2 * radius + 1) * (2 * radius + 1)` kernel of pixels in the input image.
     ///
     /// - radius: Median filter radius
-    #[pyo3(signature=(radius,in_place=false))]
-    pub fn median_filter(&mut self, radius: usize, in_place: bool) -> PyResult<Option<Image>> {
-        let filter = MedianBlur::new(radius);
-        exec_filter(self, filter, in_place)
+    #[pyo3(signature=(radius))]
+    pub fn median_filter<'py>(
+        slf: Bound<'py, Self>, radius: usize
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = MedianBlur::new(radius);
+            exec_filter(this, filter)
+        })
     }
 
     /// Make `black` black and `white` white, and stretch the values between them over the
@@ -860,16 +888,18 @@ impl Image {
     /// - gamma: `1.0` for none, above 1 lightens the middle values
     /// - inverse: Do the opposite: black becomes `black` and white `white`, which lowers
     ///   the contrast
-    #[pyo3(signature = (black, white, gamma = 1.0, inverse = false, in_place = false))]
-    pub fn level(
-        &mut self, black: f64, white: f64, gamma: f64, inverse: bool, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let level = if inverse {
-            Level::inverse(black, white, gamma)
-        } else {
-            Level::new(black, white, gamma)
-        };
-        exec_filter(self, level, in_place)
+    #[pyo3(signature = (black, white, gamma = 1.0, inverse = false))]
+    pub fn level<'py>(
+        slf: Bound<'py, Self>, black: f64, white: f64, gamma: f64, inverse: bool
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let level = if inverse {
+                Level::inverse(black, white, gamma)
+            } else {
+                Level::new(black, white, gamma)
+            };
+            exec_filter(this, level)
+        })
     }
 
     /// Stretch the darkest value to black and the lightest to white
@@ -877,9 +907,13 @@ impl Image {
     /// # Arguments
     /// - per_channel: Stretch each channel on its own, which also removes a color cast.
     ///   By default all channels are stretched together, so colors don't change.
-    #[pyo3(signature = (per_channel = false, in_place = false))]
-    pub fn auto_level(&mut self, per_channel: bool, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, AutoLevel::new().per_channel(per_channel), in_place)
+    #[pyo3(signature = (per_channel = false))]
+    pub fn auto_level<'py>(
+        slf: Bound<'py, Self>, per_channel: bool
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, AutoLevel::new().per_channel(per_channel))
+        })
     }
 
     /// Spread the values over the whole range, so each part of it is used by about as
@@ -888,18 +922,26 @@ impl Image {
     /// # Arguments
     /// - per_channel: Give each channel its own histogram. By default the histogram is of
     ///   the brightness, which keeps colors close to what they were.
-    #[pyo3(signature = (per_channel = false, in_place = false))]
-    pub fn equalize(&mut self, per_channel: bool, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Equalize::new().per_channel(per_channel), in_place)
+    #[pyo3(signature = (per_channel = false))]
+    pub fn equalize<'py>(
+        slf: Bound<'py, Self>, per_channel: bool
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Equalize::new().per_channel(per_channel))
+        })
     }
 
     /// Find edges: every pixel becomes how much it differs from the surrounding pixels
     ///
     /// # Arguments
     /// - radius: The window is `2 * ceil(radius) + 1` pixels wide, `0` picks 5
-    #[pyo3(signature = (radius = 1.0, in_place = false))]
-    pub fn edge(&mut self, radius: f64, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Edge::new(radius), in_place)
+    #[pyo3(signature = (radius = 1.0))]
+    pub fn edge<'py>(
+        slf: Bound<'py, Self>, radius: f64
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Edge::new(radius))
+        })
     }
 
     /// Make the image look raised, as if pressed into metal
@@ -907,15 +949,21 @@ impl Image {
     /// # Arguments
     /// - radius: The kernel is `2 * ceil(radius) + 1` pixels wide, `0` picks one for `sigma`
     /// - sigma: The standard deviation of the Gaussian, in pixels
-    #[pyo3(signature = (radius = 1.0, sigma = 1.0, in_place = false))]
-    pub fn emboss(&mut self, radius: f64, sigma: f64, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Emboss::new(radius, sigma), in_place)
+    #[pyo3(signature = (radius = 1.0, sigma = 1.0))]
+    pub fn emboss<'py>(
+        slf: Bound<'py, Self>, radius: f64, sigma: f64
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Emboss::new(radius, sigma))
+        })
     }
 
     /// Reduce speckle noise while keeping edges (Crimmins' hull algorithm)
-    #[pyo3(signature = (in_place = false))]
-    pub fn despeckle(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Despeckle::new(), in_place)
+    #[pyo3(signature = ())]
+    pub fn despeckle<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Despeckle::new())
+        })
     }
 
     /// Smooth flat areas and keep edges, comparing the brightness of whole pixels
@@ -926,19 +974,21 @@ impl Image {
     ///   diagonal by default
     /// - spatial_sigma: How far pixels count, in pixels; a quarter of the diagonal by
     ///   default
-    #[pyo3(signature = (width, height = None, intensity_sigma = None, spatial_sigma = None, in_place = false))]
+    #[pyo3(signature = (width, height = None, intensity_sigma = None, spatial_sigma = None))]
     #[allow(clippy::cast_precision_loss)]
-    pub fn bilateral_blur(
-        &mut self, width: usize, height: Option<usize>, intensity_sigma: Option<f64>,
-        spatial_sigma: Option<f64>, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let height = height.unwrap_or(width);
-        let diagonal = ((width * width + height * height) as f64).sqrt();
-        let blur = BilateralBlur::new(width, height).with_sigmas(
-            intensity_sigma.unwrap_or(diagonal),
-            spatial_sigma.unwrap_or(0.25 * diagonal)
-        );
-        exec_filter(self, blur, in_place)
+    pub fn bilateral_blur<'py>(
+        slf: Bound<'py, Self>, width: usize, height: Option<usize>, intensity_sigma: Option<f64>,
+        spatial_sigma: Option<f64>
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let height = height.unwrap_or(width);
+            let diagonal = ((width * width + height * height) as f64).sqrt();
+            let blur = BilateralBlur::new(width, height).with_sigmas(
+                intensity_sigma.unwrap_or(diagonal),
+                spatial_sigma.unwrap_or(0.25 * diagonal)
+            );
+            exec_filter(this, blur)
+        })
     }
 
     /// Move the image and wrap it around: what moves out on one side comes back on the
@@ -947,9 +997,13 @@ impl Image {
     /// # Arguments
     /// - x: Pixels to the right, negative to the left
     /// - y: Pixels down, negative up
-    #[pyo3(signature = (x, y, in_place = false))]
-    pub fn roll(&mut self, x: i64, y: i64, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Roll::new(x, y), in_place)
+    #[pyo3(signature = (x, y))]
+    pub fn roll<'py>(
+        slf: Bound<'py, Self>, x: i64, y: i64
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Roll::new(x, y))
+        })
     }
 
     /// Insert `width` columns at `x` and `height` rows at `y`, of one color
@@ -958,26 +1012,29 @@ impl Image {
     /// - x, y: Where they start, limited to the image's size
     /// - fill: One normalized value, or a normalized `(r, g, b)` or `(r, g, b, a)`
     ///   tuple. White by default.
-    #[pyo3(signature = (width, height, x, y, fill = FillColor::Uniform(1.0), in_place = false))]
-    pub fn splice(
-        &mut self, width: usize, height: usize, x: usize, y: usize, fill: FillColor,
-        in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let color = match fill {
-            FillColor::Uniform(v) => [v, v, v, 1.0],
-            other => other.rgba().unwrap_or([1.0; 4])
-        };
-        exec_filter(self, Splice::new(width, height, x, y).with_color(color), in_place)
+    #[pyo3(signature = (width, height, x, y, fill = FillColor::Uniform(1.0)))]
+    pub fn splice<'py>(
+        slf: Bound<'py, Self>, width: usize, height: usize, x: usize, y: usize, fill: FillColor
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let color = match fill {
+                FillColor::Uniform(v) => [v, v, v, 1.0],
+                other => other.rgba().unwrap_or([1.0; 4])
+            };
+            exec_filter(this, Splice::new(width, height, x, y).with_color(color))
+        })
     }
 
     /// Remove `width` columns starting at `x` and `height` rows starting at `y`
     ///
     /// Raises an error if nothing would be left, or `x` or `y` is past the image.
-    #[pyo3(signature = (width, height, x, y, in_place = false))]
-    pub fn chop(
-        &mut self, width: usize, height: usize, x: usize, y: usize, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, Chop::new(width, height, x, y), in_place)
+    #[pyo3(signature = (width, height, x, y))]
+    pub fn chop<'py>(
+        slf: Bound<'py, Self>, width: usize, height: usize, x: usize, y: usize
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Chop::new(width, height, x, y))
+        })
     }
 
     /// Whether the image has more than one frame
@@ -1093,18 +1150,26 @@ impl Image {
     /// # Arguments
     /// - direction: `FlipDirection.Horizontal` mirrors left to right,
     ///   `FlipDirection.Vertical` top to bottom, and `FlipDirection.Rotate180` both
-    #[pyo3(signature = (direction, in_place = false))]
-    pub fn flip(&mut self, direction: FlipDirection, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Flip::new(direction.to_flip()), in_place)
+    #[pyo3(signature = (direction))]
+    pub fn flip<'py>(
+        slf: Bound<'py, Self>, direction: FlipDirection
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Flip::new(direction.to_flip()))
+        })
     }
 
     /// Reflect one half of the image onto the other half
     ///
     /// # Arguments
     /// - mode: The half to keep, e.g. `MirrorMode.West` keeps the left half
-    #[pyo3(signature = (mode, in_place = false))]
-    pub fn mirror(&mut self, mode: MirrorMode, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Mirror::new(mode.to_mirror()), in_place)
+    #[pyo3(signature = (mode))]
+    pub fn mirror<'py>(
+        slf: Bound<'py, Self>, mode: MirrorMode
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Mirror::new(mode.to_mirror()))
+        })
     }
 
     /// Rotate the image clockwise by an angle in degrees
@@ -1116,21 +1181,23 @@ impl Image {
     /// - background: The color of the corners a rotation uncovers (angles that are
     ///   not a multiple of 90). One normalized value for every channel, or a
     ///   normalized `(r, g, b)` or `(r, g, b, a)` tuple. Black by default.
-    #[pyo3(signature = (angle, background = None, in_place = false))]
-    pub fn rotate(
-        &mut self, angle: f32, background: Option<FillColor>, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let filter = match background {
-            None => Rotate::new(angle),
-            Some(color) => match color.rgba() {
-                Some(rgba) => Rotate::new(angle).with_background_rgba(rgba),
-                None => match color {
-                    FillColor::Uniform(v) => Rotate::new_with_bg_color(angle, v),
-                    _ => unreachable!()
+    #[pyo3(signature = (angle, background = None))]
+    pub fn rotate<'py>(
+        slf: Bound<'py, Self>, angle: f32, background: Option<FillColor>
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = match background {
+                None => Rotate::new(angle),
+                Some(color) => match color.rgba() {
+                    Some(rgba) => Rotate::new(angle).with_background_rgba(rgba),
+                    None => match color {
+                        FillColor::Uniform(v) => Rotate::new_with_bg_color(angle, v),
+                        _ => unreachable!()
+                    }
                 }
-            }
-        };
-        exec_filter(self, filter, in_place)
+            };
+            exec_filter(this, filter)
+        })
     }
 
     /// Add a border around the image
@@ -1150,27 +1217,28 @@ impl Image {
         right = None,
         bottom = None,
         method = PadMethod::Constant,
-        fill = FillColor::Uniform(0.0),
-        in_place = false
+        fill = FillColor::Uniform(0.0)
     ))]
     #[allow(clippy::too_many_arguments)]
-    pub fn pad(
-        &mut self, left: usize, top: usize, right: Option<usize>, bottom: Option<usize>,
-        method: PadMethod, fill: FillColor, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let pad = Pad::new_sides(
-            left,
-            top,
-            right.unwrap_or(left),
-            bottom.unwrap_or(top),
-            method.to_pad()
-        );
-        let pad = match (fill, fill.rgba()) {
-            (_, Some(rgba)) => pad.with_fill_rgba(rgba),
-            (FillColor::Uniform(v), None) => pad.with_fill(v),
-            _ => unreachable!()
-        };
-        exec_filter(self, pad, in_place)
+    pub fn pad<'py>(
+        slf: Bound<'py, Self>, left: usize, top: usize, right: Option<usize>, bottom: Option<usize>,
+        method: PadMethod, fill: FillColor
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let pad = Pad::new_sides(
+                left,
+                top,
+                right.unwrap_or(left),
+                bottom.unwrap_or(top),
+                method.to_pad()
+            );
+            let pad = match (fill, fill.rgba()) {
+                (_, Some(rgba)) => pad.with_fill_rgba(rgba),
+                (FillColor::Uniform(v), None) => pad.with_fill(v),
+                _ => unreachable!()
+            };
+            exec_filter(this, pad)
+        })
     }
 
     /// Cut away a border whose color matches the image corners
@@ -1178,9 +1246,13 @@ impl Image {
     /// # Arguments
     /// - fuzz: How different a color can be from the corner and still be trimmed,
     ///   from `0.0` (exact match) to `1.0`
-    #[pyo3(signature = (fuzz = 0.0, in_place = false))]
-    pub fn trim(&mut self, fuzz: f32, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Trim::new(fuzz), in_place)
+    #[pyo3(signature = (fuzz = 0.0))]
+    pub fn trim<'py>(
+        slf: Bound<'py, Self>, fuzz: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Trim::new(fuzz))
+        })
     }
 
     /// Brighten or darken the image
@@ -1188,9 +1260,13 @@ impl Image {
     /// # Arguments
     /// - value: From `-1.0` (black) to `1.0` (white); the amount added to every
     ///   sample, as a fraction of the full range
-    #[pyo3(signature = (value, in_place = false))]
-    pub fn brighten(&mut self, value: f32, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Brighten::new(value), in_place)
+    #[pyo3(signature = (value))]
+    pub fn brighten<'py>(
+        slf: Bound<'py, Self>, value: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Brighten::new(value))
+        })
     }
 
     /// Change the contrast of the image
@@ -1198,9 +1274,13 @@ impl Image {
     /// # Arguments
     /// - contrast: From `-255.0` (flat grey) to `255.0` (maximum contrast);
     ///   `0.0` leaves the image unchanged
-    #[pyo3(signature = (contrast, in_place = false))]
-    pub fn contrast(&mut self, contrast: f32, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Contrast::new(contrast), in_place)
+    #[pyo3(signature = (contrast))]
+    pub fn contrast<'py>(
+        slf: Bound<'py, Self>, contrast: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Contrast::new(contrast))
+        })
     }
 
     /// Sharpen the image with an unsharp mask
@@ -1210,11 +1290,13 @@ impl Image {
     /// - threshold: Smallest difference between the image and its blur that is
     ///   sharpened, in 8 bit or 16 bit units. `0` sharpens everything.
     /// - percentage: How much of the difference is added back, `100` adds all of it
-    #[pyo3(signature = (sigma, threshold = 0, percentage = 100, in_place = false))]
-    pub fn sharpen(
-        &mut self, sigma: f32, threshold: u16, percentage: u8, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, Sharpen::new(sigma, threshold, percentage), in_place)
+    #[pyo3(signature = (sigma, threshold = 0, percentage = 100))]
+    pub fn sharpen<'py>(
+        slf: Bound<'py, Self>, sigma: f32, threshold: u16, percentage: u8
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Sharpen::new(sigma, threshold, percentage))
+        })
     }
 
     /// Convolve the image with a 3x3, 5x5 or 7x7 kernel
@@ -1223,21 +1305,23 @@ impl Image {
     /// - weights: The kernel, as 9, 25 or 49 numbers or as 3, 5 or 7 rows
     ///   (a 2-D numpy array works too)
     /// - scale: Every result is multiplied by this, e.g. `1/9` for a 3x3 mean
-    #[pyo3(signature = (weights, scale = 1.0, in_place = false))]
-    pub fn convolve(
-        &mut self, weights: Weights, scale: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let weights = match weights {
-            Weights::Flat(w) => w,
-            Weights::Rows(rows) => {
-                if rows.iter().any(|r| r.len() != rows.len()) {
-                    return Err(PyValueError::new_err("convolve weights must be square"));
+    #[pyo3(signature = (weights, scale = 1.0))]
+    pub fn convolve<'py>(
+        slf: Bound<'py, Self>, weights: Weights, scale: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let weights = match weights {
+                Weights::Flat(w) => w,
+                Weights::Rows(rows) => {
+                    if rows.iter().any(|r| r.len() != rows.len()) {
+                        return Err(PyValueError::new_err("convolve weights must be square"));
+                    }
+                    rows.concat()
                 }
-                rows.concat()
-            }
-        };
-        let filter = Convolve::try_new(weights, scale).map_err(|e| op_error("convolve", e))?;
-        exec_filter(self, filter, in_place)
+            };
+            let filter = Convolve::try_new(weights, scale).map_err(|e| op_error("convolve", e))?;
+            exec_filter(this, filter)
+        })
     }
 
     /// Transform the colors with a 4x5 matrix
@@ -1248,19 +1332,21 @@ impl Image {
     ///
     /// # Arguments
     /// - matrix: Four rows (r, g, b, a) of five numbers
-    #[pyo3(signature = (matrix, in_place = false))]
-    pub fn color_matrix(
-        &mut self, matrix: Vec<Vec<f32>>, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let rows: Vec<[f32; 5]> = matrix
-            .iter()
-            .map(|row| <[f32; 5]>::try_from(row.as_slice()))
-            .collect::<Result<_, _>>()
-            .map_err(|_| PyValueError::new_err("color_matrix needs rows of five numbers"))?;
-        let matrix: [[f32; 5]; 4] = rows
-            .try_into()
-            .map_err(|_| PyValueError::new_err("color_matrix needs four rows"))?;
-        exec_filter(self, ColorMatrix::new(matrix), in_place)
+    #[pyo3(signature = (matrix))]
+    pub fn color_matrix<'py>(
+        slf: Bound<'py, Self>, matrix: Vec<Vec<f32>>
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let rows: Vec<[f32; 5]> = matrix
+                .iter()
+                .map(|row| <[f32; 5]>::try_from(row.as_slice()))
+                .collect::<Result<_, _>>()
+                .map_err(|_| PyValueError::new_err("color_matrix needs rows of five numbers"))?;
+            let matrix: [[f32; 5]; 4] = rows
+                .try_into()
+                .map_err(|_| PyValueError::new_err("color_matrix needs four rows"))?;
+            exec_filter(this, ColorMatrix::new(matrix))
+        })
     }
 
     /// Apply an affine transform
@@ -1271,12 +1357,14 @@ impl Image {
     /// # Arguments
     /// - a, b, c, d: The 2x2 matrix `[[a, b], [c, d]]`; it must be invertible
     /// - tx, ty: Translation in pixels
-    #[pyo3(signature = (a, b, c, d, tx = 0.0, ty = 0.0, in_place = false))]
+    #[pyo3(signature = (a, b, c, d, tx = 0.0, ty = 0.0))]
     #[allow(clippy::too_many_arguments, clippy::many_single_char_names)]
-    pub fn affine_transform(
-        &mut self, a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, ZAffineTransform::new(a, b, c, d, tx, ty), in_place)
+    pub fn affine_transform<'py>(
+        slf: Bound<'py, Self>, a: f32, b: f32, c: f32, d: f32, tx: f32, ty: f32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, ZAffineTransform::new(a, b, c, d, tx, ty))
+        })
     }
 
     /// Replace each pixel with a statistic of its neighbourhood
@@ -1285,11 +1373,13 @@ impl Image {
     /// - radius: The neighbourhood is a square `2 * radius + 1` pixels wide
     /// - operation: What to compute, e.g. `SpatialOperation.Maximum` (dilate) or
     ///   `SpatialOperation.Minimum` (erode)
-    #[pyo3(signature = (radius, operation, in_place = false))]
-    pub fn spatial(
-        &mut self, radius: usize, operation: SpatialOperation, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, SpatialOps::new(radius, operation.to_spatial()), in_place)
+    #[pyo3(signature = (radius, operation))]
+    pub fn spatial<'py>(
+        slf: Bound<'py, Self>, radius: usize, operation: SpatialOperation
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, SpatialOps::new(radius, operation.to_spatial()))
+        })
     }
 
     /// Convert between gamma-encoded and linear-light samples
@@ -1297,39 +1387,47 @@ impl Image {
     /// # Arguments
     /// - function: The transfer function, e.g. `TransferFunction.Srgb`
     /// - direction: `TransferDirection.GammaToLinear` or `TransferDirection.LinearToGamma`
-    #[pyo3(signature = (function, direction, in_place = false))]
-    pub fn transfer_curve(
-        &mut self, function: TransferFunction, direction: TransferDirection, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let filter = TransferCurve::new(function.to_transfer(), direction.to_conversion());
-        exec_filter(self, filter, in_place)
+    #[pyo3(signature = (function, direction))]
+    pub fn transfer_curve<'py>(
+        slf: Bound<'py, Self>, function: TransferFunction, direction: TransferDirection
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = TransferCurve::new(function.to_transfer(), direction.to_conversion());
+            exec_filter(this, filter)
+        })
     }
 
     /// Multiply the color channels by alpha
     ///
     /// A no-op for images without alpha.
-    #[pyo3(signature = (in_place = false))]
-    pub fn premultiply_alpha(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, PremultiplyAlpha::new(alpha_state(true)), in_place)
+    #[pyo3(signature = ())]
+    pub fn premultiply_alpha<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, PremultiplyAlpha::new(alpha_state(true)))
+        })
     }
 
     /// Divide the color channels by alpha, undoing `premultiply_alpha`
     ///
     /// Lossy for 8 and 16 bit images. A no-op for images without alpha.
-    #[pyo3(signature = (in_place = false))]
-    pub fn unpremultiply_alpha(&mut self, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, PremultiplyAlpha::new(alpha_state(false)), in_place)
+    #[pyo3(signature = ())]
+    pub fn unpremultiply_alpha<'py>(slf: Bound<'py, Self>) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, PremultiplyAlpha::new(alpha_state(false)))
+        })
     }
 
     /// Convert the pixels into a built-in color profile and embed that profile
     ///
     /// The source is the embedded ICC profile, or sRGB if there is none. Supports
     /// RGB, RGBA and Luma.
-    #[pyo3(signature = (profile, in_place = false))]
-    pub fn color_transform(
-        &mut self, profile: ColorProfile, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, ColorTransform::new(profile.to_profile()), in_place)
+    #[pyo3(signature = (profile))]
+    pub fn color_transform<'py>(
+        slf: Bound<'py, Self>, profile: ColorProfile
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, ColorTransform::new(profile.to_profile()))
+        })
     }
 
     /// Convert the pixels into the ICC profile in `icc` and embed it
@@ -1339,10 +1437,14 @@ impl Image {
     ///
     /// # Arguments
     /// - icc: The destination profile, e.g. the contents of a `.icc` file
-    #[pyo3(signature = (icc, in_place = false))]
-    pub fn icc_transform(&mut self, icc: Vec<u8>, in_place: bool) -> PyResult<Option<Image>> {
-        let filter = IccTransform::new(icc).map_err(|e| op_error("icc_transform", e))?;
-        exec_filter(self, filter, in_place)
+    #[pyo3(signature = (icc))]
+    pub fn icc_transform<'py>(
+        slf: Bound<'py, Self>, icc: Vec<u8>
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = IccTransform::new(icc).map_err(|e| op_error("icc_transform", e))?;
+            exec_filter(this, filter)
+        })
     }
 
     /// Apply a math expression to every pixel
@@ -1354,9 +1456,13 @@ impl Image {
     ///
     /// Prefix a channel and a colon to change only that channel, e.g. `"r: r * 1.5"`;
     /// without a prefix every color channel gets the result, e.g. `"val * 0.5"`.
-    #[pyo3(signature = (expression, in_place = false))]
-    pub fn fx(&mut self, expression: &str, in_place: bool) -> PyResult<Option<Image>> {
-        exec_filter(self, Fx::new(expression), in_place)
+    #[pyo3(signature = (expression))]
+    pub fn fx<'py>(
+        slf: Bound<'py, Self>, expression: &str
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, Fx::new(expression))
+        })
     }
 
     /// Draw another image on top of this one
@@ -1374,21 +1480,22 @@ impl Image {
         method = CompositeMethod::Over,
         x = 0,
         y = 0,
-        gravity = None,
-        in_place = false
+        gravity = None
     ))]
-    pub fn composite(
-        &mut self, image: &Image, method: CompositeMethod, x: usize, y: usize,
-        gravity: Option<Gravity>, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let filter = match gravity {
-            Some(g) => Composite::new_gravity(method.to_composite(), g.to_gravity()),
-            None => Composite::new(method.to_composite(), (x, y))
-        };
-        apply(self, in_place, |dest| {
-            filter
-                .composite(&image.image, dest)
-                .map_err(|e| op_error("Composite", e))
+    pub fn composite<'py>(
+        slf: Bound<'py, Self>, image: &Image, method: CompositeMethod, x: usize, y: usize,
+        gravity: Option<Gravity>
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            let filter = match gravity {
+                Some(g) => Composite::new_gravity(method.to_composite(), g.to_gravity()),
+                None => Composite::new(method.to_composite(), (x, y))
+            };
+            apply(this, |dest| {
+                filter
+                    .composite(&image.image, dest)
+                    .map_err(|e| op_error("Composite", e))
+            })
         })
     }
 
@@ -1397,13 +1504,12 @@ impl Image {
     /// # Arguments
     /// - clut: The Hald CLUT image. It must be square with a side that is a perfect
     ///   cube, e.g. 512x512 for a level-8 CLUT.
-    #[pyo3(signature = (clut, in_place = false))]
-    pub fn hald_clut(&mut self, clut: &Image, in_place: bool) -> PyResult<Option<Image>> {
-        let target = self.image.clone();
-        let result = exec_multiple(&HaldClut::new(), vec![target, clut.image.clone()])?;
-        apply(self, in_place, |image| {
-            *image = result;
-            Ok(())
+    #[pyo3(signature = (clut))]
+    pub fn hald_clut<'py>(
+        slf: Bound<'py, Self>, clut: &Image
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_multiple_into(this, &HaldClut::new(), vec![clut.image.clone()])
         })
     }
 
@@ -1414,16 +1520,12 @@ impl Image {
     /// # Arguments
     /// - images: An image, or a list of images, to place after this one
     /// - direction: `JoinDirection.Horizontal` (default) or `JoinDirection.Vertical`
-    #[pyo3(signature = (images, direction = JoinDirection::Horizontal, in_place = false))]
-    pub fn append(
-        &mut self, images: Images<'_>, direction: JoinDirection, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let mut all = vec![self.image.clone()];
-        all.extend(images.cloned());
-        let result = exec_multiple(&Append::new(direction.to_append()), all)?;
-        apply(self, in_place, |image| {
-            *image = result;
-            Ok(())
+    #[pyo3(signature = (images, direction = JoinDirection::Horizontal))]
+    pub fn append<'py>(
+        slf: Bound<'py, Self>, images: Images<'_>, direction: JoinDirection
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_multiple_into(this, &Append::new(direction.to_append()), images.cloned())
         })
     }
 
@@ -1433,16 +1535,12 @@ impl Image {
     /// - images: An image, or a list of images, to place after this one
     /// - direction: `JoinDirection.Horizontal` (default) or `JoinDirection.Vertical`
     /// - offset: Pixels between images; negative values overlap them
-    #[pyo3(signature = (images, direction = JoinDirection::Horizontal, offset = 0, in_place = false))]
-    pub fn smush(
-        &mut self, images: Images<'_>, direction: JoinDirection, offset: i32, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        let mut all = vec![self.image.clone()];
-        all.extend(images.cloned());
-        let result = exec_multiple(&Smush::new(direction.to_smush(), offset), all)?;
-        apply(self, in_place, |image| {
-            *image = result;
-            Ok(())
+    #[pyo3(signature = (images, direction = JoinDirection::Horizontal, offset = 0))]
+    pub fn smush<'py>(
+        slf: Bound<'py, Self>, images: Images<'_>, direction: JoinDirection, offset: i32
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_multiple_into(this, &Smush::new(direction.to_smush(), offset), images.cloned())
         })
     }
 
@@ -1461,12 +1559,13 @@ impl Image {
     ///
     /// # Arguments
     /// - transform: E.g. `AffineTransform.rotation(30) @ AffineTransform.scale(2, 2)`
-    /// - in_place: Whether to perform the operation in-place or to clone and return a copy
-    #[pyo3(signature = (transform, in_place = false))]
-    pub fn transform(
-        &mut self, transform: AffineTransform, in_place: bool
-    ) -> PyResult<Option<Image>> {
-        exec_filter(self, transform.transform, in_place)
+    #[pyo3(signature = (transform))]
+    pub fn transform<'py>(
+        slf: Bound<'py, Self>, transform: AffineTransform
+    ) -> PyResult<Bound<'py, Self>> {
+        chain(slf, |this| {
+            exec_filter(this, transform.transform)
+        })
     }
 
     /// The format the image was decoded from, `ImageFormat.Unknown` if it wasn't

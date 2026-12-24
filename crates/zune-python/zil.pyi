@@ -1,10 +1,11 @@
 """Python bindings for zune-image.
 
-Every filter method returns a new `Image` by default, or modifies the image and
-returns `None` when called with `in_place=True`.
+Operations change the image they are called on and return it, so they chain:
+`image.auto_orient().resize(800, 800).save("small.jpg")`. Nothing is copied unless
+you ask: call `image.clone()` first to keep the original.
 """
 from os import PathLike
-from typing import Any, ClassVar, Literal, Optional, Sequence, final, overload
+from typing import Any, ClassVar, Optional, Sequence, final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -391,7 +392,9 @@ class AffineTransform:
 
 @final
 class Image:
-    """An image: one or more frames of planar pixels, with metadata."""
+    """An image: one or more frames of planar pixels, with metadata.
+
+    Operations change this image and return it. Use `clone()` to keep a copy."""
 
     @staticmethod
     def open(file: _Path, options: Optional[DecoderOptions] = None) -> Image:
@@ -420,6 +423,14 @@ class Image:
         """Encode the image in `format`."""
     def save(self, file: _Path, format: Optional[ImageFormat] = None, options: Optional[EncoderOptions] = None) -> None:
         """Encode and write the image; without `format` it is chosen from the extension."""
+    def clone(self) -> Image:
+        """A copy of the image, pixels and metadata included. Operations change the
+        image they're called on, so clone first to keep the original:
+        `small = image.clone().resize(800, 800)`."""
+    def copy(self) -> Image:
+        """The same as `clone()`."""
+    def __copy__(self) -> Image: ...
+    def __deepcopy__(self, memo: Any = None) -> Image: ...
     def dimensions(self) -> tuple[int, int]:
         """`(width, height)`"""
     def width(self) -> int: ...
@@ -472,361 +483,167 @@ class Image:
         """How many times an animation plays, 0 for forever, `None` if the file didn't say."""
     def set_loop_count(self, loop_count: Optional[int]) -> None: ...
 
-    @overload
-    def affine_transform(self, a: float, b: float, c: float, d: float, tx: float = 0.0, ty: float = 0.0, in_place: Literal[False] = False) -> Image:
+    def affine_transform(self, a: float, b: float, c: float, d: float, tx: float = 0.0, ty: float = 0.0) -> Image:
         """Map each point to `(a*x + b*y + tx, c*x + d*y + ty)`; the canvas grows to hold the result."""
-    @overload
-    def affine_transform(self, a: float, b: float, c: float, d: float, tx: float, ty: float, in_place: Literal[True]) -> None: ...
-    @overload
-    def affine_transform(self, a: float, b: float, c: float, d: float, tx: float = 0.0, ty: float = 0.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def append(self, images: Image | Sequence[Image], direction: JoinDirection = ..., in_place: Literal[False] = False) -> Image:
+    def append(self, images: Image | Sequence[Image], direction: JoinDirection = ...) -> Image:
         """Join this image and `images` side by side (or top to bottom)."""
-    @overload
-    def append(self, images: Image | Sequence[Image], direction: JoinDirection, in_place: Literal[True]) -> None: ...
-    @overload
-    def append(self, images: Image | Sequence[Image], direction: JoinDirection = ..., *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def auto_level(self, per_channel: bool = False, in_place: Literal[False] = False) -> Image:
+    def auto_level(self, per_channel: bool = False) -> Image:
         """Stretch the darkest value to black and the lightest to white; `per_channel` stretches each channel on its own."""
-    @overload
-    def auto_level(self, per_channel: bool, in_place: Literal[True]) -> None: ...
-    @overload
-    def auto_level(self, per_channel: bool = False, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def auto_orient(self, in_place: Literal[False] = False) -> Image:
+    def auto_orient(self) -> Image:
         """Rotate/flip according to the EXIF orientation; a no-op without EXIF data."""
-    @overload
-    def auto_orient(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def bilateral(self, d: int, sigma_color: float, sigma_space: float, in_place: Literal[False] = False) -> Image:
+    def bilateral(self, d: int, sigma_color: float, sigma_space: float) -> Image:
         """Edge-preserving smoothing (8 and 16 bit images)."""
-    @overload
-    def bilateral(self, d: int, sigma_color: float, sigma_space: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def bilateral_blur(self, width: int, height: Optional[int] = None, intensity_sigma: Optional[float] = None, spatial_sigma: Optional[float] = None, in_place: Literal[False] = False) -> Image:
+    def bilateral_blur(self, width: int, height: Optional[int] = None, intensity_sigma: Optional[float] = None, spatial_sigma: Optional[float] = None) -> Image:
         """Smooth flat areas and keep edges, by the brightness of whole pixels in a `width` x `height` window."""
-    @overload
-    def bilateral_blur(self, width: int, height: Optional[int] = None, intensity_sigma: Optional[float] = None, spatial_sigma: Optional[float] = None, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def blend(self, image: Image, src_alpha: float, in_place: Literal[False] = False) -> Image:
+    def blend(self, image: Image, src_alpha: float) -> Image:
         """`self = image * src_alpha + self * (1 - src_alpha)`. Both images must match in size, depth and colorspace."""
-    @overload
-    def blend(self, image: Image, src_alpha: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def box_blur(self, radius: int, in_place: Literal[False] = False) -> Image:
+    def box_blur(self, radius: int) -> Image:
         """Box blur."""
-    @overload
-    def box_blur(self, radius: int, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def brighten(self, value: float, in_place: Literal[False] = False) -> Image:
+    def brighten(self, value: float) -> Image:
         """Add `value` (-1.0 to 1.0, a fraction of the full range) to every sample."""
-    @overload
-    def brighten(self, value: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def chop(self, width: int, height: int, x: int, y: int, in_place: Literal[False] = False) -> Image:
+    def chop(self, width: int, height: int, x: int, y: int) -> Image:
         """Remove `width` columns from `x` and `height` rows from `y`."""
-    @overload
-    def chop(self, width: int, height: int, x: int, y: int, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def color_matrix(self, matrix: Sequence[Sequence[float]], in_place: Literal[False] = False) -> Image:
+    def color_matrix(self, matrix: Sequence[Sequence[float]]) -> Image:
         """Transform the colors with a 4x5 matrix (rows r, g, b, a) on samples normalized to 0.0-1.0."""
-    @overload
-    def color_matrix(self, matrix: Sequence[Sequence[float]], in_place: Literal[True]) -> None: ...
 
-    @overload
-    def color_transform(self, profile: ColorProfile, in_place: Literal[False] = False) -> Image:
+    def color_transform(self, profile: ColorProfile) -> Image:
         """Convert into a built-in color profile and embed it. The source is the embedded profile, or sRGB."""
-    @overload
-    def color_transform(self, profile: ColorProfile, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def composite(self, image: Image, method: CompositeMethod = ..., x: int = 0, y: int = 0, gravity: Optional[Gravity] = None, in_place: Literal[False] = False) -> Image:
+    def composite(self, image: Image, method: CompositeMethod = ..., x: int = 0, y: int = 0, gravity: Optional[Gravity] = None) -> Image:
         """Draw `image` on top of this one at `(x, y)`, or where `gravity` puts it. `image` is not copied."""
-    @overload
-    def composite(self, image: Image, method: CompositeMethod, x: int, y: int, gravity: Optional[Gravity], in_place: Literal[True]) -> None: ...
-    @overload
-    def composite(self, image: Image, method: CompositeMethod = ..., x: int = 0, y: int = 0, gravity: Optional[Gravity] = None, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def contrast(self, contrast: float, in_place: Literal[False] = False) -> Image:
+    def contrast(self, contrast: float) -> Image:
         """Change the contrast; -255.0 (flat grey) to 255.0, 0.0 leaves the image unchanged."""
-    @overload
-    def contrast(self, contrast: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def convert_colorspace(self, to: ColorSpace, in_place: Literal[False] = False) -> Image:
+    def convert_colorspace(self, to: ColorSpace) -> Image:
         """Convert to another colorspace."""
-    @overload
-    def convert_colorspace(self, to: ColorSpace, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def convert_depth(self, to: ImageDepth, in_place: Literal[False] = False) -> Image:
+    def convert_depth(self, to: ImageDepth) -> Image:
         """Convert to another bit depth."""
-    @overload
-    def convert_depth(self, to: ImageDepth, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def convolve(self, weights: Sequence[float] | Sequence[Sequence[float]] | NDArray[Any], scale: float = 1.0, in_place: Literal[False] = False) -> Image:
+    def convolve(self, weights: Sequence[float] | Sequence[Sequence[float]] | NDArray[Any], scale: float = 1.0) -> Image:
         """Convolve with a 3x3, 5x5 or 7x7 kernel, given flat or as rows; results are multiplied by `scale`."""
-    @overload
-    def convolve(self, weights: Sequence[float] | Sequence[Sequence[float]] | NDArray[Any], scale: float, in_place: Literal[True]) -> None: ...
-    @overload
-    def convolve(self, weights: Sequence[float] | Sequence[Sequence[float]] | NDArray[Any], scale: float = 1.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def crop(self, width: int, height: int, x: int, y: int, in_place: Literal[False] = False) -> Image:
+    def crop(self, width: int, height: int, x: int, y: int) -> Image:
         """Cut out `width x height` pixels starting at `(x, y)` from the top left."""
-    @overload
-    def crop(self, width: int, height: int, x: int, y: int, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def despeckle(self, in_place: Literal[False] = False) -> Image:
+    def despeckle(self) -> Image:
         """Reduce speckle noise while keeping edges."""
-    @overload
-    def despeckle(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def edge(self, radius: float = 1.0, in_place: Literal[False] = False) -> Image:
+    def edge(self, radius: float = 1.0) -> Image:
         """Find edges; flat areas become black."""
-    @overload
-    def edge(self, radius: float, in_place: Literal[True]) -> None: ...
-    @overload
-    def edge(self, radius: float = 1.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def emboss(self, radius: float = 1.0, sigma: float = 1.0, in_place: Literal[False] = False) -> Image:
+    def emboss(self, radius: float = 1.0, sigma: float = 1.0) -> Image:
         """Make the image look raised."""
-    @overload
-    def emboss(self, radius: float, sigma: float, in_place: Literal[True]) -> None: ...
-    @overload
-    def emboss(self, radius: float = 1.0, sigma: float = 1.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def equalize(self, per_channel: bool = False, in_place: Literal[False] = False) -> Image:
+    def equalize(self, per_channel: bool = False) -> Image:
         """Histogram equalization, of the brightness or of each channel on its own."""
-    @overload
-    def equalize(self, per_channel: bool, in_place: Literal[True]) -> None: ...
-    @overload
-    def equalize(self, per_channel: bool = False, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def exposure(self, exposure: float, black_point: float = 0.0, in_place: Literal[False] = False) -> Image:
+    def exposure(self, exposure: float, black_point: float = 0.0) -> Image:
         """`(sample - black_point) * exposure`; `exposure=1.0` leaves the image unchanged."""
-    @overload
-    def exposure(self, exposure: float, black_point: float, in_place: Literal[True]) -> None: ...
-    @overload
-    def exposure(self, exposure: float, black_point: float = 0.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def flip(self, direction: FlipDirection, in_place: Literal[False] = False) -> Image:
+    def flip(self, direction: FlipDirection) -> Image:
         """Flip horizontally, vertically, or both (`FlipDirection.Rotate180`)."""
-    @overload
-    def flip(self, direction: FlipDirection, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def fx(self, expression: str, in_place: Literal[False] = False) -> Image:
+    def fx(self, expression: str) -> Image:
         """Apply a math expression to every sample, e.g. `"val * 0.5"` or `"r: r * 1.5"` (samples are 0.0-1.0)."""
-    @overload
-    def fx(self, expression: str, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def gamma(self, gamma: float, in_place: Literal[False] = False) -> Image:
+    def gamma(self, gamma: float) -> Image:
         """Gamma correction."""
-    @overload
-    def gamma(self, gamma: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def gaussian_blur(self, sigma: float, in_place: Literal[False] = False) -> Image:
+    def gaussian_blur(self, sigma: float) -> Image:
         """Gaussian blur; a sigma of 0 or less does nothing."""
-    @overload
-    def gaussian_blur(self, sigma: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def hald_clut(self, clut: Image, in_place: Literal[False] = False) -> Image:
+    def hald_clut(self, clut: Image) -> Image:
         """Recolor with a Hald color lookup table image."""
-    @overload
-    def hald_clut(self, clut: Image, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def horizontal_flip(self, in_place: Literal[False] = False) -> Image:
+    def horizontal_flip(self) -> Image:
         """Mirror left to right."""
-    @overload
-    def horizontal_flip(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def hsl_adjust(self, hue: float, saturation: float, lightness: float, in_place: Literal[False] = False) -> Image:
+    def hsl_adjust(self, hue: float, saturation: float, lightness: float) -> Image:
         """Rotate hue (degrees) and scale saturation and lightness."""
-    @overload
-    def hsl_adjust(self, hue: float, saturation: float, lightness: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def icc_transform(self, icc: bytes, in_place: Literal[False] = False) -> Image:
+    def icc_transform(self, icc: bytes) -> Image:
         """Convert into the ICC profile `icc` and embed it. The source is the embedded profile, or sRGB."""
-    @overload
-    def icc_transform(self, icc: bytes, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def invert(self, in_place: Literal[False] = False) -> Image:
+    def invert(self) -> Image:
         """Invert the colour channels."""
-    @overload
-    def invert(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def level(self, black: float, white: float, gamma: float = 1.0, inverse: bool = False, in_place: Literal[False] = False) -> Image:
+    def level(self, black: float, white: float, gamma: float = 1.0, inverse: bool = False) -> Image:
         """Make `black` black and `white` white (fractions); `inverse` does the opposite."""
-    @overload
-    def level(self, black: float, white: float, gamma: float = 1.0, inverse: bool = False, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def median_filter(self, radius: int, in_place: Literal[False] = False) -> Image:
+    def median_filter(self, radius: int) -> Image:
         """Median filter (8 and 16 bit images)."""
-    @overload
-    def median_filter(self, radius: int, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def mirror(self, mode: MirrorMode, in_place: Literal[False] = False) -> Image:
+    def mirror(self, mode: MirrorMode) -> Image:
         """Reflect one half of the image onto the other; `mode` is the half kept."""
-    @overload
-    def mirror(self, mode: MirrorMode, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def pad(self, left: int, top: int, right: Optional[int] = None, bottom: Optional[int] = None, method: PadMethod = ..., fill: _Fill = 0.0, in_place: Literal[False] = False) -> Image:
+    def pad(self, left: int, top: int, right: Optional[int] = None, bottom: Optional[int] = None, method: PadMethod = ..., fill: _Fill = 0.0) -> Image:
         """Add a border; `right` and `bottom` default to `left` and `top`. `fill` is a normalized value or (r, g, b[, a]) tuple."""
-    @overload
-    def pad(self, left: int, top: int, right: Optional[int], bottom: Optional[int], method: PadMethod, fill: _Fill, in_place: Literal[True]) -> None: ...
-    @overload
-    def pad(self, left: int, top: int, right: Optional[int] = None, bottom: Optional[int] = None, method: PadMethod = ..., fill: _Fill = 0.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def premultiply_alpha(self, in_place: Literal[False] = False) -> Image:
+    def premultiply_alpha(self) -> Image:
         """Multiply the color channels by alpha; a no-op without alpha."""
-    @overload
-    def premultiply_alpha(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def resize(self, new_width: Optional[int] = None, new_height: Optional[int] = None, method: ResizeMethod = ..., in_place: Literal[False] = False, *, fit: ResizeFit = ...) -> Image:
+    def resize(self, new_width: Optional[int] = None, new_height: Optional[int] = None, method: ResizeMethod = ..., *, fit: ResizeFit = ...) -> Image:
         """Resize, with `ResizeMethod.Lanczos3` by default. `fit` says how the image fits `new_width x new_height`; give only one side to keep the aspect ratio. With `ResizeFit.Area`, `new_width` is the number of pixels."""
-    @overload
-    def resize(self, new_width: Optional[int], new_height: Optional[int], method: ResizeMethod, in_place: Literal[True], *, fit: ResizeFit = ...) -> None: ...
-    @overload
-    def resize(self, new_width: Optional[int] = None, new_height: Optional[int] = None, method: ResizeMethod = ..., *, in_place: Literal[True], fit: ResizeFit = ...) -> None: ...
 
-    @overload
-    def roll(self, x: int, y: int, in_place: Literal[False] = False) -> Image:
+    def roll(self, x: int, y: int) -> Image:
         """Move the image `x` right and `y` down, wrapping around."""
-    @overload
-    def roll(self, x: int, y: int, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def rotate(self, angle: float, background: Optional[_Fill] = None, in_place: Literal[False] = False) -> Image:
+    def rotate(self, angle: float, background: Optional[_Fill] = None) -> Image:
         """Rotate clockwise by `angle` degrees; the canvas grows. `background` fills the uncovered corners."""
-    @overload
-    def rotate(self, angle: float, background: Optional[_Fill], in_place: Literal[True]) -> None: ...
-    @overload
-    def rotate(self, angle: float, background: Optional[_Fill] = None, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def scharr(self, in_place: Literal[False] = False) -> Image:
+    def scharr(self) -> Image:
         """Scharr edge detection."""
-    @overload
-    def scharr(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def sharpen(self, sigma: float, threshold: int = 0, percentage: int = 100, in_place: Literal[False] = False) -> Image:
+    def sharpen(self, sigma: float, threshold: int = 0, percentage: int = 100) -> Image:
         """Unsharp mask."""
-    @overload
-    def sharpen(self, sigma: float, threshold: int, percentage: int, in_place: Literal[True]) -> None: ...
-    @overload
-    def sharpen(self, sigma: float, threshold: int = 0, percentage: int = 100, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def smush(self, images: Image | Sequence[Image], direction: JoinDirection = ..., offset: int = 0, in_place: Literal[False] = False) -> Image:
+    def smush(self, images: Image | Sequence[Image], direction: JoinDirection = ..., offset: int = 0) -> Image:
         """Like `append`, with `offset` pixels between images (negative values overlap them)."""
-    @overload
-    def smush(self, images: Image | Sequence[Image], direction: JoinDirection, offset: int, in_place: Literal[True]) -> None: ...
-    @overload
-    def smush(self, images: Image | Sequence[Image], direction: JoinDirection = ..., offset: int = 0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def sobel(self, in_place: Literal[False] = False) -> Image:
+    def sobel(self) -> Image:
         """Sobel edge detection."""
-    @overload
-    def sobel(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def spatial(self, radius: int, operation: SpatialOperation, in_place: Literal[False] = False) -> Image:
+    def spatial(self, radius: int, operation: SpatialOperation) -> Image:
         """Replace each pixel with a statistic of its `(2 * radius + 1)` square neighbourhood."""
-    @overload
-    def spatial(self, radius: int, operation: SpatialOperation, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def splice(self, width: int, height: int, x: int, y: int, fill: _Fill = 1.0, in_place: Literal[False] = False) -> Image:
+    def splice(self, width: int, height: int, x: int, y: int, fill: _Fill = 1.0) -> Image:
         """Insert `width` columns at `x` and `height` rows at `y` of `fill`, white by default."""
-    @overload
-    def splice(self, width: int, height: int, x: int, y: int, fill: _Fill = 1.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def stretch_contrast(self, lower: float, upper: float, in_place: Literal[False] = False) -> Image:
+    def stretch_contrast(self, lower: float, upper: float) -> Image:
         """Map `lower..upper` to the full range. Values are in the image's own sample range (0-255, 0-65535 or 0.0-1.0)."""
-    @overload
-    def stretch_contrast(self, lower: float, upper: float, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def threshold(self, value: float, method: ImageThresholdType = ..., in_place: Literal[False] = False) -> Image:
+    def threshold(self, value: float, method: ImageThresholdType = ...) -> Image:
         """Threshold each channel against `value`."""
-    @overload
-    def threshold(self, value: float, method: ImageThresholdType, in_place: Literal[True]) -> None: ...
-    @overload
-    def threshold(self, value: float, method: ImageThresholdType = ..., *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def transfer_curve(self, function: TransferFunction, direction: TransferDirection, in_place: Literal[False] = False) -> Image:
+    def transfer_curve(self, function: TransferFunction, direction: TransferDirection) -> Image:
         """Convert between gamma-encoded and linear-light samples."""
-    @overload
-    def transfer_curve(self, function: TransferFunction, direction: TransferDirection, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def transform(self, transform: AffineTransform, in_place: Literal[False] = False) -> Image:
+    def transform(self, transform: AffineTransform) -> Image:
         """Transform with an `AffineTransform`; the canvas grows to hold the result."""
-    @overload
-    def transform(self, transform: AffineTransform, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def transpose(self, in_place: Literal[False] = False) -> Image:
+    def transpose(self) -> Image:
         """Swap rows and columns."""
-    @overload
-    def transpose(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def trim(self, fuzz: float = 0.0, in_place: Literal[False] = False) -> Image:
+    def trim(self, fuzz: float = 0.0) -> Image:
         """Cut away a border matching the corner color; `fuzz` (0.0-1.0) is the tolerance."""
-    @overload
-    def trim(self, fuzz: float, in_place: Literal[True]) -> None: ...
-    @overload
-    def trim(self, fuzz: float = 0.0, *, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def unpremultiply_alpha(self, in_place: Literal[False] = False) -> Image:
+    def unpremultiply_alpha(self) -> Image:
         """Divide the color channels by alpha; a no-op without alpha."""
-    @overload
-    def unpremultiply_alpha(self, in_place: Literal[True]) -> None: ...
 
-    @overload
-    def vertical_flip(self, in_place: Literal[False] = False) -> Image:
+    def vertical_flip(self) -> Image:
         """Mirror top to bottom."""
-    @overload
-    def vertical_flip(self, in_place: Literal[True]) -> None: ...
 
 
 def imread(file: _Path) -> _Array:
