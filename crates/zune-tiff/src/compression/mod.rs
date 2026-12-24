@@ -8,6 +8,7 @@
 //! Decompressing strips and tiles
 
 use zune_core::log::warn;
+use zune_inflate::errors::{DecodeErrorStatus, InflateDecodeErrors};
 use zune_inflate::{DecodeStatus, StreamingDecoder};
 
 use crate::enums::Compression;
@@ -93,7 +94,9 @@ impl Decompressor {
                 .get_or_insert_with(lzw::LzwDecoder::new)
                 .decode(data, out),
             Compression::PackBits => packbits::decode(data, out),
-            Compression::Deflate | Compression::OldDeflate => inflate(data, out),
+            Compression::Deflate | Compression::OldDeflate => {
+                inflate(data, out, image.confirm_checksum)
+            }
             Compression::CcittRle
             | Compression::CcittRleW
             | Compression::Fax3
@@ -110,30 +113,32 @@ impl Decompressor {
     }
 }
 
-fn inflate(data: &[u8], out: &mut [u8]) -> (usize, Stop) {
-    // zlib data starts with two bytes that are a multiple of 31, some writers
-    // leave them out
-    let data = match data {
-        [a, b, rest @ ..] if a & 15 == 8 && (usize::from(*a) << 8 | usize::from(*b)) % 31 == 0 => {
-            rest
+fn inflate(data: &[u8], out: &mut [u8], confirm_checksum: bool) -> (usize, Stop) {
+    // zlib data starts with two bytes that are a multiple of 31 and ends with a
+    // checksum, which the decoder compares if asked to. Some writers leave both
+    // out
+    let mut decoder = match data {
+        [a, b, ..] if a & 15 == 8 && (usize::from(*a) << 8 | usize::from(*b)) % 31 == 0 => {
+            StreamingDecoder::new_zlib(confirm_checksum)
         }
-        _ => data,
+        _ => StreamingDecoder::new(),
     };
-    let mut decoder = StreamingDecoder::new();
     decoder.set_limit(out.len());
     let status = decoder.decode_chunk(data, true, out);
     let written = decoder.current_dest_offset().min(out.len());
-    let stop = if written == out.len() {
-        Stop::Full
-    } else {
-        match status {
-            DecodeStatus::Finished => Stop::EndOfData,
-            DecodeStatus::Error(e) => {
-                warn!("{e:?}");
-                Stop::Corrupt("invalid deflate data")
-            }
-            _ => Stop::Corrupt("invalid deflate data"),
+    let stop = match status {
+        // only data that was decoded to its end is compared
+        DecodeStatus::Error(InflateDecodeErrors {
+            error: DecodeErrorStatus::MismatchedAdler(..),
+            ..
+        }) => Stop::Corrupt("the checksum of deflate data does not match"),
+        _ if written == out.len() => Stop::Full,
+        DecodeStatus::Finished => Stop::EndOfData,
+        DecodeStatus::Error(e) => {
+            warn!("{e:?}");
+            Stop::Corrupt("invalid deflate data")
         }
+        _ => Stop::Corrupt("invalid deflate data"),
     };
     (written, stop)
 }
