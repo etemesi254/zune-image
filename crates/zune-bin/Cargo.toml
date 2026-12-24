@@ -1,6 +1,6 @@
 [package]
 name = "zune-bin"
-version = "0.5.4"
+version = "0.5.5"
 rust-version = "1.87.0"
 edition = "2021"
 repository = "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-bin"
