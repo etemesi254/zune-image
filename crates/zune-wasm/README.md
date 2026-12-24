@@ -103,7 +103,8 @@ npm run build:bundler-threads  # webpack, Vite, Parcel: pkg-bundler-threads
 ```
 
 Each runs `rustup run nightly wasm-pack build --target web` with
-`--features threads-no-bundler` (or `threads`), `-Z build-std=panic_abort,std`,
+ `--features threads-no-bundler` (or `threads`), the standard library rebuilt with
+`CARGO_UNSTABLE_BUILD_STD=panic_abort,std` (cargo's `-Z build-std`),
 and `RUSTFLAGS` with `+atomics,+bulk-memory` and the linker flags for shared
 memory (`--shared-memory`, `--import-memory`, `--max-memory` and the TLS
 exports); see `package.json` for the full command. Rust no longer turns on
