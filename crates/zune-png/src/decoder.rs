@@ -278,10 +278,11 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
     }
     /// Return the depth of the image
     ///
-    /// Bit depths less than 8 will be returned as [`BitDepth::Eight`](zune_core::bit_depth::BitDepth::Eight)
+    /// Bit depths less than 8 will be returned as [`BitDepth::Eight`](zune_core::bit_depth::BitDepth::Eight),
+    /// and so will 16 when [`DecoderOptions::png_set_strip_to_8bit`] is set
     ///
     /// # Returns
-    /// - `Some(depth)`:  The bit depth of the image.
+    /// - `Some(depth)`:  The bit depth of the decoded samples.
     /// - `None`: The header wasn't decoded hence the depth wasn't discovered.
     pub const fn depth(&self) -> Option<BitDepth> {
         if !self.seen_hdr {
@@ -289,6 +290,7 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
         }
         match self.png_info.depth {
             1 | 2 | 4 | 8 => Some(BitDepth::Eight),
+            16 if self.options.png_get_strip_to_8bit() => Some(BitDepth::Eight),
             16 => Some(BitDepth::Sixteen),
             _ => unreachable!(),
         }
