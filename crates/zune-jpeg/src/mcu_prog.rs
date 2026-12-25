@@ -2835,13 +2835,17 @@ mod tests {
                                     assert!(block[1..].iter().all(|&coefficient| coefficient == 0));
                                 }
                             }
-                            let mut scaled = JpegDecoder::new_with_options(
-                                ZCursor::new(&data), options.jpeg_set_scale(crate::JpegScale::Half)
-                            );
-                            scaled.decode_headers().unwrap();
-                            let mut reduced = vec![0; scaled.output_buffer_size().unwrap()];
-                            scaled.decode_into(&mut reduced).unwrap();
-                            assert_eq!(scaled.buffered_output_rows(), Some(expected_rows));
+                            #[cfg(feature = "scaled")]
+                            {
+                                let mut scaled = JpegDecoder::new_with_options(
+                                    ZCursor::new(&data),
+                                    options.jpeg_set_scale(crate::JpegScale::Half)
+                                );
+                                scaled.decode_headers().unwrap();
+                                let mut reduced = vec![0; scaled.output_buffer_size().unwrap()];
+                                scaled.decode_into(&mut reduced).unwrap();
+                                assert_eq!(scaled.buffered_output_rows(), Some(expected_rows));
+                            }
                         }
                     }
                 }
@@ -3029,18 +3033,22 @@ mod tests {
                 Some(if eoi { 113 } else { 80 })
             );
 
-            let options = DecoderOptions::default().set_strict_mode(false);
-            let mut scaled = JpegDecoder::new_with_options(
-                ZCursor::new(&data), options.jpeg_set_scale(crate::JpegScale::Half)
-            );
-            scaled.decode_headers().unwrap();
-            let mut reduced = vec![0; scaled.output_buffer_size().unwrap()];
-            scaled.decode_into(&mut reduced).unwrap();
-            assert_eq!(scaled.output_dimensions(), Some((4, 57)));
-            assert_eq!(
-                scaled.buffered_output_rows(),
-                Some(if eoi { 113 } else { 80 })
-            );
+            #[cfg(feature = "scaled")]
+            {
+                let options = DecoderOptions::default().set_strict_mode(false);
+                let mut scaled = JpegDecoder::new_with_options(
+                    ZCursor::new(&data),
+                    options.jpeg_set_scale(crate::JpegScale::Half)
+                );
+                scaled.decode_headers().unwrap();
+                let mut reduced = vec![0; scaled.output_buffer_size().unwrap()];
+                scaled.decode_into(&mut reduced).unwrap();
+                assert_eq!(scaled.output_dimensions(), Some((4, 57)));
+                assert_eq!(
+                    scaled.buffered_output_rows(),
+                    Some(if eoi { 113 } else { 80 })
+                );
+            }
         }
     }
 

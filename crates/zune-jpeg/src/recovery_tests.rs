@@ -14,8 +14,11 @@ use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 
-use crate::{JpegDecoder, JpegScale, RawImcuRowStatus};
+#[cfg(feature = "scaled")]
+use crate::JpegScale;
+use crate::{JpegDecoder, RawImcuRowStatus};
 
+#[cfg(feature = "scaled")]
 const SCALES: [JpegScale; 7] = [
     JpegScale::Half,
     JpegScale::Quarter,
@@ -108,6 +111,7 @@ fn options(strict: bool) -> DecoderOptions {
         .jpeg_set_out_colorspace(ColorSpace::RGB)
 }
 
+#[cfg(feature = "scaled")]
 #[test]
 fn scaled_sampled_subset_scan_keeps_each_luma_block() {
     let mut data = frame(16, 16, &[(1, 0x22), (2, 0x11), (3, 0x11)]);
@@ -176,6 +180,7 @@ fn scaled_sampled_subset_scan_keeps_each_luma_block() {
     }
 }
 
+#[cfg(feature = "scaled")]
 fn sampled_scan_jpeg(width: u16, height: u16, sampling: [u8; 3], scans: &[&[u8]]) -> Vec<u8> {
     let components = [(1, sampling[0]), (2, sampling[1]), (3, sampling[2])];
     let mut data = frame(width, height, &components);
@@ -226,6 +231,7 @@ fn sampled_scan_jpeg(width: u16, height: u16, sampling: [u8; 3], scans: &[&[u8]]
     data
 }
 
+#[cfg(feature = "scaled")]
 #[test]
 fn scaled_sampled_scans_match_separate_component_scans() {
     for sampling in [
@@ -761,6 +767,7 @@ mod growing {
         }
     }
 
+    #[cfg(feature = "scaled")]
     #[test]
     fn scaled_sampled_subset_scan_retries_without_publishing_partial_pixels() {
         for sampling in [[0x21, 0x11, 0x11], [0x12, 0x11, 0x11], [0x22, 0x11, 0x11]] {
