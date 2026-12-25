@@ -69,14 +69,17 @@ where
 
 pub fn fill_row_ga16<T>(pixels: &[u8], oxs: usize, luma: &mut [T], alpha: &mut [T])
 where
-    T: From<i16>
+    T: TryFrom<u16>
 {
     for ((rg, lm), am) in pixels.chunks_exact(4).zip(luma).zip(alpha).take(oxs) {
-        let luma_bits = i16::from_ne_bytes([rg[0], rg[1]]);
-        let alpha_bits = i16::from_ne_bytes([rg[2], rg[3]]);
-
-        *lm = T::from(luma_bits);
-        *am = T::from(alpha_bits);
+        let luma_bits = u16::from_ne_bytes([rg[0], rg[1]]);
+        let alpha_bits = u16::from_ne_bytes([rg[2], rg[3]]);
+        if let (Ok(l), Ok(a)) = (T::try_from(luma_bits), T::try_from(alpha_bits)) {
+            *lm = l;
+            *am = a;
+        } else {
+            debug_assert!(false, "Conversion failed")
+        }
     }
 }
 

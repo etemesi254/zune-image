@@ -1910,6 +1910,19 @@ mod tests {
             );
         }
     }
+
+    /// Grey and alpha samples of 16 bits keep their value from 32768
+    /// up: they are not read as negative numbers.
+    #[test]
+    fn grey_alpha_samples_of_16_bits_keep_their_value() {
+        let samples = [40000_u16, 65535, 32768, 32767];
+        let pixels: Vec<u8> = samples.iter().flat_map(|s| s.to_ne_bytes()).collect();
+        let mut luma = [0_i32; 2];
+        let mut alpha = [0_i32; 2];
+        fill_row_ga16::<i32>(&pixels, 2, &mut luma, &mut alpha);
+        assert_eq!(luma, [40000, 32768]);
+        assert_eq!(alpha, [65535, 32767]);
+    }
 }
 
 // #[test]
