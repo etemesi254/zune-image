@@ -385,7 +385,7 @@ where
             scanline[0] = 2;
             scanline[3] = i;
 
-            return self.decompress(&mut scanline[4..], len as i32 - 1, 0);
+            return self.decompress(scanline, len as i32 - 1, 4);
         }
 
         for i in 0..4 {
@@ -444,21 +444,22 @@ where
                 && scanline[scanline_offset + 1] == 1
                 && scanline[scanline_offset + 2] == 1
             {
-                let run = scanline[scanline_offset + 3];
-
-                let mut i = i32::from(run) << shift;
-
-                while width > 0 && scanline_offset > 4 && i > 0 {
-                    scanline.copy_within(scanline_offset - 4..scanline_offset, 4);
+                // i64: a count shifted by 24 does not fit in i32
+                let run = i64::from(scanline[scanline_offset + 3]) << shift;
+                // A zero count is skipped, as in Radiance. A count above zero has no pixel to repeat.
+                if scanline_offset < 4 && run > 0 {
+                    return Err(HdrDecodeErrors::Generic(
+                        "Old-style RLE run marker has no previous pixel",
+                    ));
+                }
+                let repeat_count = run.min(i64::from(width)) as i32;
+                for _ in 0..repeat_count {
+                    scanline.copy_within(scanline_offset - 4..scanline_offset, scanline_offset);
                     scanline_offset += 4;
-                    i -= 1;
-                    width -= 4;
                 }
-                shift += 8;
-
-                if shift > 16 {
-                    break;
-                }
+                width -= repeat_count;
+                // each marker in a row counts 8 bits higher. The limit only keeps the shift valid
+                shift = (shift + 8).min(24);
             } else {
                 scanline_offset += 4;
                 width -= 1;
