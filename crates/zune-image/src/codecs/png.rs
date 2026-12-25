@@ -549,6 +549,7 @@ mod tests {
     use crate::prelude::*;
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::{ColorCharacteristics, ColorSpace};
+    use zune_core::options::DecoderOptions;
     use zune_png::PngDecoder;
 
     use crate::codecs::png::PngEncoder;
@@ -703,6 +704,41 @@ mod tests {
         let decoded = decode_png(&encode_png(&image));
         assert_eq!(decoded.metadata().loop_count(), Some(3));
         assert_same_animation(&image, &decoded);
+    }
+
+    /// 16 bit images and animations stripped to 8 bits are 8 bit images, with the high byte
+    /// of each sample
+    #[test]
+    fn sixteen_bit_images_strip_to_eight_bits() {
+        let (w, h) = (5, 7);
+        let options = DecoderOptions::default().png_set_strip_to_8bit(true);
+        for colorspace in [
+            ColorSpace::Luma,
+            ColorSpace::LumaA,
+            ColorSpace::RGB,
+            ColorSpace::RGBA,
+        ] {
+            let samples = w * h * colorspace.num_components();
+            for frames in [1, 3] {
+                let pixels: Vec<Vec<u16>> = (0..frames)
+                    .map(|f| (0..samples).map(|i| ((i + f) * 2477) as u16 | 0xFF).collect())
+                    .collect();
+                let frames = pixels
+                    .iter()
+                    .map(|pixels| Frame::from_u16(pixels, colorspace, 1, 10))
+                    .collect();
+                let image = Image::new_frames(frames, BitDepth::Sixteen, w, h, colorspace);
+                let png = encode_png(&image);
+
+                let stripped = Image::read(ZCursor::new(&png), options).unwrap();
+                assert_eq!(stripped.depth(), BitDepth::Eight);
+                let expected: Vec<Vec<u8>> = pixels
+                    .iter()
+                    .map(|pixels| pixels.iter().map(|x| (x >> 8) as u8).collect())
+                    .collect();
+                assert_eq!(stripped.flatten_to_u8(), expected, "{colorspace:?}");
+            }
+        }
     }
 
     /// Opaque changes over a partly transparent background: frames are written
