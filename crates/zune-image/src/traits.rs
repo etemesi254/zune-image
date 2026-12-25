@@ -491,12 +491,17 @@ pub trait EncoderTrait {
     /// Returns the default colorspace to use when the image
     /// contains a different colorspace
     ///
-    /// Default is RGB
+    /// Default is RGB, or RGBA if the image has an alpha channel and the
+    /// encoder supports RGBA
     ///
     /// # Arguments
     /// - colorspace: The colorspace the image is currently in
-    fn default_colorspace(&self, _: ColorSpace) -> ColorSpace {
-        ColorSpace::RGB
+    fn default_colorspace(&self, colorspace: ColorSpace) -> ColorSpace {
+        if colorspace.has_alpha() && self.supported_colorspaces().contains(&ColorSpace::RGBA) {
+            ColorSpace::RGBA
+        } else {
+            ColorSpace::RGB
+        }
     }
 
     /// Set encoder options for this encoder
