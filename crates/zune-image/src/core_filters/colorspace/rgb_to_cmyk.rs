@@ -83,7 +83,8 @@ fn rgb_to_cmyk_inner_f32(r: f32, g: f32, b: f32) -> [f32; 4] {
     let ytmp = 1.0 - b.clamp(0., 1.);
 
     let ktmp = ctmp.min(mtmp).min(ytmp);
-    let kmtp_inv = 1.0 / (1.0 - ktmp);
+    // black has no color to scale, dividing by zero would make it NaN
+    let kmtp_inv = if ktmp < 1.0 { 1.0 / (1.0 - ktmp) } else { 0.0 };
 
     let c = (ctmp - ktmp) * kmtp_inv;
     let m = (mtmp - ktmp) * kmtp_inv;

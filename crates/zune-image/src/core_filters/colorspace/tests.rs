@@ -107,6 +107,25 @@ fn zero_is_no_ink_at_every_depth() {
     }
 }
 
+#[test]
+fn black_is_only_black_ink_at_every_depth() {
+    for (depth, full) in [
+        (BitDepth::Eight, 255.0),
+        (BitDepth::Sixteen, 65535.0),
+        (BitDepth::Float32, 1.0)
+    ] {
+        let mut image = Image::fill(0_u8, ColorSpace::RGB, 1, 1);
+        image.convert_depth(depth).unwrap();
+        image.convert_color(ColorSpace::CMYK).unwrap();
+        let inks: Vec<f32> = match depth {
+            BitDepth::Eight => image.flatten_frames::<u8>()[0].iter().map(|x| f32::from(*x)).collect(),
+            BitDepth::Sixteen => image.flatten_frames::<u16>()[0].iter().map(|x| f32::from(*x)).collect(),
+            _ => image.flatten_frames::<f32>().remove(0)
+        };
+        assert_eq!(inks, [0.0, 0.0, 0.0, full], "{depth:?}");
+    }
+}
+
 /// JPEG, JPEG XL and PSD files have 0 for full ink, TIFF files for no ink. Images have one
 /// meaning for it, so converting or saving them must not turn the colors around
 #[test]
