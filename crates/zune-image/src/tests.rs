@@ -135,6 +135,41 @@ fn encode_with_options_matches_write_to_vec_with_options() {
     assert_eq!(sink, vec);
 }
 
+/// BGRA and ARGB are converted before encoding, which must keep the alpha channel
+#[test]
+fn alpha_is_kept_whatever_the_channel_order() {
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+
+    use crate::image::Image;
+
+    let pixels = [
+        10_u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
+    ];
+    for order in [ColorSpace::BGRA, ColorSpace::ARGB] {
+        let mut image = Image::from_u8(&pixels, 2, 2, ColorSpace::RGBA);
+        image.convert_color(order).unwrap();
+        for format in [
+            ImageFormat::PNG,
+            ImageFormat::WEBP,
+            ImageFormat::JPEG_XL,
+            ImageFormat::PPM,
+        ] {
+            let data = image.write_to_vec(format).unwrap();
+            let mut decoded = Image::read(ZCursor::new(data), DecoderOptions::default()).unwrap();
+            decoded.convert_depth(BitDepth::Eight).unwrap();
+            assert_eq!(
+                decoded.colorspace(),
+                ColorSpace::RGBA,
+                "{order:?} {format:?}"
+            );
+            assert_eq!(decoded.flatten_to_u8()[0], pixels, "{order:?} {format:?}");
+        }
+    }
+}
+
 mod registered_decoders {
     use crate::prelude::*;
     use zune_core::bytestream::ZCursor;
