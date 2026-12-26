@@ -5,6 +5,8 @@
 //! An animated WebP decodes to an image with one frame per animation frame,
 //! each fully composited, with its delay in milliseconds. The encoder writes
 //! the first frame only.
+//!
+//! EXIF fields and the ICC profile are read and written.
 #![cfg(feature = "webp")]
 
 use crate::prelude::*;
@@ -15,6 +17,7 @@ use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait};
 use zune_core::colorspace::ColorSpace;
 use zune_core::log::{trace, warn};
+use zune_core::options::EncoderOptions;
 
 use crate::codecs::{create_options_for_encoder, ImageFormat};
 use crate::errors::{ImageErrors, ImgEncodeErrors};
@@ -22,6 +25,10 @@ use crate::frame::Frame;
 use crate::image::Image;
 use crate::metadata::{AlphaState, ImageMetadata};
 use crate::traits::{DecodeInto, DecoderTrait, EncoderTrait};
+
+/// The largest ICC profile or EXIF chunk that is read, 16 MiB. The profile in a
+/// JPEG can't be larger than that either.
+const MAX_METADATA_SIZE: usize = 1 << 24;
 
 /// WebP decoder, used through [`DecoderTrait`]
 pub struct ZuneWebpDecoder<T: BufRead + Seek> {
@@ -36,6 +43,30 @@ impl<T: BufRead + Seek> ZuneWebpDecoder<T> {
         let decoder = image_webp::WebPDecoder::new(r)
             .map_err(|e| ImageErrors::ImageDecodeErrors(e.to_string()))?;
         Ok(ZuneWebpDecoder { inner: decoder })
+    }
+
+    /// Read the ICC profile and the EXIF fields into `metadata`. The image is
+    /// usable without them, so those that can't be read or are larger than
+    /// [`MAX_METADATA_SIZE`] are left out.
+    fn read_profiles(&mut self, metadata: &mut ImageMetadata) {
+        // don't allocate what a corrupt chunk size asks for
+        self.inner.set_memory_limit(MAX_METADATA_SIZE);
+        match self.inner.icc_profile() {
+            Ok(Some(icc)) => metadata.set_icc_chunk(icc),
+            Ok(None) => {}
+            Err(e) => warn!("Could not read the ICC profile: {}", e)
+        }
+        #[cfg(feature = "metadata")]
+        match self.inner.exif_metadata() {
+            Ok(Some(exif)) => {
+                // some writers keep the header that EXIF data has in a JPEG
+                let exif = exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif);
+                metadata.parse_raw_exif(exif);
+            }
+            Ok(None) => {}
+            Err(e) => warn!("Could not read the EXIF data: {}", e)
+        }
+        self.inner.set_memory_limit(usize::MAX);
     }
 }
 impl<T: BufRead + Seek> DecoderTrait for ZuneWebpDecoder<T> {
@@ -104,7 +135,7 @@ impl<T: BufRead + Seek> DecoderTrait for ZuneWebpDecoder<T> {
     }
     fn read_headers(&mut self) -> Result<Option<ImageMetadata>, ImageErrors> {
         let (w, h) = self.dimensions().expect("Failed to determine dimensions");
-        Ok(Some(ImageMetadata {
+        let mut metadata = ImageMetadata {
             width: w,
             height: h,
             colorspace: self.out_colorspace(),
@@ -116,24 +147,42 @@ impl<T: BufRead + Seek> DecoderTrait for ZuneWebpDecoder<T> {
                 LoopCount::Times(times) => u32::from(times.get())
             }),
             ..ImageMetadata::default()
-        }))
+        };
+        self.read_profiles(&mut metadata);
+        Ok(Some(metadata))
     }
 }
 
 /// Lossless WebP encoder, used through [`EncoderTrait`] or
 /// [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
-pub struct ZuneWebpImageEncoder {}
-impl Default for ZuneWebpImageEncoder {
-    fn default() -> Self {
-        Self::new()
-    }
+///
+/// Writes the EXIF fields and the ICC profile, unless
+/// [`EncoderOptions::strip_metadata`] is set.
+#[derive(Default)]
+pub struct ZuneWebpImageEncoder {
+    options: Option<EncoderOptions>
 }
 
 impl ZuneWebpImageEncoder {
-    /// A new encoder
+    /// An encoder with default options
     pub fn new() -> Self {
-        Self {}
+        Self::default()
     }
+
+    /// An encoder with the given options; the image's dimensions, depth and
+    /// colorspace are filled in when encoding
+    pub fn new_with_options(options: EncoderOptions) -> Self {
+        Self {
+            options: Some(options)
+        }
+    }
+}
+
+/// Whether `icc` describes RGB colors, which is what WebP stores. The profile
+/// of an image that was grayscale or CMYK does not fit its pixels anymore.
+fn is_rgb_profile(icc: &[u8]) -> bool {
+    // the data color space field of the profile header
+    icc.get(16..20) == Some(b"RGB ".as_slice())
 }
 impl EncoderTrait for ZuneWebpImageEncoder {
     fn name(&self) -> &'static str {
@@ -145,11 +194,19 @@ impl EncoderTrait for ZuneWebpImageEncoder {
     ) -> Result<usize, ImageErrors> {
         trace!("Starting webp encoder");
         // First make options
-        let options = create_options_for_encoder(None, image);
+        let options = create_options_for_encoder(self.options, image);
         let data = &image.to_u8()[0];
         let mut output = Vec::with_capacity(data.len());
 
         let mut encoder = WebPEncoder::new(&mut output);
+
+        if !options.strip_metadata() {
+            match image.metadata.icc_chunk() {
+                Some(icc) if is_rgb_profile(icc) => encoder.set_icc_profile(icc.clone()),
+                Some(_) => warn!("Leaving out an ICC profile that is not for RGB images"),
+                None => {}
+            }
+        }
 
         #[cfg(feature = "metadata")]
         {
@@ -217,6 +274,10 @@ impl EncoderTrait for ZuneWebpImageEncoder {
     fn default_depth(&self, depth: BitDepth) -> BitDepth {
         BitDepth::Eight
     }
+
+    fn set_options(&mut self, opts: EncoderOptions) {
+        self.options = Some(opts)
+    }
 }
 
 impl<T> DecodeInto for ZuneWebpDecoder<T>
@@ -243,10 +304,139 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{BufReader, Cursor, ErrorKind, Read, Seek, SeekFrom};
+
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::EncoderOptions;
 
     use super::ZuneWebpDecoder;
+    use crate::codecs::ImageFormat;
+    use crate::image::Image;
     use crate::traits::DecoderTrait;
+
+    /// Written by Pillow, with an sRGB profile and an EXIF orientation of 6
+    const EXIF_ICC: &[u8] = include_bytes!("../../../../test-images/webp/exif_icc.webp");
+
+    fn decode(data: &[u8]) -> Image {
+        ZuneWebpDecoder::new(Cursor::new(data)).unwrap().decode().unwrap()
+    }
+
+    /// The position of the chunk `name`
+    fn chunk(data: &[u8], name: &[u8; 4]) -> usize {
+        data.windows(4).position(|w| w == name).unwrap()
+    }
+
+    #[test]
+    fn metadata_survives_a_round_trip() {
+        let image = decode(EXIF_ICC);
+        let icc = image.metadata().icc_chunk().unwrap();
+        assert_eq!((icc.len(), &icc[36..40]), (588, b"acsp".as_slice()));
+
+        let again = decode(&image.write_to_vec(ImageFormat::WEBP).unwrap());
+        assert!(again == image);
+        assert_eq!(again.metadata().icc_chunk(), Some(icc));
+
+        #[cfg(feature = "metadata")]
+        for image in [&image, &again] {
+            assert_eq!(image.metadata().orientation(), Some(6));
+            assert!(image.metadata().exif_strings().contains(&("Make".into(), "Cam".into())));
+        }
+    }
+
+    #[test]
+    fn metadata_can_be_stripped() {
+        for strip in [false, true] {
+            let mut data = Vec::new();
+            let options = EncoderOptions::default().set_strip_metadata(strip);
+            ImageFormat::WEBP.encode(&decode(EXIF_ICC), options, &mut data).unwrap();
+            let has = |name: &[u8; 4]| data.windows(4).any(|w| w == name);
+            assert_eq!(has(b"ICCP"), !strip);
+            assert_eq!(has(b"EXIF"), !strip && cfg!(feature = "metadata"));
+        }
+    }
+
+    #[test]
+    fn only_rgb_profiles_are_written() {
+        for (space, written) in [(b"RGB ", true), (b"GRAY", false), (b"CMYK", false)] {
+            let mut image = Image::from_u8(&[0, 128], 2, 1, ColorSpace::Luma);
+            let mut icc = vec![0; 128];
+            icc[16..20].copy_from_slice(space);
+            image.metadata_mut().set_icc_chunk(icc);
+            let again = decode(&image.write_to_vec(ImageFormat::WEBP).unwrap());
+            assert_eq!(again.metadata().icc_chunk().is_some(), written);
+        }
+    }
+
+    /// `EXIF_ICC` with `prefix` before the EXIF data and `padding` zeros after it
+    #[cfg(feature = "metadata")]
+    fn with_exif(prefix: &[u8], padding: usize) -> Vec<u8> {
+        let at = chunk(EXIF_ICC, b"EXIF");
+        let mut data = EXIF_ICC[..at + 8].to_vec();
+        data.extend(prefix);
+        data.extend(&EXIF_ICC[at + 8..]);
+        data.resize(data.len() + padding, 0);
+        let (riff_size, size) = (data.len() as u32 - 8, (data.len() - at - 8) as u32);
+        data[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        data[at + 4..at + 8].copy_from_slice(&size.to_le_bytes());
+        data
+    }
+
+    #[test]
+    #[cfg(feature = "metadata")]
+    fn exif_with_the_header_of_a_jpeg_is_read() {
+        let image = decode(&with_exif(b"Exif\0\0", 0));
+        assert_eq!(image.metadata().orientation(), Some(6));
+    }
+
+    #[test]
+    #[cfg(feature = "metadata")]
+    fn metadata_over_the_size_limit_is_left_out() {
+        let size = EXIF_ICC.len() - chunk(EXIF_ICC, b"EXIF") - 8;
+        let padding = super::MAX_METADATA_SIZE - size;
+        for (padding, orientation) in [(padding, Some(6)), (padding + 1, None)] {
+            let image = decode(&with_exif(&[], padding));
+            assert_eq!(image.metadata().orientation(), orientation);
+            assert!(image.metadata().icc_chunk().is_some());
+        }
+    }
+
+    /// A reader that doesn't know where its data ends
+    struct Endless(Cursor<&'static [u8]>);
+
+    impl Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Seek for Endless {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            match to {
+                SeekFrom::End(_) => Err(ErrorKind::Unsupported.into()),
+                _ => self.0.seek(to)
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_that_cannot_seek_to_the_end_is_enough() {
+        let reader = BufReader::new(Endless(Cursor::new(EXIF_ICC)));
+        let image = ZuneWebpDecoder::new(reader).unwrap().decode().unwrap();
+        assert!(image == decode(EXIF_ICC));
+        assert_eq!(image.metadata().icc_chunk(), decode(EXIF_ICC).metadata().icc_chunk());
+    }
+
+    #[test]
+    fn damaged_metadata_does_not_lose_the_image() {
+        let mut data = EXIF_ICC.to_vec();
+        let at = chunk(&data, b"EXIF");
+        data[at + 4..at + 8].copy_from_slice(&0xFFFF_FFF0_u32.to_le_bytes());
+        let image = decode(&data);
+        assert!(image == decode(EXIF_ICC));
+        assert!(image.metadata().icc_chunk().is_some());
+        #[cfg(feature = "metadata")]
+        assert!(image.metadata().exif().is_none());
+    }
 
     #[test]
     fn all_frames_of_an_animation_are_decoded() {
