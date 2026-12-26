@@ -15,12 +15,15 @@
 //! because such an MCU carries values the data never stated.
 
 use zune_core::bytestream::ZCursor;
+use zune_core::options::DecoderOptions;
 use zune_jpeg::errors::DecodeErrors;
 use zune_jpeg::JpegDecoder;
 
 use std::cell::Cell;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// A 100 x 107 single-component baseline frame whose scan data holds all of its
 /// MCUs and ends with no EOI. Without the fixes, the last MCU row (output rows
@@ -71,6 +74,119 @@ fn a_complete_scan_without_eoi_decodes_like_one_with_eoi() {
     assert!(
         plain == with,
         "a scan that ends on its MCU count decodes whole without the EOI"
+    );
+}
+
+#[test]
+fn a_restart_marker_after_the_last_scan_is_skipped() {
+    // libjpeg-turbo processes a restart only before an MCU, and reads a restart
+    // marker after a scan as a standalone marker that it skips.
+    let strict = |bytes: &[u8]| {
+        let options = DecoderOptions::default().set_strict_mode(true);
+        JpegDecoder::new_with_options(ZCursor::new(bytes), options).decode()
+    };
+    let mut with_eoi = COMPLETE_SCAN_WITHOUT_EOI.to_vec();
+    with_eoi.extend_from_slice(&[0xff, 0xd9]);
+    let expected = strict(&with_eoi).expect("the scan with an EOI decodes");
+
+    let mut with_rst = COMPLETE_SCAN_WITHOUT_EOI.to_vec();
+    with_rst.extend_from_slice(&[0xff, 0xd1, 0xff, 0xd9]);
+    assert_eq!(
+        strict(&with_rst).expect("a trailing restart marker is skipped"),
+        expected
+    );
+
+    // Lenient incremental mode (`scan_eof_is_error()`): splitting between FF D1
+    // and FF D9 reports a recoverable ExhaustedData, then finishes cleanly once
+    // FF D9 arrives.
+    let split_after_rst = COMPLETE_SCAN_WITHOUT_EOI.len() + 2;
+    let limit = Rc::new(Cell::new(split_after_rst));
+    let mut decoder = JpegDecoder::new_with_options(
+        GrowableCursor::new(&with_rst, Rc::clone(&limit)),
+        DecoderOptions::default().set_strict_mode(false)
+    );
+    decoder.set_incremental_mode(true);
+    decoder.decode_headers().expect("headers decode");
+    let mut out = vec![0u8; decoder.output_buffer_size().unwrap()];
+    let err = decoder
+        .decode_into(&mut out)
+        .expect_err("split between FF D1 and FF D9 must suspend");
+    assert!(
+        matches!(err, DecodeErrors::ExhaustedData),
+        "expected ExhaustedData at split after FF D1, got {err:?}"
+    );
+    limit.set(with_rst.len());
+    decoder
+        .decode_into(&mut out)
+        .expect("completes cleanly once FF D9 arrives");
+    assert_eq!(out, expected);
+
+    // Trailing RST followed by a metadata segment (COM) before EOI, in both
+    // strict and lenient incremental mode (including a split right after FF D1).
+    let mut with_rst_and_com = COMPLETE_SCAN_WITHOUT_EOI.to_vec();
+    with_rst_and_com.extend_from_slice(&[0xff, 0xd1, 0xff, 0xfe, 0x00, 0x04, b'o', b'k', 0xff, 0xd9]);
+    assert_eq!(
+        strict(&with_rst_and_com).expect("trailing RST + COM + EOI decodes in strict mode"),
+        expected
+    );
+    let limit = Rc::new(Cell::new(split_after_rst));
+    let mut decoder = JpegDecoder::new_with_options(
+        GrowableCursor::new(&with_rst_and_com, Rc::clone(&limit)),
+        DecoderOptions::default().set_strict_mode(false)
+    );
+    decoder.set_incremental_mode(true);
+    decoder.decode_headers().expect("headers decode");
+    let mut out = vec![0u8; decoder.output_buffer_size().unwrap()];
+    let err = decoder
+        .decode_into(&mut out)
+        .expect_err("split between FF D1 and COM must suspend");
+    assert!(
+        matches!(err, DecodeErrors::ExhaustedData),
+        "expected ExhaustedData before COM arrives, got {err:?}"
+    );
+    limit.set(with_rst_and_com.len());
+    decoder
+        .decode_into(&mut out)
+        .expect("completes cleanly once COM + EOI arrive");
+    assert_eq!(out, expected);
+
+    // A long run of trailing RST markers remains cancellable even in lenient mode.
+    let baseline_checks = Arc::new(AtomicUsize::new(0));
+    let baseline_checks_clone = Arc::clone(&baseline_checks);
+    let mut probe = JpegDecoder::new_with_options(
+        ZCursor::new(&with_eoi),
+        DecoderOptions::default().set_strict_mode(false)
+    );
+    probe.decode_headers().expect("headers decode");
+    probe.set_cancel_interval(1);
+    probe.set_cancel(move || {
+        baseline_checks_clone.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    assert_eq!(probe.decode().expect("baseline decode succeeds"), expected);
+    let scan_checks = baseline_checks.load(Ordering::Relaxed);
+
+    let mut many_rst = COMPLETE_SCAN_WITHOUT_EOI.to_vec();
+    for _ in 0..64 {
+        many_rst.extend_from_slice(&[0xff, 0xd0]);
+    }
+    many_rst.extend_from_slice(&[0xff, 0xd9]);
+    let checks = Arc::new(AtomicUsize::new(0));
+    let checks_clone = Arc::clone(&checks);
+    let mut decoder = JpegDecoder::new_with_options(
+        ZCursor::new(&many_rst),
+        DecoderOptions::default().set_strict_mode(false)
+    );
+    decoder.decode_headers().expect("headers decode");
+    decoder.set_cancel_interval(1);
+    // Trip strictly after all scan-row polls, inside the trailing RST loop.
+    decoder.set_cancel(move || checks_clone.fetch_add(1, Ordering::Relaxed) >= scan_checks + 4);
+    let err = decoder
+        .decode()
+        .expect_err("trailing RST run must honor cancellation");
+    assert!(
+        matches!(err, DecodeErrors::Cancelled),
+        "expected Cancelled, got {err:?}"
     );
 }
 
