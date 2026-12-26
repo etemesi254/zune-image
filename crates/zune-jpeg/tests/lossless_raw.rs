@@ -38,7 +38,8 @@ fn check_lossless_raw_metadata(sof: u8) {
     for components in [1, 3] {
         for include_dqt in [false, true] {
             let data = lossless_image(sof, components, include_dqt);
-            let color = if components == 1 { ColorSpace::Luma } else { ColorSpace::YCbCr };
+            // No marker describes these frames, so three components are RGB.
+            let color = if components == 1 { ColorSpace::Luma } else { ColorSpace::RGB };
             let options = DecoderOptions::default()
                 .set_strict_mode(true)
                 .jpeg_set_out_colorspace(color);
