@@ -315,16 +315,8 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             && (self.info.sample_ratio == SampleRatios::V
                 || self.info.sample_ratio == SampleRatios::HV)
         {
-            // For a specific set of images, e.g interleaved,
-            // when converting from YcbCr to grayscale, we need to
-            // take into account mcu height since the MCU decoding needs to take
-            // it into account for padding purposes and the post processor
-            // parses two rows per mcu width.
-            //
             // set coeff to be 2 to ensure that we increment two rows
             // for every mcu processed also
-            mcu_height *= self.v_max;
-            mcu_height /= self.h_max;
             self.coeff = 2;
         }
 

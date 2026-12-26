@@ -355,8 +355,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         scan_block: &mut [ProgressiveCoefficients; MAX_COMPONENTS], upsampler_scratch: &mut Vec<i16>
     ) -> Result<(), DecodeErrors> {
         setup_component_params(self)?;
-        let mut mcu_height;
-        let mcu_width;
 
         if self.input_colorspace == ColorSpace::Luma && self.is_interleaved {
             warn!("Grayscale image with down-sampled component, resetting component details");
@@ -367,33 +365,22 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             // this helps us catch component errors.
             self.set_upsampling()?;
         }
-        if self.is_interleaved {
-            mcu_width = self.mcu_x;
-            mcu_height = self.mcu_y;
+        let (mcu_width, mcu_height) = if self.is_interleaved {
+            (self.mcu_x, self.mcu_y)
         } else {
-            mcu_width = (self.info.width as usize).div_ceil(8);
-            mcu_height = (self.info.height as usize).div_ceil(8);
-        }
+            (
+                (self.info.width as usize).div_ceil(8),
+                (self.info.height as usize).div_ceil(8)
+            )
+        };
         if self.is_interleaved
             && self.input_colorspace.num_components() > 1
             && self.options.jpeg_get_out_colorspace().num_components() == 1
             && (self.info.sample_ratio == SampleRatios::V
                 || self.info.sample_ratio == SampleRatios::HV)
         {
-            // For a specific set of images, e.g interleaved,
-            // when converting from YcbCr to grayscale, we need to
-            // take into account mcu height since the MCU decoding needs to take
-            // it into account for padding purposes and the post processor
-            // parses two rows per mcu width.
-            //
             // set coeff to be 2 to ensure that we increment two rows
             // for every mcu processed also
-            mcu_height = mcu_height
-                .checked_mul(self.v_max)
-                .map(|height| height / self.h_max)
-                .ok_or(DecodeErrors::FormatStatic(
-                    "Progressive coefficient buffer size overflow"
-                ))?;
             self.coeff = 2;
         }
 
@@ -1589,10 +1576,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 //
                 // For interleaved images, this gives us the exact pixels comprising a whole MCU
                 // block
-                //
-                // Not `block.len() / mcu_height`: for grayscale output of a vertically sampled
-                // image (`self.coeff = 2`) the buffers are sized for twice as many MCU rows as
-                // there are stripes, which would double the step and read the wrong rows.
                 let step = component.width_stride * component.vertical_sample * 8;
                 // where we will be reading our pixels from.
                 let start = i * step;
