@@ -10,7 +10,7 @@
 //! that they can be compared with each other.
 
 use zune_core::bit_depth::BitDepth;
-use zune_core::bytestream::ZCursor;
+use zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_core::result::DecodingResult;
@@ -352,6 +352,222 @@ fn regions_match_the_whole_image() {
                 Err(TiffDecoderErrors::InvalidRegion)
             ));
         }
+    }
+}
+
+/// The rows of `region`, read at most `rows` at a time, one after the other
+fn decode_rows<T: ZByteReaderTrait>(
+    decoder: &mut TiffDecoder<T>, region: Region, rows: usize
+) -> Result<Vec<f32>, TiffDecoderErrors> {
+    let components = decoder.colorspace().unwrap().num_components();
+    let depth = decoder.depth().unwrap();
+    let mut session = decoder.scanline_output(region)?;
+    let row_bytes = session.output_row_bytes();
+    assert_eq!(row_bytes, region.width * components * depth.size_of());
+    assert_eq!(session.output_height(), region.height);
+    // no room is not an error, room for less than a row is, and neither
+    // reads anything
+    assert_eq!(session.read_scanlines(&mut []).unwrap(), 0);
+    if row_bytes > 1 {
+        let short = session.read_scanlines(&mut vec![0; row_bytes - 1]);
+        let expected = TiffDecoderErrors::TooSmallSize(row_bytes, row_bytes - 1);
+        assert_eq!(format!("{:?}", short.unwrap_err()), format!("{expected:?}"));
+    }
+    assert_eq!(session.output_scanline(), 0);
+    // a part of a row at the end is left alone
+    let mut out = vec![0xA5_u8; rows * row_bytes + row_bytes / 2];
+    let mut all = Vec::new();
+    loop {
+        let before = session.output_scanline();
+        let read = session.read_scanlines(&mut out)?;
+        assert_eq!(session.output_scanline(), before + read);
+        assert_eq!(read, rows.min(region.height - before));
+        assert!(out[rows * row_bytes..].iter().all(|&byte| byte == 0xA5));
+        if read == 0 {
+            break;
+        }
+        let bytes = &out[..read * row_bytes];
+        all.extend(to_floats(match depth {
+            BitDepth::Eight => DecodingResult::U8(bytes.to_vec()),
+            BitDepth::Sixteen => DecodingResult::U16(
+                bytes
+                    .chunks_exact(2)
+                    .map(|b| u16::from_ne_bytes([b[0], b[1]]))
+                    .collect()
+            ),
+            _ => DecodingResult::F32(
+                bytes
+                    .chunks_exact(4)
+                    .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
+                    .collect()
+            )
+        }));
+    }
+    assert_eq!(session.output_scanline(), region.height);
+    Ok(all)
+}
+
+/// Rows from strips that are decompressed in parts and from ones that are not
+#[test]
+fn rows_match_the_region() {
+    let names = [
+        "rgb_none",
+        "rgb_lzw_predictor",
+        "rgb_deflate_predictor_tiles_be",
+        "rgb_planar_tiles_big",
+        "rgb_12",
+        "rgb_float32_predictor_tiles",
+        "gray_2",
+        "gray_sparse",
+        "ycbcr_22",
+        "bilevel_g4",
+        "palette"
+    ];
+    for name in names {
+        let data = read(name);
+        let mut decoder = decoder(&data);
+        let (width, height) = decoder.dimensions().unwrap();
+        for (x, y, w, h) in [(0, 0, width, height), (31, 15, 3, 34), (0, 20, width, 21)] {
+            let region = Region {
+                x,
+                y,
+                width: w,
+                height: h
+            };
+            let expected = to_floats(decoder.decode_region(region).unwrap());
+            for rows in [1, 7, 1000] {
+                let found = decode_rows(&mut decoder, region, rows).unwrap();
+                assert!(found == expected, "{name} {region:?} by {rows} rows");
+            }
+        }
+    }
+}
+
+/// One strip many times larger than the window of Deflate, in all depths and
+/// with matches from far back
+#[test]
+fn rows_of_one_large_strip() {
+    use tiff::encoder::colortype::{ColorType, RGB32Float, RGB16, RGB8};
+    use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, TiffValue};
+
+    const SIZE: (usize, usize) = (400, 600);
+
+    /// Returns whether strict mode refuses the file after damage to its strip
+    fn check<C: ColorType>(
+        samples: &[C::Inner], compression: Compression, predictor: Predictor
+    ) -> bool
+    where
+        [C::Inner]: TiffValue
+    {
+        let (width, height) = SIZE;
+        let mut data = std::io::Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut data)
+            .unwrap()
+            .with_compression(compression)
+            .with_predictor(predictor);
+        let mut image = encoder.new_image::<C>(width as u32, height as u32).unwrap();
+        image.rows_per_strip(height as u32).unwrap();
+        image.write_data(samples).unwrap();
+        let data = data.into_inner();
+
+        let strict = DecoderOptions::default().set_strict_mode(true);
+        let page = Region {
+            x: 0,
+            y: 0,
+            width,
+            height
+        };
+        let mut decoder = TiffDecoder::new_with_options(ZCursor::new(&data[..]), strict);
+        let expected = to_floats(decoder.decode().unwrap());
+        // 150 rows are several windows, so most of them are decompressed right to
+        // their place, in every one of the four parts
+        for rows in [1, 16, 150, 599, 600] {
+            assert!(decode_rows(&mut decoder, page, rows).unwrap() == expected);
+        }
+        // the strip goes on after the rows that are asked for
+        let top = Region { height: 100, ..page };
+        let top_samples = expected.len() / height * top.height;
+        assert!(decode_rows(&mut decoder, top, 16).unwrap() == expected[..top_samples]);
+        // a file that is not in memory
+        let file = std::io::BufReader::new(std::io::Cursor::new(&data[..]));
+        let mut buffered = TiffDecoder::new_with_options(file, strict);
+        buffered.decode_headers().unwrap();
+        for rows in [16, 150] {
+            assert!(decode_rows(&mut buffered, page, rows).unwrap() == expected);
+        }
+
+        let offset = decoder.tag(tags::STRIP_OFFSETS).unwrap().unwrap();
+        let count = decoder.tag(tags::STRIP_BYTE_COUNTS).unwrap().unwrap();
+        let start = offset.to_u64s().unwrap()[0] as usize;
+        let length = count.to_u64s().unwrap()[0] as usize;
+        let mut damaged = data;
+
+        // the same file, with half of the strip lost
+        damaged[start + length / 2..start + length].fill(0xFF);
+        let mut decoder = TiffDecoder::new_with_options(ZCursor::new(&damaged[..]), strict);
+        decoder.decode_headers().unwrap();
+        // damaged data can be valid by chance
+        let is_refused = decoder.decode().is_err();
+        for rows in [16, 150] {
+            assert_eq!(decode_rows(&mut decoder, page, rows).is_err(), is_refused);
+        }
+        decoder.set_options(DecoderOptions::default());
+        let expected = to_floats(decoder.decode().unwrap());
+        for rows in [16, 150] {
+            let found = decode_rows(&mut decoder, page, rows).unwrap();
+            // not equal as numbers where the damage makes NaNs
+            assert!(found
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+        is_refused
+    }
+
+    let count = SIZE.0 * SIZE.1 * 3;
+    // repeats with a distance close to the largest one there can be
+    let values = |i: usize| ((i % 32_000) * (i % 32_000) / 7) as u32;
+    let bytes: Vec<u8> = (0..count).map(|i| values(i) as u8).collect();
+    let words: Vec<u16> = (0..count).map(|i| values(i) as u16).collect();
+    let floats: Vec<f32> = (0..count)
+        .map(|i| (values(i) as u16) as f32 / 65535.0)
+        .collect();
+    let mut refused = 0;
+    for compression in [
+        Compression::Uncompressed,
+        Compression::Lzw,
+        Compression::Deflate(DeflateLevel::Fast),
+        Compression::Deflate(DeflateLevel::Best)
+    ] {
+        for predictor in [Predictor::None, Predictor::Horizontal] {
+            refused += usize::from(check::<RGB8>(&bytes, compression, predictor));
+            refused += usize::from(check::<RGB16>(&words, compression, predictor));
+        }
+        refused += usize::from(check::<RGB32Float>(&floats, compression, Predictor::None));
+    }
+    assert!(refused > 0, "no damage was found");
+}
+
+/// Rows that are not read are not decoded, and the next session starts over
+#[test]
+fn rows_can_be_stopped() {
+    for name in ["rgb_none", "rgb_lzw_predictor", "rgb_packbits"] {
+        let data = read(name);
+        let mut decoder = decoder(&data);
+        let (width, height) = decoder.dimensions().unwrap();
+        let page = Region {
+            x: 0,
+            y: 0,
+            width,
+            height
+        };
+        let expected = to_floats(decoder.decode().unwrap());
+        let mut session = decoder.scanline_output(page).unwrap();
+        let mut out = vec![0; 5 * session.output_row_bytes()];
+        assert_eq!(session.read_scanlines(&mut out).unwrap(), 5);
+        assert_eq!(session.read_scanlines(&mut []).unwrap(), 0);
+        assert_eq!(session.output_scanline(), 5);
+        assert!(decode_rows(&mut decoder, page, 7).unwrap() == expected, "{name}");
     }
 }
 

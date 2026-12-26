@@ -16,7 +16,7 @@ use zune_core::bit_depth::BitDepth;
 use zune_core::log::warn;
 
 use crate::color::{Color, Pixels};
-use crate::compression::{ChunkShape, Decompressor, Stop};
+use crate::compression::{ChunkShape, Decompressor, Stop, StripReader};
 use crate::enums::{Compression, Predictor, SampleFormat};
 use crate::errors::TiffDecoderErrors;
 use crate::image::Image;
@@ -248,7 +248,7 @@ impl<'a> Plan<'a> {
 
     /// The rows of the region that are in a band, counted from the top of the
     /// band
-    fn rows(&self, band: usize) -> Range<usize> {
+    pub fn rows(&self, band: usize) -> Range<usize> {
         let height = self.image.info.chunks.height;
         let top = band * height;
         let start = self.region.y.max(top);
@@ -343,13 +343,22 @@ impl<'a> Plan<'a> {
     /// all there is to do, except for their byte order
     pub fn uncompressed_rows(&self, band: usize) -> Option<u64> {
         let image = self.image;
-        if !self.direct || image.low_bit_first || image.info.compression != Compression::None {
+        if image.low_bit_first || image.info.compression != Compression::None {
+            return None;
+        }
+        let (offset, length) = self.direct_chunk(band)?;
+        (length >= self.band_bytes(band) as u64).then_some(offset)
+    }
+
+    /// Where in the file the one strip of a band is and how long, if its rows
+    /// decompress to where they belong in the result
+    fn direct_chunk(&self, band: usize) -> Option<(u64, u64)> {
+        // only the first rows of a band can be in the region, which is fine
+        if !self.direct || self.rows(band).start != 0 {
             return None;
         }
         // whole rows, so there is only one chunk
-        let (offset, length) = image.chunk_location(self.chunks_of(band).next()?)?;
-        // only the first rows of a band can be in the region, which is fine
-        (self.rows(band).start == 0 && length >= self.band_bytes(band) as u64).then_some(offset)
+        self.image.chunk_location(self.chunks_of(band).next()?)
     }
 
     /// Finish rows read from where [`uncompressed_rows`](Self::uncompressed_rows)
@@ -365,6 +374,36 @@ impl<'a> Plan<'a> {
         Ok(Progress {
             tried: true,
             decoded: read > 0,
+        })
+    }
+
+    /// Let `reader` start with the rows of a band, if they can be decompressed a
+    /// few at a time to where they belong in the result. Returns whether they
+    /// can.
+    pub fn start_strip(&self, band: usize, reader: &mut StripReader) -> bool {
+        let image = self.image;
+        if !StripReader::supports(image.info.compression) {
+            return false;
+        }
+        let Some((offset, length)) = self.direct_chunk(band) else {
+            return false;
+        };
+        reader.start(image, offset, length, self.band_bytes(band));
+        true
+    }
+
+    /// Finish rows from a [`StripReader`], which wrote `written` bytes of them
+    /// and stopped for the reason `stop`
+    pub fn finish_rows(
+        &self, written: usize, stop: Stop, out: &mut [u8], scratch: &mut Scratch
+    ) -> Result<Progress, TiffDecoderErrors> {
+        self.fill_missing(written, stop, out)?;
+        if written > 0 {
+            self.finish_direct(out, scratch);
+        }
+        Ok(Progress {
+            tried:   true,
+            decoded: written > 0
         })
     }
 
@@ -389,6 +428,16 @@ impl<'a> Plan<'a> {
             return Ok(None);
         }
         let (written, stop) = decompressor.decompress(self.image, shape, data, out);
+        self.fill_missing(written, stop, out)?;
+        Ok(Some(written > 0))
+    }
+
+    /// Put zeros after the first `written` bytes of `out`, where decompressing
+    /// stopped for the reason `stop`. An error in strict mode, if it stopped
+    /// before `out` was full.
+    fn fill_missing(
+        &self, written: usize, stop: Stop, out: &mut [u8]
+    ) -> Result<(), TiffDecoderErrors> {
         out[written..].fill(0);
         match stop {
             Stop::Full => {}
@@ -403,7 +452,7 @@ impl<'a> Plan<'a> {
                 );
             }
         }
-        Ok(Some(written > 0))
+        Ok(())
     }
 
     /// Convert the decompressed chunk in `scratch` and copy the part inside the
@@ -507,6 +556,14 @@ impl Progress {
     pub fn merge(&mut self, other: Progress) {
         self.tried |= other.tried;
         self.decoded |= other.decoded;
+    }
+
+    /// An error if there was something to decode, but none of it could be
+    pub fn check(self) -> Result<(), TiffDecoderErrors> {
+        if self.tried && !self.decoded {
+            return Err(TiffDecoderErrors::Corrupt("nothing could be decoded"));
+        }
+        Ok(())
     }
 }
 
