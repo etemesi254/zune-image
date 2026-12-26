@@ -15,6 +15,7 @@
 //! These images are created with tools like libjpeg's cjpeg -scans option.
 
 use zune_core::bytestream::ZCursor;
+use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
 fn pixel_digest(pixels: &[u8]) -> u64 {
@@ -348,4 +349,49 @@ fn restart_interval_resets_at_each_non_interleaved_scan() {
         "mean absolute error {mean_absolute_error:.2} against the source; restart countdown \
          leaked across scans (libjpeg-turbo: 1.41)"
     );
+}
+
+/// libjpeg-turbo skips a restart marker after a scan, before the next scan's
+/// table segments or SOS, in or out of sequence.
+#[test]
+fn restart_markers_after_each_scan_are_skipped() {
+    let data = include_bytes!("../../../test-images/jpeg/non_interleaved_444_64x64.jpg");
+    let mut with_rst = Vec::new();
+    let mut in_scan = false;
+    for (i, &byte) in data.iter().enumerate() {
+        let next = data.get(i + 1).copied();
+        if in_scan && byte == 0xFF && !matches!(next, Some(0x00 | 0xD0..=0xD7)) {
+            with_rst.extend_from_slice(&[0xFF, 0xD1, 0xFF, 0xD5]);
+            in_scan = false;
+        }
+        in_scan |= byte == 0xFF && next == Some(0xDA);
+        with_rst.push(byte);
+    }
+    let strict = |bytes: &[u8]| {
+        let options = DecoderOptions::default().set_strict_mode(true);
+        JpegDecoder::new_with_options(ZCursor::new(bytes), options).decode()
+    };
+    assert_eq!(with_rst.len(), data.len() + 3 * 4);
+    let expected = strict(data).unwrap();
+    assert_eq!(
+        strict(&with_rst).expect("restart markers after each scan are skipped"),
+        expected
+    );
+
+    // Trailing padding bytes before a trailing RST + EOI must not taint
+    // buffered_output_rows() once the non-RST marker resolves to EOI.
+    let eoi = data.windows(2).rposition(|m| m == [0xFF, 0xD9]).unwrap();
+    let mut with_padded_rst = data[..eoi].to_vec();
+    with_padded_rst.extend_from_slice(&[0x00, 0x00, 0xFF, 0xD1, 0xFF, 0xD9]);
+    let mut decoder = JpegDecoder::new_with_options(
+        ZCursor::new(&with_padded_rst),
+        DecoderOptions::default().set_strict_mode(false)
+    );
+    assert_eq!(
+        decoder
+            .decode()
+            .expect("trailing padding before RST + EOI decodes"),
+        expected
+    );
+    assert_eq!(decoder.buffered_output_rows(), Some(64));
 }

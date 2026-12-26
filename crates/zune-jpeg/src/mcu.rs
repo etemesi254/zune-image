@@ -1111,7 +1111,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             // did not discover that marker while decoding coefficients, look
             // for it before treating the image as complete.
             if !all_components_in_first_scan && !*stream.seen_eoi() {
-                match self.get_baseline_marker(&mut stream) {
+                match self.get_baseline_marker_skipping_rst(&mut stream) {
                     Ok(Marker::EOI) => {
                         *stream.seen_eoi() = true;
                         break;
@@ -1152,6 +1152,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         }
                         break;
                     }
+                    Err(e @ DecodeErrors::Cancelled) => return Err(e),
                     Err(e) => {
                         if self.options.strict_mode() {
                             return Err(e);
@@ -1181,7 +1182,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if self.expects_dnl {
             let scan_components = self.z_order;
             let scan_component_count = usize::from(self.num_scans);
-            match self.get_baseline_marker(&mut stream) {
+            match self.get_baseline_marker_skipping_rst(&mut stream) {
                 Ok(Marker::DNL) => {
                     let length = self.stream.get_u16_be_err()?;
                     if length != 4 {
@@ -1207,6 +1208,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                         "Expected DNL marker after height-0 scan, got {other:?}"
                     )));
                 }
+                Err(e @ DecodeErrors::Cancelled) => return Err(e),
                 Err(_e) => {
                     return Err(DecodeErrors::FormatStatic(
                         "DNL marker expected (SOF height was 0) but not found in scan data"
@@ -1228,7 +1230,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         // So this ensures we reach it
         // Ensure we read EOI
         if !*stream.seen_eoi() && !stopped_at_extra_sos {
-            let marker = self.get_baseline_marker(&mut stream);
+            let marker = self.get_baseline_marker_skipping_rst(&mut stream);
             match marker {
                 Ok(Marker::EOI) => {
                     self.reassemble_extended_xmp();
@@ -1291,6 +1293,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     }
                     error!("{e}");
                 }
+                Err(e @ DecodeErrors::Cancelled) => return Err(e),
                 Err(e) => {
                     if self.options.strict_mode() {
                         return Err(e);
@@ -1323,14 +1326,37 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
     fn get_baseline_marker<B: BitStream>(
         &mut self, stream: &mut B
     ) -> Result<Marker, DecodeErrors> {
+        self.get_baseline_marker_inner(stream, false)
+    }
+
+    /// Read the marker after a completed scan, skipping standalone `RSTn`
+    /// markers as libjpeg-turbo does.
+    fn get_baseline_marker_skipping_rst<B: BitStream>(
+        &mut self, stream: &mut B
+    ) -> Result<Marker, DecodeErrors> {
+        self.get_baseline_marker_inner(stream, true)
+    }
+
+    fn get_baseline_marker_inner<B: BitStream>(
+        &mut self, stream: &mut B, skip_rst: bool
+    ) -> Result<Marker, DecodeErrors> {
         self.baseline_corrupt |= stream.has_corrupt_data();
-        let (marker, discarded) = get_marker_with_discarded(&mut self.stream, stream)?;
-        if discarded != 0 {
+        let mut total_discarded = 0usize;
+        let marker = loop {
+            let (marker, discarded) = get_marker_with_discarded(&mut self.stream, stream)?;
+            total_discarded = total_discarded.saturating_add(discarded);
+            if skip_rst && matches!(marker, Marker::RST(_)) {
+                self.check_cancelled()?;
+                continue;
+            }
+            break marker;
+        };
+        if total_discarded != 0 {
             // A warning raised while reaching EOI does not halt native output.
             if marker != Marker::EOI {
                 self.baseline_corrupt = true;
             }
-            warn!("Discarded {discarded} bytes before JPEG scan marker");
+            warn!("Discarded {total_discarded} bytes before JPEG scan marker");
         }
         Ok(marker)
     }
