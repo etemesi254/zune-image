@@ -3199,6 +3199,8 @@ where
             {
                 ColorSpace::RGB
             }
+            // A lossless frame that no marker describes is RGB, whatever its ids.
+            (3, None) if self.info.sof.is_lossless() => ColorSpace::RGB,
             (4, None | Some(0)) => ColorSpace::CMYK,
             (4, Some(_)) => ColorSpace::YCCK,
             _ => ColorSpace::YCbCr

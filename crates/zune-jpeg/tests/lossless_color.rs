@@ -19,6 +19,48 @@ fn adobe_rgb(data: &[u8]) -> Vec<u8> {
     encoded
 }
 
+/// The image with no JFIF or Adobe segment, its components named `ids`.
+fn unmarked(data: &[u8], ids: [u8; 3]) -> Vec<u8> {
+    assert_eq!(&data[2..11], b"\xff\xe0\x00\x10JFIF\0");
+    let mut encoded = data[..2].to_vec();
+    encoded.extend_from_slice(&data[20..]);
+    // The frame header follows SOI now, and the scan header names the same components.
+    assert_eq!(encoded[2], 0xff);
+    assert_eq!(encoded[11], 3);
+    let scan = encoded
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xda])
+        .unwrap();
+    assert_eq!(encoded[scan + 4], 3);
+    for (index, id) in ids.into_iter().enumerate() {
+        encoded[12 + 3 * index] = id;
+        encoded[scan + 5 + 2 * index] = id;
+    }
+    encoded
+}
+
+#[test]
+fn unmarked_lossless_components_are_rgb() {
+    // libjpeg-turbo's default_decompress_parms takes a lossless frame that no marker
+    // describes for RGB, whether its ids are 1, 2, 3 or unknown.
+    for data in [
+        HUFFMAN,
+        #[cfg(feature = "arith")]
+        include_bytes!("../../../test-images/jpeg/lossless/arith/32x32x8_ycbcr_interleaved.jpg")
+            .as_slice()
+    ] {
+        for ids in [[1, 2, 3], [7, 8, 9]] {
+            let encoded = unmarked(data, ids);
+            let mut decoder = JpegDecoder::new(ZCursor::new(&encoded));
+            decoder.decode_headers().unwrap();
+            assert_eq!(decoder.input_colorspace(), Some(ColorSpace::RGB));
+            for vector in [false, true] {
+                check(&encoded, ColorSpace::RGB, COMPONENTS, vector);
+            }
+        }
+    }
+}
+
 #[test]
 fn adobe_rgb_preserves_samples_channel_order_and_alpha() {
     for data in [
@@ -191,17 +233,32 @@ fn rgb_contract(components: &[u8]) -> Vec<u8> {
     output
 }
 
+/// The stream with a JFIF segment after SOI, which declares three components to be YCbCr.
+fn with_jfif(data: &[u8]) -> Vec<u8> {
+    let mut encoded = data[..2].to_vec();
+    encoded.extend_from_slice(b"\xff\xe0\x00\x10JFIF\0\x01\x02\x00\x00\x01\x00\x01\x00\x00");
+    encoded.extend_from_slice(&data[2..]);
+    encoded
+}
+
 fn check_source(data: &[u8], source: &[u8], dimensions: (usize, usize), pt: u8, count: usize) {
     let expected: Vec<_> = source.iter().map(|&sample| (sample >> pt) << pt).collect();
-    let color = if count == 1 { ColorSpace::Luma } else { ColorSpace::YCbCr };
+    if count == 1 {
+        check_image(data, ColorSpace::Luma, &expected, false, dimensions, true);
+        return;
+    }
     // Generated three-component fixtures deliberately list scan components out of frame order.
-    let strict = count == 1;
-    check_image(data, color, &expected, false, dimensions, strict);
-    if count == 3 {
-        let rgb = rgb_contract(&expected);
-        for vector in [false, true] {
-            check_image(data, ColorSpace::RGB, &rgb, vector, dimensions, strict);
-        }
+    let strict = false;
+    // They carry no JFIF or Adobe segment, so their samples are RGB, as in libjpeg-turbo.
+    for vector in [false, true] {
+        check_image(data, ColorSpace::RGB, &expected, vector, dimensions, strict);
+    }
+    // The same stream behind a JFIF segment is YCbCr, and RGB by the conversion contract.
+    let marked = with_jfif(data);
+    check_image(&marked, ColorSpace::YCbCr, &expected, false, dimensions, strict);
+    let rgb = rgb_contract(&expected);
+    for vector in [false, true] {
+        check_image(&marked, ColorSpace::RGB, &rgb, vector, dimensions, strict);
     }
 }
 
