@@ -50,7 +50,8 @@ where
     depth:          BitDepth,
     color_type:     Option<ColorModes>,
     compression:    CompressionMethod,
-    channel_count:  usize
+    channel_count:  usize,
+    file_channels:  usize
 }
 
 impl<T> PSDDecoder<T>
@@ -81,7 +82,8 @@ where
             depth: BitDepth::Eight,
             color_type: None,
             compression: CompressionMethod::NoCompression,
-            channel_count: 0
+            channel_count: 0,
+            file_channels: 0
         }
     }
 
@@ -117,6 +119,8 @@ where
         }
 
         self.channel_count = usize::from(channel_count);
+        // the RLE table has one entry per channel stored in the file
+        self.file_channels = self.channel_count;
 
         let height = self.stream.get_u32_be_err()? as usize;
         let width = self.stream.get_u32_be_err()? as usize;
@@ -406,7 +410,12 @@ where
 
         match (self.compression, self.depth) {
             (CompressionMethod::RLE, BitDepth::Eight) => {
-                let skipped = self.height * self.channel_count * 2;
+                // two bytes per scan line and channel in the file
+                let skipped = self
+                    .height
+                    .checked_mul(self.file_channels)
+                    .and_then(|n| n.checked_mul(2))
+                    .ok_or(PSDDecodeErrors::Generic("RLE table too large"))?;
                 self.stream.skip(skipped)?;
 
                 for channel in 0..self.channel_count {
@@ -572,7 +581,7 @@ where
         let mut position = 0;
 
         while nleft > 0 {
-            let mut len = usize::from(self.stream.read_u8());
+            let mut len = usize::from(self.stream.read_u8_err()?);
 
             match len.cmp(&128) {
                 Ordering::Less => {
@@ -583,12 +592,13 @@ where
                     }
                     count += len;
 
-                    if position + (self.channel_count * len) > buffer.len() {
+                    // the last byte written is `len - 1` pixels past `position`
+                    if position + self.channel_count * (len - 1) >= buffer.len() {
                         return Err(PSDDecodeErrors::BadRLE);
                     }
 
                     while len > 0 {
-                        buffer[position] = self.stream.read_u8();
+                        buffer[position] = self.stream.read_u8_err()?;
                         position += self.channel_count;
                         len -= 1;
                     }
@@ -603,9 +613,10 @@ where
                         return Err(PSDDecodeErrors::BadRLE);
                     }
                     count += len;
-                    let val = self.stream.read_u8();
+                    let val = self.stream.read_u8_err()?;
 
-                    if position + (self.channel_count * len) > buffer.len() {
+                    // len is at least 2 here, so `len - 1` cannot underflow
+                    if position + self.channel_count * (len - 1) >= buffer.len() {
                         return Err(PSDDecodeErrors::BadRLE);
                     }
 
