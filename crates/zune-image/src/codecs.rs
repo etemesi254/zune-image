@@ -528,7 +528,8 @@ impl ImageFormat {
             ImageFormat::WEBP => {
                 #[cfg(feature = "webp")]
                 {
-                    let mut encoder = codecs::webp::ZuneWebpImageEncoder::new();
+                    let mut encoder =
+                        codecs::webp::ZuneWebpImageEncoder::new_with_options(encoder_options);
                     return encoder.encode(image, sink);
                 }
             }
