@@ -2692,10 +2692,10 @@ mod tests {
                 let options = DecoderOptions::default().set_strict_mode(false);
                 let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options);
                 decoder.decode().unwrap();
-                // First-DC suspension requires a complete word-sized refill,
+                // First-DC suspension requires a complete 64-bit refill,
                 // then retains seven lookup bits when the next refill fails.
-                let coded_rows = if entropy.len() == core::mem::size_of::<usize>() {
-                    (usize::BITS as usize - 7) / usize::from(components)
+                let coded_rows = if entropy.len() == core::mem::size_of::<u64>() {
+                    (u64::BITS as usize - 7) / usize::from(components)
                 } else {
                     0
                 };
@@ -2714,7 +2714,7 @@ mod tests {
     #[test]
     fn progressive_publication_bounds_noninterleaved_partial_dc() {
         for completed_components in 0..3 {
-            for entropy in [&[][..], &[0][..], &[0; core::mem::size_of::<usize>()][..]] {
+            for entropy in [&[][..], &[0][..], &[0; core::mem::size_of::<u64>()][..]] {
                 let mut data = publication_scan_jpeg(3, 1, false, &[], false);
                 let sof = data
                     .windows(2)
@@ -2748,9 +2748,9 @@ mod tests {
                     }
                     let rows = if !incremental
                         && completed_components == 2
-                        && entropy.len() == core::mem::size_of::<usize>()
+                        && entropy.len() == core::mem::size_of::<u64>()
                     {
-                        (usize::BITS as usize - 9) * 8
+                        (u64::BITS as usize - 9) * 8
                     } else {
                         0
                     };
