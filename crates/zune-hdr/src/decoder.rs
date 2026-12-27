@@ -519,25 +519,28 @@ fn convert_scanline(in_scanline: &[u8], out_scanline: &mut [f32]) {
     }
 }
 
+/// `2^exp`, for an exponent of at most 127, the largest one that RGBE has
+fn exp2(exp: u32) -> f32 {
+    f32::from_bits((127 + exp) << 23)
+}
+
 fn ldexp_pos(x: f32, exp: u32) -> f32 {
-    let pow = 1_u32.wrapping_shl(exp) as f32;
-    x * pow
+    x * exp2(exp)
 }
 fn ldexp_neg(x: f32, exp: u32) -> f32 {
-    let pow = 1_u32.wrapping_shl(exp) as f32;
-    x / pow
+    x / exp2(exp)
 }
 
 #[inline]
 fn convert_pos(val: i32, exponent: i32) -> f32 {
     let v = (val as f32) / 256.0;
-    ldexp_pos(v, exponent.unsigned_abs() & 31)
+    ldexp_pos(v, exponent.unsigned_abs())
 }
 
 #[inline]
 fn convert_neg(val: i32, exponent: i32) -> f32 {
     let v = (val as f32) / 256.0;
-    ldexp_neg(v, exponent.unsigned_abs() & 31)
+    ldexp_neg(v, exponent.unsigned_abs())
 }
 
 #[cfg(test)]
@@ -587,6 +590,20 @@ mod tests {
     /// Grey pixels, three channels per value
     fn grey(values: &[u8]) -> Vec<f32> {
         values.iter().flat_map(|&v| [f32::from(v); 3]).collect()
+    }
+
+    /// Every exponent from the darkest to the brightest one, most of which are powers of two
+    /// that don't fit in a `u32`
+    #[test]
+    fn all_exponents_are_applied() {
+        for exponent in 1..=255_u8 {
+            let data = file("-Y 1 +X 1\n", &[vec![128, 1, 255, exponent]]);
+            let pixels = HdrDecoder::new(ZCursor::new(&data)).decode().unwrap();
+
+            let scale = 2_f64.powi(i32::from(exponent) - 136);
+            let expected = [128.0, 1.0, 255.0].map(|v| (v * scale) as f32);
+            assert_eq!(pixels, expected, "exponent {exponent}");
+        }
     }
 
     #[test]
