@@ -61,3 +61,30 @@ fn test_rgb16_row_padding() {
         }
     }
 }
+
+/// The colour masks of a `BI_BITFIELDS` image apply to the same channels when
+/// the output is in BGRA order
+#[cfg(feature = "rgb_inverse")]
+#[test]
+fn test_bitfields_preserve_bgra() {
+    for (depth, masks, pixel) in [
+        (16_u8, [0xF800_u32, 0x07E0, 0x001F], 0xF80C_u32),
+        (32, [0x00FF_0000, 0xFF00, 0xFF], 0x0030_2010)
+    ] {
+        let mut data = RGB24_1X1[..54].to_vec();
+        // the pixels start after the three masks
+        data[10] = 66;
+        data[28] = depth;
+        data[30] = 3;
+        data.extend(masks.iter().flat_map(|mask| mask.to_le_bytes()));
+        data.extend(pixel.to_le_bytes());
+
+        let rgba = BmpDecoder::new(ZCursor::new(&data)).decode().unwrap();
+        let bgra = BmpDecoder::new(ZCursor::new(&data))
+            .preserve_bgra(true)
+            .decode()
+            .unwrap();
+
+        assert_eq!(bgra, [rgba[2], rgba[1], rgba[0], rgba[3]], "{depth} bits");
+    }
+}
