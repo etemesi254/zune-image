@@ -351,7 +351,8 @@ impl<T: ZByteReaderTrait> PngDecoder<T> {
 
     /// Parse the text chunk
     pub(crate) fn parse_text(&mut self, chunk: PngChunk) -> Result<(), PngDecodeErrors> {
-        let length = core::cmp::min(chunk.length, 79);
+        // a keyword of up to 79 bytes, then a null byte
+        let length = core::cmp::min(chunk.length, 80);
         let keyword_bytes = self.stream.peek_at(0, length)?;
         let keyword_position = keyword_bytes.iter().position(|x| *x == 0);
 
