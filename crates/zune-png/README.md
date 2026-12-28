@@ -11,8 +11,8 @@ A fast, safe PNG and APNG decoder and encoder.
 - Few allocations, and decoding into a buffer you provide
 - Metadata: gamma, chromaticities, CICP, EXIF, ICC profiles, text chunks, physical
   size, modification time and HDR light levels
-- An encoder for 8 and 16 bit images, palettes, transparency, EXIF and ICC
-  profiles, with five compression levels and animated PNG output
+- An encoder for 8 and 16 bit images, palettes, transparency, EXIF, ICC
+  profiles and text chunks, with five compression levels and animated PNG output
 - `no_std` support (disable default features)
 
 ## Usage
@@ -149,7 +149,8 @@ fn main() {
 - Colorspaces: `Luma`, `LumaA`, `RGB` and `RGBA`, at 8 or 16 bits. 16 bit samples
   are passed as bytes in big endian order.
 - Palette images: `set_palette` and `set_trns`, with one 8 bit index per pixel.
-- Metadata: `add_icc_profile`, `add_exif_segment` and `set_physical_size`.
+- Metadata: `add_icc_profile`, `add_exif_segment`, `set_physical_size` and
+  `add_text`.
 
 | `PngCompression`     | Deflate level | 7680×4320 photo |
 |----------------------|---------------|-----------------|

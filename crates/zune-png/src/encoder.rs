@@ -112,6 +112,7 @@ struct Animation {
 /// - [`add_icc_profile`](Self::add_icc_profile): an ICC color profile (`iCCP`)
 /// - [`add_exif_segment`](Self::add_exif_segment): EXIF data (`eXIf`)
 /// - [`set_physical_size`](Self::set_physical_size): pixel density (`pHYs`)
+/// - [`add_text`](Self::add_text): a keyword and its text (`tEXt`)
 /// - [`set_palette`](Self::set_palette) and [`set_trns`](Self::set_trns):
 ///   palette and palette transparency (`PLTE`, `tRNS`)
 ///
@@ -132,6 +133,7 @@ pub struct PngEncoder<'a> {
     pub(crate) palette:         Option<&'a [[u8; 3]]>,
     pub(crate) trns:            Option<&'a [u8]>,
     pub(crate) phys:            Option<(u32, u32, u8)>,
+    text:                       Vec<(&'a [u8], &'a [u8])>,
     animation:                  Option<Animation>,
     frames:                     Vec<(&'a [u8], FrameInfo)>
 }
@@ -182,6 +184,18 @@ impl<'a> PngEncoder<'a> {
     /// chunk.
     pub fn add_icc_profile(&mut self, icc: &'a [u8]) {
         self.icc = Some(icc).filter(|x| !x.is_empty());
+    }
+
+    /// Add a text chunk (`tEXt`), such as `Author` or the `Thumb::URI` of a
+    /// thumbnail. Call it once for each keyword; the chunks are written in order,
+    /// before the image data.
+    ///
+    /// Both are Latin-1, which for ASCII is the same as UTF-8. `keyword` is 1 to 79
+    /// printable characters, without spaces at the start, at the end or in a row.
+    /// `text` can be empty, has no null bytes, and uses `\n` for line breaks.
+    /// Otherwise [`encode`](Self::encode) returns an error.
+    pub fn add_text(&mut self, keyword: &'a [u8], text: &'a [u8]) {
+        self.text.push((keyword, text));
     }
 
     /// Make the output an animated PNG (APNG).
@@ -254,11 +268,15 @@ impl<'a> PngEncoder<'a> {
     ///
     /// # Errors
     ///
-    /// If writing fails, or the palette is empty, has more than 256 entries, or
-    /// has fewer entries than `tRNS` values.
+    /// If writing fails, the palette is empty, has more than 256 entries, or
+    /// has fewer entries than `tRNS` values, or a text chunk is not valid (see
+    /// [`add_text`](Self::add_text)).
     pub fn encode_headers<T: ZByteWriterTrait>(
         &self, writer: &mut ZWriter<T>
     ) -> Result<(), ZByteIoError> {
+        if !self.text.iter().all(|(keyword, text)| is_valid_text(keyword, text)) {
+            return Err(ZByteIoError::Generic("Invalid keyword or text in a text chunk"));
+        }
         // write signature
         writer.write_u64_be(PNG_SIGNATURE);
         // write ihdr
@@ -298,6 +316,9 @@ impl<'a> PngEncoder<'a> {
         if self.exif.is_some() {
             write_header_fn(self, writer, b"eXIf", write_exif)?;
         }
+        for (keyword, text) in &self.text {
+            write_chunk_bytes(*b"tEXt", &[*keyword, *text].join(&0), writer)?;
+        }
         Ok(())
     }
 
@@ -314,6 +335,7 @@ impl<'a> PngEncoder<'a> {
     /// - the colorspace is not `Luma`, `LumaA`, `RGB` or `RGBA`, or the depth is
     ///   not 8 or 16 bits
     /// - a palette is set for an image that is not 8 bit `Luma`, or is invalid
+    /// - a text chunk is not valid (see [`add_text`](Self::add_text))
     /// - an animation frame does not fit in the image, or its data is the wrong
     ///   size, or frames were added without
     ///   [`set_animation`](Self::set_animation)
@@ -477,6 +499,16 @@ fn image_size(width: usize, height: usize, options: &EncoderOptions) -> Result<u
         .ok_or(ZByteIoError::Generic("Image size overflows usize"))
 }
 
+/// Whether PNG allows `keyword` and `text` in a `tEXt` chunk.
+fn is_valid_text(keyword: &[u8], text: &[u8]) -> bool {
+    (1..=79).contains(&keyword.len())
+        && keyword.iter().all(|c| matches!(c, 32..=126 | 161..=255))
+        // no spaces at the start, at the end or in a row
+        && keyword.split(|c| *c == b' ').all(|word| !word.is_empty())
+        && !text.contains(&0)
+        && keyword.len() + 1 + text.len() <= PNG_MAX_U31
+}
+
 /// Filter each row of an image and compress the result as a zlib stream.
 fn compress_image(data: &[u8], width: usize, height: usize, options: &EncoderOptions) -> Vec<u8> {
     let components = options.colorspace().num_components() * options.depth().size_of();
@@ -597,6 +629,61 @@ fn test_palette_write() {
     let px = d.decode_raw().unwrap();
     assert_eq!(d.colorspace(), Some(ColorSpace::RGBA));
     assert_eq!(&px[..12], &[255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255, 255]);
+}
+
+#[test]
+fn test_text_round_trip() {
+    use zune_core::bytestream::ZCursor;
+
+    use crate::PngDecoder;
+
+    let options = EncoderOptions::new(4, 3, ColorSpace::Luma, BitDepth::Eight);
+    let long_keyword = [b'k'; 79];
+    let chunks: [(&[u8], &[u8]); 4] = [
+        (b"Thumb::URI", b"file:///home/user/photo.jpg"),
+        (b"Thumb::MTime", b"1704700800"),
+        (b"Comment", b""),
+        (&long_keyword, b"caf\xe9\nsecond line")
+    ];
+
+    let data = [100; 4 * 3];
+    let mut encoder = PngEncoder::new(&data, options);
+    for (keyword, text) in chunks {
+        encoder.add_text(keyword, text);
+    }
+    let mut sink = vec![];
+    encoder.encode(&mut sink).unwrap();
+
+    let mut decoder = PngDecoder::new(ZCursor::new(&sink));
+    assert_eq!(decoder.decode_raw().unwrap(), data);
+    let decoded = &decoder.info().unwrap().text_chunk;
+    assert_eq!(decoded.len(), chunks.len());
+    for (chunk, (keyword, text)) in decoded.iter().zip(chunks) {
+        assert_eq!((&chunk.keyword[..], &chunk.text[..]), (keyword, text));
+    }
+}
+
+#[test]
+fn test_invalid_text_is_an_error() {
+    let options = EncoderOptions::new(4, 3, ColorSpace::Luma, BitDepth::Eight);
+    let too_long = [b'k'; 80];
+    let chunks: [(&[u8], &[u8]); 8] = [
+        (b"", b"text"),
+        (&too_long, b"text"),
+        (b" Title", b"text"),
+        (b"Title ", b"text"),
+        (b"Two  spaces", b"text"),
+        (b"Line\nbreak", b"text"),
+        (b"Nu\0l", b"text"),
+        (b"Title", b"nu\0l")
+    ];
+    for (keyword, text) in chunks {
+        let mut encoder = PngEncoder::new(&[100; 4 * 3], options);
+        encoder.add_text(keyword, text);
+        let mut sink = vec![];
+        assert!(encoder.encode(&mut sink).is_err(), "{keyword:?} {text:?}");
+        assert!(sink.is_empty());
+    }
 }
 
 #[test]
