@@ -166,7 +166,6 @@ impl OperationsTrait for Smush {
                         curr_x,
                         curr_y,
                         img_w,
-                        img_h,
                         out_w,
                     );
                 });
@@ -187,21 +186,36 @@ impl OperationsTrait for Smush {
 }
 
 /// Core logic for smushing two planar buffers together
+///
+/// With a negative offset the output can be smaller than an image, the part
+/// outside the output is not copied.
 fn smush_plane_generic<T: Copy + Default>(
-    src: &[T], dest: &mut [T], x_off: usize, y_off: usize, src_w: usize, src_h: usize,
-    dest_w: usize,
+    src: &[T], dest: &mut [T], x_off: usize, y_off: usize, src_w: usize, dest_w: usize,
 ) {
-    for row in 0..src_h {
-        let src_start = row * src_w;
-        let src_end = src_start + src_w;
-
-        let dest_row = y_off + row;
-        let dest_start = dest_row * dest_w + x_off;
-        let dest_end = dest_start + src_w;
-
-        // Bounds check to ensure we don't panic on negative offsets or mismatched sizes
-        if dest_end <= dest.len() {
-            dest[dest_start..dest_end].copy_from_slice(&src[src_start..src_end]);
-        }
+    let copy_w = src_w.min(dest_w.saturating_sub(x_off));
+    if copy_w == 0 {
+        return;
     }
+    let dest_rows = dest.chunks_exact_mut(dest_w).skip(y_off);
+    for (dest_row, src_row) in dest_rows.zip(src.chunks_exact(src_w)) {
+        dest_row[x_off..x_off + copy_w].copy_from_slice(&src_row[..copy_w]);
+    }
+}
+
+#[test]
+fn image_wider_than_the_output_is_clipped() {
+    use zune_core::colorspace::ColorSpace;
+
+    let wide = [1_u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let mut images = vec![
+        Image::from_u8(&wide, 4, 3, ColorSpace::Luma),
+        Image::from_u8(&[20, 21], 1, 2, ColorSpace::Luma),
+    ];
+    // 4 + 1 - 3 leaves two columns
+    Smush::new(SmushDirection::Horizontal, -3)
+        .execute_multiple(&mut images)
+        .unwrap();
+
+    assert_eq!(images[0].dimensions(), (2, 3));
+    assert_eq!(images[0].flatten_to_u8()[0], [1, 20, 5, 21, 9, 10]);
 }
