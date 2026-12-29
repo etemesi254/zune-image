@@ -3416,6 +3416,22 @@ where
             Marker::APP(13) => {
                 parse_app13(self)?;
             }
+            // These have no length field (ITU-T T.81, Table B.1). Reading one would swallow the
+            // next segment.
+            Marker::SOI => {
+                if !self.headers_decoded || self.options.strict_mode() {
+                    return Err(DecodeErrors::FormatStatic("Duplicate SOI marker"));
+                }
+                warn!("Skipping duplicate SOI marker outside of a scan");
+            }
+            Marker::RST(_) | Marker::UNKNOWN(0x01) => {
+                if self.options.strict_mode() {
+                    return Err(DecodeErrors::Format(format!(
+                        "Marker {m:?} found where not expected"
+                    )));
+                }
+                warn!("Skipping marker {m:?} outside of a scan");
+            }
             _ => {
                 warn!("Capabilities for processing marker \"{m:?}\" not implemented");
                 self.skip_marker_payload()?;

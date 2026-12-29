@@ -598,6 +598,62 @@ fn buffered_unexpected_marker_and_dnl_publication_bounds() {
 }
 
 #[test]
+fn markers_without_a_length_do_not_swallow_the_next_segment() {
+    for (marker, name) in [(0xD0, "RST(0)"), (0x01, "UNKNOWN(1)"), (0xD8, "SOI")] {
+        let mut data = frame(8, 8, &[(1, 0x11)]);
+        let sof = data
+            .windows(2)
+            .position(|bytes| bytes == [0xFF, 0xC0])
+            .unwrap();
+        data.splice(sof..sof, [0xFF, marker]);
+        scan(&mut data, &[1], &[(0, false)]);
+        data.extend_from_slice(&[0xFF, 0xD9]);
+
+        let decode =
+            |strict| JpegDecoder::new_with_options(ZCursor::new(&data), options(strict)).decode();
+        let strict = format!("{:?}", decode(true).unwrap_err());
+        assert!(strict.contains(name), "{strict}");
+        if name == "SOI" {
+            let lenient = format!("{:?}", decode(false).unwrap_err());
+            assert!(lenient.contains("Duplicate SOI marker"), "{lenient}");
+        } else {
+            assert_eq!(decode(false).unwrap(), [128; 8 * 8 * 3]);
+        }
+    }
+
+    // A stray SOI between progressive scans also has no length field: strict rejects it,
+    // and lenient skips it rather than reading the next SOS marker as a segment length.
+    let mut clean = frame(8, 8, &[(1, 0x11), (2, 0x11), (3, 0x11)]);
+    let sof = clean.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap();
+    clean[sof + 1] = 0xC2;
+    clean.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0, 0x0F]);
+    let between = clean.len();
+    clean.extend_from_slice(&[
+        0xFF, 0xDA, 0, 10, 2, 2, 0, 3, 0, 0, 0, 0, 0x68, 0x03, 0xFF, 0xD9
+    ]);
+    let expected = JpegDecoder::new_with_options(ZCursor::new(&clean), options(false))
+        .decode()
+        .unwrap();
+    assert_ne!(expected, [128; 8 * 8 * 3]);
+
+    let mut with_soi = clean;
+    with_soi.splice(between..between, [0xFF, 0xD8]);
+    let strict = format!(
+        "{:?}",
+        JpegDecoder::new_with_options(ZCursor::new(&with_soi), options(true))
+            .decode()
+            .unwrap_err()
+    );
+    assert!(strict.contains("Duplicate SOI marker"), "{strict}");
+    assert_eq!(
+        JpegDecoder::new_with_options(ZCursor::new(&with_soi), options(false))
+            .decode()
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn malformed_entropy_is_bounded_with_and_without_end_markers() {
     let mut random = 1_u32;
     for length in 0..32 {
