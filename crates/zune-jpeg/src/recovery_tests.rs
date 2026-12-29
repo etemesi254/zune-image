@@ -484,6 +484,26 @@ fn premature_scan_marker_is_recoverable_only_in_lenient_mode() {
     assert_eq!(lenient.decode().unwrap().len(), 16 * 16 * 3);
 }
 
+#[cfg(feature = "arith")]
+#[test]
+fn arithmetic_data_may_end_before_the_last_row() {
+    // Four equal blocks in two rows. The first row reads all the data, and a comment follows.
+    let mut data = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    data.extend_from_slice(&[8; 64]);
+    data.extend_from_slice(&[0xFF, 0xC9, 0, 11, 8, 0, 16, 0, 16, 1, 1, 0x11, 0]);
+    data.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 0xFE, 0xC8, 0x68]);
+    data.extend_from_slice(&[0xFF, 0xFE, 0, 2, 0xFF, 0xD9]);
+
+    for strict in [false, true] {
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&data), options(strict));
+        let pixels = decoder.decode().unwrap();
+        let wrong_row = pixels
+            .chunks_exact(16 * 3)
+            .position(|row| row != [110; 16 * 3]);
+        assert_eq!(wrong_row, None, "strict {strict}");
+    }
+}
+
 #[test]
 fn buffered_fast_huffman_recovery_preserves_publication() {
     for bad_last in [false, true] {
