@@ -189,67 +189,52 @@ impl HuffmanTable {
                 // l -> Current code length,
                 // p => Its index in self.code and self.values
                 // Generate left justified code followed by all possible bit sequences
-                let mut look_bits = (huff_code[p] as usize) << (HUFF_LOOKAHEAD - l);
+                let look_bits = (huff_code[p] as usize) << (HUFF_LOOKAHEAD - l);
+                let entry = (i32::from(l) << HUFF_LOOKAHEAD) | i32::from(self.values[p]);
 
-                for _ in 0..1 << (HUFF_LOOKAHEAD - l) {
-                    self.lookup[look_bits] =
-                        (i32::from(l) << HUFF_LOOKAHEAD) | i32::from(self.values[p]);
-                    look_bits += 1;
-                }
+                self.lookup[look_bits..look_bits + (1 << (HUFF_LOOKAHEAD - l))].fill(entry);
 
                 p += 1;
             }
         }
         // build an ac table that does an equivalent of decode and receive_extend
         if !is_dc {
-            let mut fast = [255; 1 << HUFF_LOOKAHEAD];
-            // Iterate over number of symbols
+            // One entry decodes both the magnitude and the value of a small AC coefficient.
+            // All entries that start with the same code and the same magnitude bits hold the
+            // same value, so each (symbol, magnitude bits) pair is one fill.
+            let mut fast_ac = [0_i16; 1 << HUFF_LOOKAHEAD];
+
             for i in 0..num_symbols {
-                // get code size for an item
-                let s = huff_size[i];
+                // code length of this symbol
+                let len = huff_size[i];
 
-                if s <= HUFF_LOOKAHEAD {
-                    // if it's lower than what we need for our lookup table create the table
-                    let c = (huff_code[i] << (HUFF_LOOKAHEAD - s)) as usize;
-                    let m = (1 << (HUFF_LOOKAHEAD - s)) as usize;
-
-                    for j in 0..m {
-                        fast[c + j] = i as i16;
-                    }
+                if len > HUFF_LOOKAHEAD {
+                    // lengths never decrease
+                    break;
                 }
-            }
+                let rs = self.values[i];
+                // run length in the upper 4 bits, number of magnitude bits in the lower 4
+                let run = i16::from(rs >> 4);
+                let mag_bits = rs & 15;
+                let total = len + mag_bits;
 
-            // build a table that decodes both magnitude and value of small ACs in
-            // one go.
-            let mut fast_ac = [0; 1 << HUFF_LOOKAHEAD];
+                if mag_bits == 0 || total > HUFF_LOOKAHEAD {
+                    continue;
+                }
+                let base = (huff_code[i] as usize) << (HUFF_LOOKAHEAD - len);
+                // number of entries that share one value of the magnitude bits
+                let repeat = 1_usize << (HUFF_LOOKAHEAD - total);
+                let m = 1_i16 << (mag_bits - 1);
 
-            for i in 0..(1 << HUFF_LOOKAHEAD) {
-                let fast_v = fast[i];
+                for v in 0..(1_i16 << mag_bits) {
+                    // receive_extend
+                    let k = if v < m { v + (!0_i16 << mag_bits) + 1 } else { v };
 
-                if fast_v < 255 {
-                    // get symbol value from AC table
-                    let rs = self.values[fast_v as usize];
-                    // shift by 4 to get run length
-                    let run = i16::from((rs >> 4) & 15);
-                    // get magnitude bits stored at the lower 3 bits
-                    let mag_bits = i16::from(rs & 15);
-                    // length of the bit we've read
-                    let len = i16::from(huff_size[fast_v as usize]);
+                    // if result is small enough fit into fast ac table
+                    if (-128..=127).contains(&k) {
+                        let at = base + (v as usize) * repeat;
 
-                    if mag_bits != 0 && (len + mag_bits) <= i16::from(HUFF_LOOKAHEAD) {
-                        // magnitude code followed by receive_extend code
-                        let mut k = ((((i as u16) << (len as u8)) & ((1_u16 << HUFF_LOOKAHEAD) - 1))
-                            >> (HUFF_LOOKAHEAD - (mag_bits as u8))) as i16;
-                        let m = 1 << (mag_bits - 1);
-
-                        if k < m {
-                            k += (!0_i16 << mag_bits) + 1;
-                        }
-
-                        // if result is small enough fit into fast ac table
-                        if (-128..=127).contains(&k) {
-                            fast_ac[i] = (k << 8) + (run << 4) + (len + mag_bits);
-                        }
+                        fast_ac[at..at + repeat].fill((k << 8) + (run << 4) + i16::from(total));
                     }
                 }
             }
@@ -270,5 +255,66 @@ impl HuffmanTable {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HuffmanTable, HUFF_LOOKAHEAD};
+
+    #[test]
+    fn lookup_tables_match_decoding_bit_by_bit() {
+        // Code counts for lengths 1 to 16: the luminance AC table of T.81 Annex K, one code of
+        // each length, and 256 symbols with codes of 8 and 9 bits.
+        let mut dense = [0; 17];
+        dense[8] = 255;
+        dense[9] = 1;
+        let counts = [
+            [0, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125],
+            [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            dense
+        ];
+        // Every run and size appears early, with a short code.
+        let mut values = [0; 256];
+        for (value, index) in values.iter_mut().zip(0_u8..=255) {
+            *value = index.wrapping_mul(37).wrapping_add(1);
+        }
+        for codes in counts {
+            let table = HuffmanTable::new(&codes, values, false, false).unwrap();
+            let fast_ac = table.ac_lookup.unwrap();
+
+            for (bits, (&entry, &fast)) in table.lookup.iter().zip(&fast_ac).enumerate() {
+                let take = |start: u8, len: u8| {
+                    (bits as i32 >> (HUFF_LOOKAHEAD - start - len)) & ((1 << len) - 1)
+                };
+                // Figure F.16: read one more bit until the code is in the range of its length.
+                let (mut first_code, mut index) = (0, 0);
+                let mut expected = (i32::from(HUFF_LOOKAHEAD) + 1) << HUFF_LOOKAHEAD;
+                let mut expected_fast = 0;
+                for len in 1..=HUFF_LOOKAHEAD {
+                    let count = i32::from(codes[usize::from(len)]);
+                    let code = take(0, len) - first_code;
+                    if code < count {
+                        let symbol = values[(index + code) as usize];
+                        let (run, size) = (i32::from(symbol >> 4), symbol & 15);
+                        expected = (i32::from(len) << HUFF_LOOKAHEAD) | i32::from(symbol);
+                        if size != 0 && len + size <= HUFF_LOOKAHEAD {
+                            let mut value = take(len, size);
+                            if value < 1 << (size - 1) {
+                                value -= (1 << size) - 1;
+                            }
+                            if (-128..=127).contains(&value) {
+                                expected_fast = (value << 8) + (run << 4) + i32::from(len + size);
+                            }
+                        }
+                        break;
+                    }
+                    index += count;
+                    first_code = (first_code + count) << 1;
+                }
+                assert_eq!(entry, expected, "{bits:010b}");
+                assert_eq!(i32::from(fast), expected_fast, "{bits:010b}");
+            }
+        }
     }
 }
