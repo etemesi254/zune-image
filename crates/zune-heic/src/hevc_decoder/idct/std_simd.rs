@@ -59,14 +59,22 @@ fn shift_clip(val: i32, shift: i32) -> i16 {
     let offset = (1i32 << shift) >> 1;
     ((val + offset) >> shift).clamp(-32768, 32767) as i16
 }
+
+/// Saturate to the `i16` range, then narrow.
+///
+/// The clamp has to happen on the `i32` lanes: `cast` wraps, so once the value is an `i16` it is
+/// always in range and there is nothing left to clamp.
+#[inline(always)]
+fn clip_to_i16(vals: i32x4) -> i16x4 {
+    vals.simd_clamp(i32x4::splat(-32768), i32x4::splat(32767))
+        .cast::<i16>()
+}
+
 #[inline(always)]
 fn shift_clip_x4(vals: &[i32; 4], shift: i32) -> [i16; 4] {
     let offset = i32x4::splat((1i32 << shift) >> 1);
     let shifted = (i32x4::from_array(*vals) + offset) >> i32x4::splat(shift);
-    shifted
-        .cast::<i16>()
-        .simd_clamp(i16x4::splat(-32768), i16x4::splat(32767))
-        .to_array()
+    clip_to_i16(shifted).to_array()
 }
 
 #[inline(always)]
@@ -94,10 +102,7 @@ fn shift_clip_x16(vals: &[i32; 16], shift: i32) -> [i16; 16] {
         let base = chunk * 4;
         let v = i32x4::from_slice(&vals[base..base + 4]);
         let s = (v + i32x4::splat(offset)) >> i32x4::splat(shift);
-        let c = s
-            .cast::<i16>()
-            .simd_clamp(i16x4::splat(-32768), i16x4::splat(32767));
-        out[base..base + 4].copy_from_slice(&c.to_array());
+        out[base..base + 4].copy_from_slice(&clip_to_i16(s).to_array());
     }
     out
 }
@@ -110,10 +115,7 @@ fn shift_clip_x32(vals: &[i32; 32], shift: i32) -> [i16; 32] {
         let base = chunk * 4;
         let v = i32x4::from_slice(&vals[base..base + 4]);
         let s = (v + i32x4::splat(offset)) >> i32x4::splat(shift);
-        let c = s
-            .cast::<i16>()
-            .simd_clamp(i16x4::splat(-32768), i16x4::splat(32767));
-        out[base..base + 4].copy_from_slice(&c.to_array());
+        out[base..base + 4].copy_from_slice(&clip_to_i16(s).to_array());
     }
     out
 }
@@ -121,10 +123,7 @@ fn shift_clip_x32(vals: &[i32; 32], shift: i32) -> [i16; 32] {
 // Raw helper used by x8 — takes already-shifted i32x4, clamps to i16x4
 #[inline(always)]
 fn shift_clip_x4_raw(vals: [i32; 4]) -> [i16; 4] {
-    i32x4::from_array(vals)
-        .cast::<i16>()
-        .simd_clamp(i16x4::splat(-32768), i16x4::splat(32767))
-        .to_array()
+    clip_to_i16(i32x4::from_array(vals)).to_array()
 }
 
 // ---------------------------------------------------------------------------
