@@ -85,9 +85,7 @@ pub(crate) struct Components {
     pub x: usize,
     pub w2: usize,
     pub y: usize,
-    pub sample_ratio: SampleRatios,
-    // a very annoying bug
-    pub fix_an_annoying_bug: usize
+    pub sample_ratio: SampleRatios
 }
 
 impl Components {
@@ -185,8 +183,7 @@ impl Components {
             x: 0,
             y: 0,
             w2: 0,
-            sample_ratio: SampleRatios::None,
-            fix_an_annoying_bug: 1
+            sample_ratio: SampleRatios::None
         })
     }
     /// Setup space for upsampling
@@ -235,7 +232,7 @@ impl Components {
         let upsample_len = self
             .width_stride
             .checked_mul(self.sample_ratio.sample())
-            .and_then(|len| len.checked_mul(self.fix_an_annoying_bug))
+            .and_then(|len| len.checked_mul(self.vertical_sample))
             .and_then(|len| len.checked_mul(8))
             .ok_or(DecodeErrors::FormatStatic(
                 "Upsampling scanline buffer size overflow"

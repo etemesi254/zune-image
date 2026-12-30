@@ -301,6 +301,76 @@ fn luma_matches_y_of_ycbcr_for_interleaved_422_images() {
     }
 }
 
+// 33x35 images with a chroma component that has larger sampling factors than Y.
+// The names give the sample ratio of Y.
+fn images_with_sampled_y() -> [(&'static str, &'static [u8]); 7] {
+    [
+        (
+            "H",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_h_33x35.jpg")
+        ),
+        (
+            "V",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_v_33x35.jpg")
+        ),
+        (
+            "HV",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_hv_33x35.jpg")
+        ),
+        (
+            "Generic",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_generic_33x35.jpg")
+        ),
+        (
+            "H with vertically sampled chroma",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_h_chroma_v_33x35.jpg")
+        ),
+        (
+            "Generic with vertically sampled chroma",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_generic_chroma_v_33x35.jpg")
+        ),
+        (
+            "progressive HV",
+            include_bytes!("../../../test-images/jpeg/luma_sampled_hv_progressive_33x35.jpg")
+        )
+    ]
+}
+
+#[test]
+fn luma_matches_y_of_ycbcr_when_y_has_fewer_samples_than_chroma() {
+    for (name, data) in images_with_sampled_y() {
+        // A truncated image also flushes the rows that wait for the next MCU row.
+        for data in [data, &data[..data.len() - 10]] {
+            let (luma, dimensions) = decode(data, ColorSpace::Luma);
+            let (ycbcr, _) = decode_into(data, ColorSpace::YCbCr);
+            let y: Vec<u8> = ycbcr.iter().step_by(3).copied().collect();
+
+            assert_eq!(dimensions, (33, 35), "{name}");
+            assert!(luma == y, "{name}, {} bytes", data.len());
+        }
+    }
+}
+
+#[test]
+fn scanlines_match_decode_when_y_has_fewer_samples_than_chroma() {
+    for (name, data) in images_with_sampled_y() {
+        for colorspace in [ColorSpace::Luma, ColorSpace::RGB] {
+            let (expected, (width, _)) = decode(data, colorspace);
+            let stride = width * colorspace.num_components();
+            let options = DecoderOptions::default().jpeg_set_out_colorspace(colorspace);
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
+            decoder.decode_headers().unwrap();
+
+            let mut session = decoder.scanline_output();
+            let mut output = vec![0; expected.len()];
+            for row in output.chunks_exact_mut(stride) {
+                session.read_scanlines(row, stride).unwrap();
+            }
+            assert!(output == expected, "{name}, {colorspace:?}");
+        }
+    }
+}
+
 #[test]
 fn luma_matches_y_of_ycbcr_when_scan_ends_before_next_restart() {
     let original = include_bytes!("../../../test-images/jpeg/scan_after_complete_scan.jpg");
