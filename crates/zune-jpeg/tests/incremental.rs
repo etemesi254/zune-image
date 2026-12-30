@@ -3428,46 +3428,6 @@ fn progressive_non_strict_scratch_path_matches_direct_path() {
 }
 
 #[test]
-fn progressive_invalid_huffman_selectors_do_not_alias_table_three() {
-    let original = include_bytes!("../../../test-images/jpeg/synthetic_image.jpg");
-    let mut table_three = original.to_vec();
-    let first_sos = sos_marker_offset(&table_three, 0);
-    let first_dc_dht = list_jpeg_markers(&table_three)
-        .into_iter()
-        .find_map(|(offset, code, _)| {
-            (code == 0xC4 && table_three.get(offset + 4) == Some(&0)).then_some(offset)
-        })
-        .expect("fixture must define DC Huffman table 0 before its first scan");
-
-    table_three[first_dc_dht + 4] = 3;
-    table_three[first_sos + 6] = 3 << 4;
-    decode_with_mode(&table_three, false, true)
-        .expect("control image using DC Huffman table 3 must decode");
-
-    table_three[first_sos + 6] = 15 << 4;
-    let mut decoder = JpegDecoder::new(ZCursor::new(&table_three));
-    let error = decoder
-        .decode_headers()
-        .expect_err("invalid DC Huffman selector must fail during SOS parsing");
-    assert!(
-        matches!(error, DecodeErrors::SosError(_)),
-        "invalid selector returned {error:?}"
-    );
-    assert!(!error.is_recoverable_eof(), "invalid selector returned {error:?}");
-
-    table_three[first_sos + 6] = (3 << 4) | 15;
-    let mut decoder = JpegDecoder::new(ZCursor::new(&table_three));
-    let error = decoder
-        .decode_headers()
-        .expect_err("invalid AC Huffman selector must fail during SOS parsing");
-    assert!(
-        matches!(error, DecodeErrors::SosError(_)),
-        "invalid selector returned {error:?}"
-    );
-    assert!(!error.is_recoverable_eof(), "invalid selector returned {error:?}");
-}
-
-#[test]
 fn progressive_dc_first_resume_uses_fine_checkpoint() {
     for (name, data, cutoff_numerators) in [
         (

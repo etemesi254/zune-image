@@ -655,17 +655,6 @@ pub(crate) fn parse_sos<T: ZByteReaderTrait>(
             // lower four bits contain ac huffman destination table
             let y = cursor.read_u8()?;
 
-            if !image.is_arithmetic {
-                let dc_table = usize::from(y >> 4);
-                let ac_table = usize::from(y & 0x0F);
-                if dc_table >= MAX_COMPONENTS || ac_table >= MAX_COMPONENTS {
-                    return Err(DecodeErrors::SosError(format!(
-                        "Invalid Huffman table selectors DC={dc_table}, AC={ac_table}; expected 0-{}",
-                        MAX_COMPONENTS - 1
-                    )));
-                }
-            }
-
             let mut j = 0;
             while j < image.info.components {
                 if image.components[j as usize].id == id {

@@ -1041,7 +1041,13 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         resume_position: Option<(usize, usize)>, require_real_dc: bool
     ) -> Result<(), DecodeErrors> {
         let (mcu_width, mcu_height) = self.get_non_interleaved_dimensions(k);
-        let dc_pos = self.components[k].dc_huff_table;
+        // Only Huffman tables 0 to 3 exist; arithmetic conditioning tables use 0 to 15.
+        // Strict mode looks the selector up as written; lenient Huffman wraps as in #540.
+        let dc_pos = if self.options.strict_mode() || self.is_arithmetic {
+            self.components[k].dc_huff_table
+        } else {
+            self.components[k].dc_huff_table % MAX_COMPONENTS
+        };
         let width_stride = self.components[k].width_stride / 8;
         let (resume_row, resume_col) = resume_position.unwrap_or((0, 0));
         let mut publication_valid = progressive_input_is_coded(stream);
