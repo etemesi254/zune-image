@@ -77,3 +77,19 @@ fn test_palette_row_padding() {
         }
     }
 }
+
+#[test]
+fn truncated_8bit_palette_is_an_error() {
+    // 4x2, 8 bits per pixel, 2 colour palette
+    let mut bmp = b"BM".to_vec();
+    for v in [70u32, 0, 62, 40, 4, 2, 1 | (8 << 16), 0, 8, 0, 0, 2, 0] {
+        bmp.extend_from_slice(&v.to_le_bytes());
+    }
+    bmp.extend_from_slice(&[0, 0, 0, 0, 255, 255, 255, 0]);
+    bmp.extend_from_slice(&[0, 1, 0, 1, 1, 0, 1, 0]);
+
+    assert!(BmpDecoder::new(ZCursor::new(&bmp)).decode().is_ok());
+    assert!(BmpDecoder::new(ZCursor::new(&bmp[..bmp.len() - 4]))
+        .decode()
+        .is_err());
+}
