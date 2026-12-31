@@ -117,7 +117,7 @@ fn main() -> Result<(), ImageErrors> {
 | PPM, PGM, PBM, PAM, PFM | zune-ppm         | zune-ppm                      | -         | Yes           |
 | Farbfeld                | zune-farbfeld    | zune-farbfeld                 | -         | Yes           |
 | Radiance HDR            | zune-hdr         | zune-hdr                      | -         | Yes           |
-| BMP                     | zune-bmp         | -                             | -         | Yes           |
+| BMP                     | zune-bmp         | zune-bmp                      | -         | Yes           |
 | PSD                     | zune-psd         | -                             | -         | Yes           |
 
 Every format is a Cargo feature of `zune-image`, and all are enabled by default.
@@ -212,7 +212,7 @@ one. Registering a built-in format such as `ImageFormat::PNG` replaces its decod
 | [zune-ppm](crates/zune-ppm)              | PPM, PGM, PBM, PAM and PFM decoder and encoder                             |
 | [zune-farbfeld](crates/zune-farbfeld)    | Farbfeld decoder and encoder                                               |
 | [zune-hdr](crates/zune-hdr)              | Radiance HDR decoder and encoder                                           |
-| [zune-bmp](crates/zune-bmp)              | BMP decoder                                                                |
+| [zune-bmp](crates/zune-bmp)              | BMP decoder and encoder                                                    |
 | [zune-psd](crates/zune-psd)              | PSD decoder                                                                |
 | [zune-inflate](crates/zune-inflate)      | Deflate, zlib and gzip decompressor and compressor                         |
 | [zune-isobmff](crates/zune-isobmff)      | ISO base media file format box parsing, used by the HEIF decoder           |

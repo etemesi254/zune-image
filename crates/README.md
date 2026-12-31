@@ -5,7 +5,7 @@ This directory contains the crates for libraries distributed within `zune-image`
 | crate         | reason                                                             |
 |---------------|--------------------------------------------------------------------|
 | zune-bin      | Binary for the crate                                               |
-| zune-bmp      | BMP decoder                                                        |
+| zune-bmp      | BMP decoding and encoding                                          |
 | zune-core     | Core routines shared amongst image codecs(io,colorspace info etc)  |
 | zune-farbfeld | Farbfeld image decoder and encoder                                 |
 | zune-gif      | GIF decoding and encoding, including animated GIFs                 |

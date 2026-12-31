@@ -1,6 +1,6 @@
 ## zune-bmp
 
-A lean, mean and green BMP decoder.
+A lean, mean and green BMP decoder and encoder.
 
 This crate contains a fast implemtnation of a BMP decoder
 with battery included support for the esoteric parts of the spec
@@ -29,6 +29,25 @@ fn main()->Result<(),BmpDecodeErrors>{
 
 }
 
+```
+
+### Encoding
+
+`BmpEncoder` takes 8 bit pixels, top row first. It writes uncompressed BMP
+with a grey palette for Luma, 24 bit BGR for RGB, or 32 bit BGRA for RGBA.
+RGBA uses an sRGB `BITMAPV5HEADER` with explicit channel masks and no embedded
+color profile.
+
+```rust
+use zune_bmp::BmpEncoder;
+use zune_bmp::zune_core::bit_depth::BitDepth;
+use zune_bmp::zune_core::colorspace::ColorSpace;
+use zune_bmp::zune_core::options::EncoderOptions;
+
+let pixels = [255, 0, 0, 0, 255, 0];
+let options = EncoderOptions::new(2, 1, ColorSpace::RGB, BitDepth::Eight);
+let mut file = vec![];
+BmpEncoder::new(&pixels, options).encode(&mut file).unwrap();
 ```
 
 ### Security

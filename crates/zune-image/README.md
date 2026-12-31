@@ -88,7 +88,7 @@ fn main() -> Result<(), ImageErrors> {
 | PPM, PGM, PBM, PAM, PFM | [zune-ppm]       | [zune-ppm]                   | `ppm`       |
 | Farbfeld                | [zune-farbfeld]  | [zune-farbfeld]              | `farbfeld`  |
 | Radiance HDR            | [zune-hdr]       | [zune-hdr]                   | `hdr`       |
-| BMP                     | [zune-bmp]       | -                            | `bmp`       |
+| BMP                     | [zune-bmp]       | [zune-bmp]                   | `bmp`       |
 | PSD                     | [zune-psd]       | -                            | `psd`       |
 | HEIC                    | [zune-heic]      | -                            | `heic`      |
 | JPEG 2000               | [hayro-jpeg2000] | -                            | `jpeg_2000` |

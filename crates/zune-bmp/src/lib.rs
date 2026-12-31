@@ -5,10 +5,10 @@
  *
  * You can redistribute it or modify it under terms of the MIT, Apache License or Zlib license
  */
-//! A versatile BMP decoder
+//! A versatile BMP decoder and encoder
 //!
 //! This crate features a BMP decoder capable of decoding
-//! multiple BMP images fast
+//! multiple BMP images fast and an encoder for uncompressed 8 bit Luma, RGB and RGBA pixels.
 //!
 //! # Features
 //! - `no_std` by default with `alloc` feature
@@ -24,6 +24,8 @@
 //! # Unsupported formats
 //! - Embedded PNG and JPEGs
 //! - Images with embedded color profiles. (the embedded color profile is ignored)
+//!
+//! See [`BmpEncoder`] for an encoding example.
 //!
 //! # Features
 //!  - `log`: Use the `log` crate features to print image information when decoding
@@ -77,12 +79,17 @@ extern crate alloc;
 
 extern crate core;
 
+#[cfg(feature = "std")]
+extern crate std;
+
 pub use zune_core;
 
 pub use crate::decoder::{probe_bmp, BmpDecoder};
-pub use crate::errors::BmpDecoderErrors;
+pub use crate::encoder::{BmpEncoder, SUPPORTED_COLORSPACES};
+pub use crate::errors::{BmpDecoderErrors, BmpEncodeErrors};
 
 mod common;
 mod decoder;
+mod encoder;
 mod errors;
 mod utils;

@@ -7,9 +7,11 @@
  */
 
 use alloc::string::String;
-use core::fmt::{Debug, Formatter};
+use core::fmt::{Debug, Display, Formatter};
 
+use zune_core::bit_depth::BitDepth;
 use zune_core::bytestream::ZByteIoError;
+use zune_core::colorspace::ColorSpace;
 
 /// BMP errors that can occur during decoding
 #[non_exhaustive]
@@ -68,5 +70,58 @@ impl Debug for BmpDecoderErrors {
 impl From<ZByteIoError> for BmpDecoderErrors {
     fn from(value: ZByteIoError) -> Self {
         BmpDecoderErrors::IoErrors(value)
+    }
+}
+
+/// Errors possible while encoding a BMP image
+pub enum BmpEncodeErrors {
+    /// The encoder takes 8 bit samples only
+    UnsupportedBitDepth(BitDepth),
+    /// The encoder takes `Luma`, `RGB` and `RGBA` only
+    UnsupportedColorSpace(ColorSpace),
+    /// Width is zero
+    ZeroWidth,
+    /// Width or height is above `i32::MAX`
+    UnsupportedDimensions(usize, usize),
+    /// The encoded file exceeds the BMP file size or platform buffer limit
+    FileTooLarge,
+    /// The input does not hold `width * height * components` bytes
+    WrongInputSize(usize, usize),
+    /// The sink could not be written to
+    IoErrors(ZByteIoError)
+}
+
+impl Debug for BmpEncodeErrors {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::UnsupportedBitDepth(depth) => write!(f, "Unsupported bit depth {depth:?}"),
+            Self::UnsupportedColorSpace(colorspace) => {
+                write!(f, "Unsupported colorspace {colorspace:?}")
+            }
+            Self::ZeroWidth => write!(f, "Width must be greater than zero"),
+            Self::UnsupportedDimensions(width, height) => {
+                write!(f, "Dimensions {width}x{height} are not within 1..=2147483647")
+            }
+            Self::FileTooLarge => write!(f, "Encoded BMP is too large"),
+            Self::WrongInputSize(expected, found) => {
+                write!(f, "Expected {expected} input bytes, found {found}")
+            }
+            Self::IoErrors(err) => write!(f, "I/O error: {err:?}")
+        }
+    }
+}
+
+impl Display for BmpEncodeErrors {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        Debug::fmt(self, f)
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for BmpEncodeErrors {}
+
+impl From<ZByteIoError> for BmpEncodeErrors {
+    fn from(value: ZByteIoError) -> Self {
+        Self::IoErrors(value)
     }
 }

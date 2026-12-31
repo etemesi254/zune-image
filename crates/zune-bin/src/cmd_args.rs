@@ -57,7 +57,7 @@ pub enum CmdImageFormats {
 }
 impl ValueEnum for CmdImageFormats {
     fn value_variants<'a>() -> &'a [Self] {
-        // formats that can be written; BMP and PSD can only be read
+        // formats that can be written
         &[
             Self::Format(ImageFormat::JPEG),
             Self::Format(ImageFormat::JPEG_XL),
@@ -70,6 +70,7 @@ impl ValueEnum for CmdImageFormats {
             Self::Format(ImageFormat::GIF),
             Self::Format(ImageFormat::TIFF),
             Self::Format(ImageFormat::TGA),
+            Self::Format(ImageFormat::BMP),
         ]
     }
 
@@ -87,6 +88,7 @@ impl ValueEnum for CmdImageFormats {
                 ImageFormat::GIF => Some(PossibleValue::new("gif")),
                 ImageFormat::TIFF => Some(PossibleValue::new("tiff").alias("tif")),
                 ImageFormat::TGA => Some(PossibleValue::new("tga")),
+                ImageFormat::BMP => Some(PossibleValue::new("bmp")),
                 _ => None,
             },
         }
