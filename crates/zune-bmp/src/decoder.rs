@@ -1070,7 +1070,7 @@ where
 
             for out_stride in buf.rchunks_exact_mut(self.width * 4).take(self.height) {
                 for chunks in out_stride.chunks_exact_mut(4) {
-                    let byte = self.bytes.read_u8();
+                    let byte = self.bytes.read_u8_err()?;
                     let entry = palette[usize::from(byte)];
 
                     chunks[0] = entry.red;
@@ -1083,7 +1083,7 @@ where
         } else {
             for out_stride in buf.rchunks_exact_mut(self.width * 3).take(self.height) {
                 for chunks in out_stride.chunks_exact_mut(3) {
-                    let byte = self.bytes.read_u8();
+                    let byte = self.bytes.read_u8_err()?;
                     let entry = palette[usize::from(byte)];
 
                     chunks[0] = entry.red;
