@@ -108,9 +108,9 @@ fn saving_to_a_format_without_encoder_keeps_the_existing_file() {
     use crate::image::Image;
 
     let dir = test_dir("save-no-encoder");
-    let path = dir.join("existing.bmp");
+    let path = dir.join("existing.psd");
     std::fs::write(&path, b"keep me").unwrap();
-    let result = Image::fill(7_u8, ColorSpace::Luma, 8, 8).save_to(&path, ImageFormat::BMP);
+    let result = Image::fill(7_u8, ColorSpace::Luma, 8, 8).save_to(&path, ImageFormat::PSD);
     assert!(result.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
     let _ = std::fs::remove_dir_all(&dir);
@@ -314,4 +314,53 @@ mod registered_decoders {
         let image = read(b"P5 1 1 255 \x09").unwrap();
         assert_eq!(image.metadata().image_format(), Some(ImageFormat::PPM));
     }
+}
+
+#[cfg(all(feature = "bmp", feature = "std"))]
+#[test]
+fn bmp_encodes_alpha_converts_pixels_and_saves_by_extension() {
+    use zune_core::bit_depth::BitDepth;
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
+
+    use crate::image::Image;
+    use crate::metadata::AlphaState;
+
+    let rgba = [10, 20, 30, 64, 100, 110, 120, 128];
+    let image = Image::from_u8(&rgba, 1, 2, ColorSpace::RGBA);
+    let bytes = image.write_to_vec(ImageFormat::BMP).unwrap();
+    let decoded = Image::read(ZCursor::new(bytes), DecoderOptions::default()).unwrap();
+    assert_eq!(decoded.colorspace(), ColorSpace::RGBA);
+    assert_eq!(decoded.to_u8()[0], rgba);
+
+    // BMP has no flag for premultiplied alpha, so the colors are converted
+    let premultiplied = [10, 20, 30, 64, 100, 110, 120, 128, 7, 8, 9, 0];
+    let mut image = Image::from_u8(&premultiplied, 1, 3, ColorSpace::RGBA);
+    image.metadata.set_alpha(AlphaState::PreMultiplied);
+    let bytes = image.write_to_vec(ImageFormat::BMP).unwrap();
+    let decoded = Image::read(ZCursor::new(bytes), DecoderOptions::default()).unwrap();
+    assert!(!decoded.metadata().is_premultiplied_alpha());
+    assert_eq!(decoded.to_u8()[0], [40, 80, 120, 64, 199, 219, 239, 128, 0, 0, 0, 0]);
+
+    let luma_alpha = Image::from_u8(&[18, 123, 91, 45], 1, 2, ColorSpace::LumaA);
+    let bytes = luma_alpha.write_to_vec(ImageFormat::BMP).unwrap();
+    let decoded = Image::read(ZCursor::new(bytes), DecoderOptions::default()).unwrap();
+    assert_eq!(decoded.colorspace(), ColorSpace::RGBA);
+    assert_eq!(decoded.to_u8()[0], [18, 18, 18, 123, 91, 91, 91, 45]);
+
+    assert!(ImageFormat::BMP.has_encoder());
+    assert_eq!(ImageFormat::encoder_for_extension("bmp"), Some(ImageFormat::BMP));
+    assert_eq!(ImageFormat::encoder_for_extension("dib"), None);
+
+    let dir = test_dir("save-bmp");
+    let path = dir.join("grey.bmp");
+    let luma = Image::from_u16(&[0, 65535], 1, 2, ColorSpace::Luma);
+    luma.save(&path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(&bytes[28..30], &8_u16.to_le_bytes());
+    let decoded = Image::read(ZCursor::new(bytes), DecoderOptions::default()).unwrap();
+    assert_eq!(decoded.depth(), BitDepth::Eight);
+    assert_eq!(decoded.to_u8()[0], [0, 0, 0, 255, 255, 255]);
 }

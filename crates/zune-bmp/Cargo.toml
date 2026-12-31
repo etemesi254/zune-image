@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0 OR Zlib"
 keywords = ["bmp", "bmp-decoder", "decoder"]
 categories = ["multimedia::images"]
 exclude = ["fuzz/*"]
-description = "A fast BMP decoder"
+description = "A fast BMP decoder and encoder"
 
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

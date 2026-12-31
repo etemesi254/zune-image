@@ -439,6 +439,7 @@ impl ImageFormat {
             ImageFormat::GIF => cfg!(feature = "gif"),
             ImageFormat::TIFF => cfg!(feature = "tiff"),
             ImageFormat::TGA => cfg!(feature = "tga"),
+            ImageFormat::BMP => cfg!(feature = "bmp"),
             _ => false,
         }
     }
@@ -554,6 +555,13 @@ impl ImageFormat {
                     return encoder.encode(image, sink);
                 }
             }
+            ImageFormat::BMP => {
+                #[cfg(feature = "bmp")]
+                {
+                    let mut encoder = codecs::bmp::BmpEncoder::new_with_options(encoder_options);
+                    return encoder.encode(image, sink);
+                }
+            }
             _ => {}
         }
         Err(ImageErrors::EncodeErrors(
@@ -597,7 +605,7 @@ impl ImageFormat {
     ///
     /// assert_eq!(ImageFormat::encoder_for_extension("jpg"), Some(ImageFormat::JPEG));
     /// assert_eq!(ImageFormat::encoder_for_extension("pgm"), Some(ImageFormat::PPM));
-    /// assert_eq!(ImageFormat::encoder_for_extension("bmp"), None); // decode only
+    /// assert_eq!(ImageFormat::encoder_for_extension("psd"), None); // decode only
     /// ```
     #[allow(unreachable_code)]
     pub fn encoder_for_extension<P: AsRef<str>>(extension: P) -> Option<ImageFormat> {
@@ -669,6 +677,13 @@ impl ImageFormat {
                 #[cfg(feature = "tiff")]
                 {
                     return Some(ImageFormat::TIFF);
+                }
+                None
+            }
+            "bmp" => {
+                #[cfg(feature = "bmp")]
+                {
+                    return Some(ImageFormat::BMP);
                 }
                 None
             }

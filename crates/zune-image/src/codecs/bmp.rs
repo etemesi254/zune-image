@@ -8,20 +8,22 @@
 #![cfg_attr(feature = "docs", doc(cfg(feature = "bmp")))]
 #![cfg(feature = "bmp")]
 
-//! BMP decoding support
+//! BMP decoding and encoding support
 //!
-//! Decoding is done by the delegate library [zune-bmp](zune_bmp)
+//! Decoding and encoding are done by the delegate library [zune-bmp](zune_bmp)
 
 use crate::prelude::*;
 pub use zune_bmp::*;
-use zune_core::bytestream::ZByteReaderTrait;
+use zune_core::bit_depth::BitDepth;
+use zune_core::bytestream::{ZByteReaderTrait, ZByteWriterTrait};
 use zune_core::colorspace::ColorSpace;
+use zune_core::options::EncoderOptions;
 
-use crate::codecs::ImageFormat;
-use crate::errors::ImageErrors;
+use crate::codecs::{create_options_for_encoder, ImageFormat};
+use crate::errors::{ImageErrors, ImgEncodeErrors};
 use crate::image::Image;
 use crate::metadata::ImageMetadata;
-use crate::traits::{DecodeInto, DecoderTrait};
+use crate::traits::{DecodeInto, DecoderTrait, EncoderTrait};
 
 impl<T> DecoderTrait for BmpDecoder<T>
 where
@@ -70,9 +72,108 @@ where
     }
 }
 
+/// BMP encoder, used through [`EncoderTrait`] or [`ImageFormat::encode`](crate::codecs::ImageFormat::encode)
+///
+/// Premultiplied images are stored with straight alpha. This happens after the
+/// conversion to 8 bits, so nearly transparent pixels of deeper images lose
+/// precision; unpremultiply such an image first to avoid that.
+#[derive(Copy, Clone, Default)]
+pub struct BmpEncoder {
+    options: Option<EncoderOptions>
+}
+
+impl BmpEncoder {
+    /// An encoder with default options
+    pub fn new() -> BmpEncoder {
+        BmpEncoder::default()
+    }
+
+    /// An encoder with the given options; the image's dimensions, depth and
+    /// colorspace are filled in when encoding
+    pub fn new_with_options(options: EncoderOptions) -> BmpEncoder {
+        BmpEncoder {
+            options: Some(options)
+        }
+    }
+}
+
+impl EncoderTrait for BmpEncoder {
+    fn name(&self) -> &'static str {
+        "BMP Encoder"
+    }
+
+    fn encode_inner<T: ZByteWriterTrait>(
+        &mut self, image: &Image, sink: T
+    ) -> Result<usize, ImageErrors> {
+        let options = create_options_for_encoder(self.options, image);
+
+        let mut data = image.to_u8().swap_remove(0);
+        if image.metadata.is_premultiplied_alpha() && options.colorspace() == ColorSpace::RGBA {
+            unpremultiply(&mut data);
+        }
+
+        let encoder = zune_bmp::BmpEncoder::new(&data, options);
+        let bytes_written = encoder
+            .encode(sink)
+            .map_err(<BmpEncodeErrors as Into<ImgEncodeErrors>>::into)?;
+
+        Ok(bytes_written)
+    }
+
+    fn supported_colorspaces(&self) -> &'static [ColorSpace] {
+        &zune_bmp::SUPPORTED_COLORSPACES
+    }
+
+    fn format(&self) -> ImageFormat {
+        ImageFormat::BMP
+    }
+
+    fn supported_bit_depth(&self) -> &'static [BitDepth] {
+        &[BitDepth::Eight]
+    }
+
+    fn default_depth(&self, _: BitDepth) -> BitDepth {
+        BitDepth::Eight
+    }
+
+    fn default_colorspace(&self, colorspace: ColorSpace) -> ColorSpace {
+        // keep the alpha channel if there is one
+        if colorspace == ColorSpace::Luma {
+            ColorSpace::Luma
+        } else if colorspace.has_alpha() {
+            ColorSpace::RGBA
+        } else {
+            ColorSpace::RGB
+        }
+    }
+
+    fn set_options(&mut self, opts: EncoderOptions) {
+        self.options = Some(opts)
+    }
+}
+
+/// Convert RGBA pixels to straight alpha, the only kind BMP readers expect
+fn unpremultiply(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        for color in &mut pixel[..3] {
+            // rounded to nearest; a transparent pixel has no color
+            *color = (u32::from(*color) * 255 + alpha / 2)
+                .checked_div(alpha)
+                .map_or(0, |value| value.min(255) as u8);
+        }
+    }
+}
+
 impl From<BmpDecoderErrors> for ImageErrors {
     fn from(value: BmpDecoderErrors) -> Self {
         Self::ImageDecodeErrors(format!("bmp: {:?}", value))
+    }
+}
+
+impl From<BmpEncodeErrors> for ImgEncodeErrors {
+    fn from(error: BmpEncodeErrors) -> Self {
+        ImgEncodeErrors::Generic(format!("bmp: {error:?}"))
     }
 }
 

@@ -184,7 +184,7 @@ const { data: gif } = zune(photo).gif().toBufferSync();
 | `webp()` | Always lossless                                                                         |
 | `jxl()`  | Always lossless; `effort`, 1 to 9 (7), `intensityTarget`: how bright white is, in nits   |
 | `raw()`  | `depth`, see [below](#work-with-pixels)                                                 |
-| `toFormat()` | Also `"qoi"`, `"tga"`, `"ppm"`, `"hdr"` and `"farbfeld"`                            |
+| `toFormat()` | Also `"qoi"`, `"tga"`, `"bmp"`, `"ppm"`, `"hdr"` and `"farbfeld"`                  |
 
 Metadata is left out unless you call `keepMetadata()`. `formats()` returns what can be read
 and written; see also the [table of formats](README.md#formats).

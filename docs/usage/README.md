@@ -79,7 +79,7 @@ const small = await zune(photo)
 | Radiance HDR            | Yes  | Yes           |            |        | Yes   |
 | Farbfeld                | Yes  | Yes           |            | Yes    |       |
 | QOI, TGA                | Yes  | Yes           |            |        |       |
-| BMP                     | Yes  |               |            |        |       |
+| BMP                     | Yes  | Yes           |            |        |       |
 | PSD                     | Yes  |               |            | Yes    |       |
 
 The format of a file is found from its contents, not its name. JPEG XL images always open
