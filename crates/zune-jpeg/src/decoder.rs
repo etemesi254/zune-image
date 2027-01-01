@@ -2127,6 +2127,7 @@ where
         if let Some(state) = self.scan_state.as_mut() {
             if let Some(checkpoint) = state.progressive_fine_checkpoint.as_deref_mut() {
                 checkpoint.stream_position = stream_position;
+                checkpoint.displayed_scans = self.progressive_displayed_scans;
                 checkpoint.mcu_row = mcu_row;
                 checkpoint.mcu_col = mcu_col;
                 checkpoint.todo = self.todo;
@@ -2148,6 +2149,16 @@ where
                     bitstream_state
                 }));
             }
+        }
+    }
+
+    pub(crate) fn update_progressive_fine_displayed_scans(&mut self) {
+        if let Some(checkpoint) = self
+            .scan_state
+            .as_deref_mut()
+            .and_then(|state| state.progressive_fine_checkpoint.as_deref_mut())
+        {
+            checkpoint.displayed_scans = self.progressive_displayed_scans;
         }
     }
 
@@ -3946,6 +3957,7 @@ where
                 if let Some(state) = self.scan_state.as_deref_mut() {
                     state.scan_checkpoint = None;
                     state.progressive_checkpoint = None;
+                    state.progressive_fine_checkpoint = None;
                 }
                 // A later decode_into call is a replay, not an EOF retry. Start it
                 // through the same direct path unless incremental mode explicitly
