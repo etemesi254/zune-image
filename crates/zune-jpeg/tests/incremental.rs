@@ -1666,6 +1666,7 @@ fn header_metadata_markers_commit_once_across_retries() {
         &[
             app1_exif(exif_payload),
             app1_xmp(xmp_payload),
+            app1_exif(b"DUPLICATE-EXIF-PAYLOAD"),
             app1_extended_xmp(&extended_guid, extended_payload),
             app13_iptc(iptc_payload),
             app2_gain_map(gain_payload),

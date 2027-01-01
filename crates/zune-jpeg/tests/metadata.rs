@@ -183,6 +183,28 @@ fn iptc_metadata() {
 }
 
 #[test]
+fn only_the_first_exif_segment_is_kept() {
+    let base: &[u8] = include_bytes!("../../../test-images/jpeg/sampling_factors.jpg");
+    let first = b"first EXIF payload".as_slice();
+    let second = b"second EXIF payload".as_slice();
+
+    for (expected, duplicate) in [(first, second), (second, first)] {
+        let mut data = base[..2].to_vec();
+        for payload in [expected, duplicate] {
+            data.extend_from_slice(&[0xFF, 0xE1]);
+            data.extend_from_slice(&(payload.len() as u16 + 8).to_be_bytes());
+            data.extend_from_slice(b"Exif\0\0");
+            data.extend_from_slice(payload);
+        }
+        data.extend_from_slice(&base[2..]);
+
+        let mut decoder = JpegDecoder::new(ZCursor::new(&data));
+        decoder.decode_headers().unwrap();
+        assert_eq!(decoder.exif().map(Vec::as_slice), Some(expected));
+    }
+}
+
+#[test]
 fn bad_icc_chunk_numbering_drops_the_profile_not_the_image() {
     fn with_icc_chunks(base: &[u8], chunks: &[(u8, u8)]) -> Vec<u8> {
         let mut data = base[..2].to_vec();

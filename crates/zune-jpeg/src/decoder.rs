@@ -3493,6 +3493,8 @@ where
     /// This returns the raw exif data starting at the
     /// TIFF header
     ///
+    /// Only the first EXIF segment is returned.
+    ///
     /// # Returns
     /// -`Some(data)`: The raw exif data, if present in the image
     /// - None: May indicate the following

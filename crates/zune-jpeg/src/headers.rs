@@ -846,6 +846,9 @@ pub(crate) fn parse_app1<T: ZByteReaderTrait>(
 
         let payload = if body.len() > 6 && &body[..6] == b"Exif\x00\x00" {
             trace!("Exif segment present");
+            if decoder.info.exif_data.is_some() {
+                return Ok(());
+            }
             App1Payload::Exif(try_vec_from_slice(
                 &body[6..],
                 "Could not allocate EXIF metadata buffer"
