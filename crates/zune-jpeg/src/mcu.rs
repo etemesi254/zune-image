@@ -2441,7 +2441,6 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         if self.pending_dnl_height.is_some() {
             return self.handle_pending_dnl(stream, mcu_row);
         }
-        let bits_left = stream.bits_left();
         if let Some(m) = stream.marker() {
             if *m == Marker::DNL && self.dnl_image {
                 self.check_cancelled()?;
@@ -2472,13 +2471,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                     | Marker::COM
                     | Marker::APP(_)
             );
-            if !is_last_row
-                && if B::marker_ends_data() {
-                    ends_scan || *m == Marker::EOI
-                } else {
-                    ends_scan && bits_left > 0
-                }
-            {
+            if !is_last_row && (ends_scan || *m == Marker::EOI) {
                 return Ok(McuContinuation::Ok);
             }
             if *m == Marker::EOI {
