@@ -123,19 +123,9 @@ impl EncoderOptions {
     pub const fn depth(&self) -> BitDepth {
         self.depth
     }
-    /// Get the quality for which the image will be encoded with
+    /// The requested lossy quality, clamped to `0..=100`. Defaults to `80`.
     ///
-    ///  # Lossy
-    /// - Higher quality means some images take longer to write and
-    ///   have large file sizes but they look good (closer to lossless)
-    ///
-    /// - Lower quality means small images and low quality.
-    ///
-    /// # Lossless
-    /// - High quality indicates more time is spent in making the file
-    ///   smaller
-    ///
-    /// - Low quality indicates less time is spent in making the file bigger
+    /// See [`set_quality`](Self::set_quality) for how JPEG uses this value.
     pub const fn quality(&self) -> u8 {
         self.quality
     }
@@ -143,6 +133,10 @@ impl EncoderOptions {
     pub const fn colorspace(&self) -> ColorSpace {
         self.colorspace
     }
+    /// The requested encoding effort. Defaults to `4`.
+    ///
+    /// This returns the value passed to [`set_effort`](Self::set_effort)
+    /// before any encoder-specific limits are applied.
     pub const fn effort(&self) -> u8 {
         self.effort
     }
@@ -163,12 +157,13 @@ impl EncoderOptions {
         self.depth = depth;
         self
     }
-    /// Set quality of the image to be encoded
+    /// Set the quality of lossy encoding, clamped to `0..=100`.
     ///
-    /// Quality is clamped from 0..100
+    /// Higher JPEG quality usually preserves more detail at the cost of
+    /// larger files. Even `100` does not guarantee lossless encoding.
     ///
-    /// Quality means different options depending on the encoder, see
-    /// [get_quality](Self::quality)
+    /// The `zune-jpegxl` encoder always encodes losslessly and ignores this
+    /// setting. Use [`set_effort`](Self::set_effort) to tune its compression.
     pub fn set_quality(mut self, quality: u8) -> Self {
         self.quality = quality.clamp(0, 100);
         self
@@ -187,6 +182,29 @@ impl EncoderOptions {
 
         self
     }
+    /// Set the effort used to compress the image or refine its palette.
+    ///
+    /// This stores the full `u8` value. The effective range depends on the encoder.
+    ///
+    /// - JPEG XL samples more rows when building its compression model,
+    ///   up to an effort of `127`. The output remains lossless.
+    /// - TIFF with DEFLATE uses levels `0..=9`, with `0` storing uncompressed
+    ///   data and values above `9` treated as `9`.
+    /// - When GIF needs to reduce the number of colors, the limit on
+    ///   palette refinement passes is `min(effort, 10)` for still images
+    ///   and `min(effort / 2, 4)` for animations.
+    ///
+    /// JPEG and PNG ignore effort. Use [`set_quality`](Self::set_quality) for
+    /// JPEG and [`set_png_compression_level`](Self::set_png_compression_level)
+    /// for PNG.
+    ///
+    /// ```
+    /// use zune_core::options::EncoderOptions;
+    ///
+    /// let options = EncoderOptions::default().set_quality(120).set_effort(120);
+    /// assert_eq!(options.quality(), 100);
+    /// assert_eq!(options.effort(), 120);
+    /// ```
     pub fn set_effort(mut self, effort: u8) -> Self {
         self.effort = effort;
         self
