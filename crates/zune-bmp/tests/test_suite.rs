@@ -143,3 +143,35 @@ fn test_cut_short() {
         assert!(decode(&data[..data.len() / 2]).is_err(), "{name}");
     }
 }
+
+/// A sample of any number of bits is scaled to 8 and rounded, as in the reference
+/// images of the suite
+#[test]
+fn test_masked_samples_are_scaled() {
+    for (mask, sample, expected) in [
+        (0x1_u32, 1_u32, 255),
+        (0x1F, 3, 25),
+        (0x3F, 6, 24),
+        (0x3F, 7, 28),
+        (0xFF, 77, 77),
+        (0x3FF, 99, 25),
+        (0xFFFF_FFFF, 0x8080_8080, 128)
+    ] {
+        let mut data = read("rgb32bf")[..54].to_vec();
+        data[10..14].copy_from_slice(&66_u32.to_le_bytes());
+        data[18] = 1;
+        data[22] = 1;
+        data.extend(
+            [mask, mask, mask]
+                .iter()
+                .flat_map(|mask| mask.to_le_bytes())
+        );
+        data.extend(sample.to_le_bytes());
+        let pixel = decode(&data).unwrap();
+        assert_eq!(
+            pixel,
+            [expected, expected, expected, 255],
+            "{sample} of {mask:#x}"
+        );
+    }
+}

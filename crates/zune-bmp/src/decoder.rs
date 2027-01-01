@@ -840,26 +840,16 @@ where
                                 // extract bitfields
                                 let [mr, mg, mb, ma] = self.rgb_bitfields;
 
-                                let rshift = (32 - mr.leading_zeros()).wrapping_sub(8) as i32;
-                                let gshift = (32 - mg.leading_zeros()).wrapping_sub(8) as i32;
-                                let bshift = (32 - mb.leading_zeros()).wrapping_sub(8) as i32;
-                                let ashift = (32 - ma.leading_zeros()).wrapping_sub(8) as i32;
-
-                                let rcount = mr.count_ones();
-                                let gcount = mg.count_ones();
-                                let bcount = mb.count_ones();
-                                let acount = ma.count_ones();
-
                                 // Anonymous conversion function
                                 let conv_function = |v: u32, a: &mut [u8]| {
                                     if PRESERVE_BGRA {
-                                        a[0] = shift_signed(v & mb, bshift, bcount) as u8;
-                                        a[1] = shift_signed(v & mg, gshift, gcount) as u8;
-                                        a[2] = shift_signed(v & mr, rshift, rcount) as u8;
+                                        a[0] = scale_to_byte(v, mb);
+                                        a[1] = scale_to_byte(v, mg);
+                                        a[2] = scale_to_byte(v, mr);
                                     } else {
-                                        a[0] = shift_signed(v & mr, rshift, rcount) as u8;
-                                        a[1] = shift_signed(v & mg, gshift, gcount) as u8;
-                                        a[2] = shift_signed(v & mb, bshift, bcount) as u8;
+                                        a[0] = scale_to_byte(v, mr);
+                                        a[1] = scale_to_byte(v, mg);
+                                        a[2] = scale_to_byte(v, mb);
                                     }
 
                                     if a.len() > 3 {
@@ -867,7 +857,7 @@ where
                                             // alpha would be zero
                                             a[3] = 255;
                                         } else {
-                                            a[3] = shift_signed(v & ma, ashift, acount) as u8;
+                                            a[3] = scale_to_byte(v, ma);
                                         }
                                     }
                                 };
@@ -1267,29 +1257,14 @@ fn palette_entry(palette: &[PaletteEntry], index: u8) -> Result<PaletteEntry, Bm
         ))
 }
 
-fn shift_signed(mut v: u32, shift: i32, mut bits: u32) -> u32 {
-    const MUL_TABLE: [u32; 9] = [
-        0,    /*Hello world*/
-        0xff, /*0b11111111*/
-        0x55, /*0b01010101*/
-        0x49, /*0b01001001*/
-        0x11, /*0b00010001*/
-        0x21, /*0b00100001*/
-        0x41, /*0b01000001*/
-        0x81, /*0b10000001*/
-        0x01  /*0b00000001*/
-    ];
-    const SHIFT_TABLE: [i32; 9] = [0, 0, 0, 1, 0, 2, 4, 6, 0];
-
-    if shift < 0 {
-        v <<= -shift;
-    } else {
-        v >>= shift;
+/// The sample that is the bits of `mask` in `pixel`, scaled so that the largest is
+/// 255 and rounded to the nearest. A mask of no bits gives 0
+fn scale_to_byte(pixel: u32, mask: u32) -> u8 {
+    let largest = u64::from(mask >> mask.trailing_zeros().min(31));
+    let sample = u64::from((pixel & mask) >> mask.trailing_zeros().min(31));
+    match largest {
+        0 => 0,
+        255 => sample as u8,
+        _ => ((sample * 255 + largest / 2) / largest) as u8
     }
-
-    debug_assert!(v < 256);
-
-    bits = bits.clamp(0, 8);
-    v >>= 8 - bits;
-    (v * MUL_TABLE[bits as usize]) >> SHIFT_TABLE[bits as usize]
 }
