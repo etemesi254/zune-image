@@ -186,17 +186,16 @@ impl EncoderOptions {
     ///
     /// This stores the full `u8` value. The effective range depends on the encoder.
     ///
-    /// - JPEG XL samples more rows when building its compression model,
-    ///   up to an effort of `127`. The output remains lossless.
-    /// - TIFF with DEFLATE uses levels `0..=9`, with `0` storing uncompressed
-    ///   data and values above `9` treated as `9`.
-    /// - When GIF needs to reduce the number of colors, the limit on
-    ///   palette refinement passes is `min(effort, 10)` for still images
-    ///   and `min(effort / 2, 4)` for animations.
+    /// | Format | Encoder | Effort range | Effect |
+    /// | --- | --- | --- | --- |
+    /// | JPEG XL | `zune-jpegxl` | `0..=127` | Higher values sample more rows for the compression model. Output stays lossless. |
+    /// | TIFF (DEFLATE) | `zune-tiff` | `0..=9` | `0` stores uncompressed data. `9` applies the highest compression level. |
+    /// | GIF (still) | `zune-gif` | `0..=10` | Limits palette refinement passes when reducing colors. |
+    /// | GIF (animated) | `zune-gif` | `0..=8` | Limits palette refinement to `effort / 2` passes (rounded down), up to four. |
+    /// | JPEG | `jpeg-encoder` | Ignored | Use [`set_quality`](Self::set_quality) (`0..=100`). |
+    /// | PNG | `zune-png` | Ignored | Use [`set_png_compression_level`](Self::set_png_compression_level). |
     ///
-    /// JPEG and PNG ignore effort. Use [`set_quality`](Self::set_quality) for
-    /// JPEG and [`set_png_compression_level`](Self::set_png_compression_level)
-    /// for PNG.
+    /// Values above the listed ranges have the same effect as the maximum.
     ///
     /// ```
     /// use zune_core::options::EncoderOptions;
