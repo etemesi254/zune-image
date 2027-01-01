@@ -779,3 +779,72 @@ fn lenient_fast_loop_skips_mcus_after_premature_eoi() {
         "expected ExhaustedData in strict mode, got {strict_err:?}"
     );
 }
+
+/// The parameters (components, Ss, Ah) and entropy-coded data of each scan of `data`, which
+/// has no restart markers.
+fn scans_of(data: &[u8]) -> Vec<((u8, u8, u8), core::ops::Range<usize>)> {
+    let mut scans = vec![];
+    let mut at = 2;
+    while data[at + 1] != 0xd9 {
+        let body = at + 2 + usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]]));
+        if data[at + 1] != 0xda {
+            at = body;
+            continue;
+        }
+        let end = body
+            + data[body..]
+                .windows(2)
+                .position(|pair| pair[0] == 0xff && pair[1] != 0)
+                .unwrap();
+        scans.push(((data[at + 4], data[body - 3], data[body - 1] >> 4), body..end));
+        at = end;
+    }
+    scans
+}
+
+#[test]
+fn strict_mode_rejects_a_progressive_scan_that_ends_before_its_blocks() {
+    let decode = |data: &[u8], strict: bool| {
+        let options = DecoderOptions::default().set_strict_mode(strict);
+        JpegDecoder::new_with_options(ZCursor::new(data), options).decode()
+    };
+
+    let mut failures = vec![];
+
+    // Cut in its seventh scan, which refines the DC, with an EOI after the cut.
+    let cut = include_bytes!("../../../test-images/jpeg/progressive_cut_inside_scan.jpg");
+    match decode(cut, true) {
+        Err(DecodeErrors::ExhaustedData) => {}
+        Err(e) => failures.push(format!("EOI after the cut: strict: {e:?}")),
+        Ok(_) => failures.push("EOI after the cut: strict: accepted".to_string())
+    }
+    if let Err(e) = decode(cut, false) {
+        failures.push(format!("EOI after the cut: lenient: {e:?}"));
+    }
+
+    // Each scan in turn loses the second half of its data, and the scans after it stay. The
+    // files hold first and refinement scans of DC, interleaved and not, and of AC.
+    for (name, whole) in [
+        (
+            "interleaved",
+            &include_bytes!("../../../test-images/jpeg/progressive_440_65x65.jpg")[..]
+        ),
+        (
+            "non-interleaved",
+            &include_bytes!("../../../test-images/jpeg/down_sampled_grayscale_prog.jpg")[..]
+        )
+    ] {
+        assert!(decode(whole, true).is_ok(), "{name}");
+        for (scan, range) in scans_of(whole) {
+            let middle = range.start + range.len() / 2;
+            let short = [&whole[..middle], &whole[range.end..]].concat();
+            if decode(&short, true).is_ok() {
+                failures.push(format!("{name}, {scan:?}: strict: accepted"));
+            }
+            if let Err(e) = decode(&short, false) {
+                failures.push(format!("{name}, {scan:?}: lenient: {e:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

@@ -604,9 +604,11 @@ impl BitStreamHuffman {
         self.aligned_buffer = self.buffer << (64 - self.bits_left);
     }
 
+    /// End a block, sequential or progressive. Strict mode rejects one that was decoded from
+    /// the zeros after a marker, since the scan's data ended before its blocks did.
     #[inline(always)]
-    fn finish_block(&self, position: u16) -> Result<u16, DecodeErrors> {
-        if self.baseline && self.strict && self.insufficient_data {
+    fn finish_block<P>(&self, position: P) -> Result<P, DecodeErrors> {
+        if self.strict && self.insufficient_data {
             return Err(DecodeErrors::FormatStatic("Premature marker in JPEG scan"));
         }
         Ok(position)
@@ -1604,7 +1606,7 @@ impl BitStream for BitStreamHuffman {
             self.decode_dc(reader, dc_table, dc_prediction)?;
         }
         *block = (*dc_prediction as i16).wrapping_mul(self.successive_low_mask);
-        return Ok(());
+        self.finish_block(())
     }
     #[inline]
     fn decode_prog_dc_refine<T>(
@@ -1629,7 +1631,7 @@ impl BitStream for BitStreamHuffman {
             *block = block.wrapping_add(self.successive_low_mask);
         }
 
-        Ok(())
+        self.finish_block(())
     }
 
     fn decode_mcu_ac_first<T>(
@@ -1690,7 +1692,7 @@ impl BitStream for BitStreamHuffman {
                 break 'block;
             }
         }
-        return Ok(true);
+        self.finish_block(true)
     }
     #[allow(clippy::too_many_lines)]
     fn decode_mcu_ac_refine<T>(
@@ -1819,7 +1821,7 @@ impl BitStream for BitStreamHuffman {
             self.eob_run -= 1;
         }
 
-        return Ok(true);
+        self.finish_block(true)
     }
 
     fn update_progressive_params(&mut self, _ah: u8, al: u8, spec_start: u8, spec_end: u8) {
