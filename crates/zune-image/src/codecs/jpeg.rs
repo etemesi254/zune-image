@@ -637,6 +637,7 @@ pub mod uhdr {
             .icc_profile()
             .and_then(|icc| ColorProfile::new_from_slice(&icc).ok());
 
+        // The decoder already outputs RGB, even for a single-component gain map.
         let mut gain_map_image = map_decoder
             .decode()
             .map_err(|e| ImageErrors::ImageDecodeErrors(format!("Gain map decode: {:?}", e)))?;
@@ -644,11 +645,6 @@ pub mod uhdr {
         let gain_map_image_info = map_decoder
             .info()
             .ok_or_else(|| ImageErrors::ImageDecodeErrors("No gain map metadata".to_string()))?;
-
-        // Format gain map components (expand 1 channel to 3)
-        if gain_map_image_info.components == 1 {
-            gain_map_image = gain_map_image.iter().flat_map(|&x| [x, x, x]).collect();
-        }
 
         //  Scale Gain Map if Dimensions Mismatch
         if gain_map_image_info.width != primary_metadata.width
