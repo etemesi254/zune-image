@@ -3708,6 +3708,172 @@ fn progressive_huffman_transactional_scans_resume_from_mcu_checkpoint() {
 }
 
 #[test]
+fn progressive_lenient_corrupt_mid_scan_matches_oneshot() {
+    let fixtures: &[(&str, &[u8])] = &[
+        (
+            "progressive_restart_420",
+            include_bytes!("../../../test-images/jpeg/progressive_restart_420.jpg")
+        ),
+        (
+            "down_sampled_grayscale_prog",
+            include_bytes!("../../../test-images/jpeg/down_sampled_grayscale_prog.jpg")
+        )
+    ];
+
+    for &(name, data) in fixtures {
+        let scans = progressive_sos_scans(data);
+        for (scan_index, scan) in scans.iter().enumerate() {
+            let scan_end = if scan_index + 1 < scans.len() {
+                sos_marker_offset(data, scan_index + 1)
+            } else {
+                data.len().saturating_sub(2)
+            };
+            let pos = scan.data_start + 24;
+            if pos + 2 >= scan_end {
+                continue;
+            }
+            let mut corrupt = data.to_vec();
+            corrupt[pos] = 0xFF;
+            corrupt[pos + 1] = 0xF0;
+
+            let expected = decode_with_mode(&corrupt, false, false)
+                .expect("lenient one-shot should render partial progressive output");
+            let full_inc = decode_with_mode(&corrupt, true, false)
+                .expect("lenient full-input incremental should render partial output");
+            assert_pixels_match(
+                &full_inc,
+                &expected,
+                &format!("{name} scan {scan_index} full incremental"),
+                corrupt.len()
+            );
+
+            assert_incremental_decode_matches_oneshot(
+                &format!("{name} scan {scan_index} chunked"),
+                &corrupt,
+                64
+            );
+        }
+    }
+}
+
+#[test]
+fn progressive_truncated_finalize_after_incremental_matches_oneshot() {
+    let fixtures: &[(&str, &[u8])] = &[
+        (
+            "progressive_restart_420",
+            include_bytes!("../../../test-images/jpeg/progressive_restart_420.jpg")
+        ),
+        (
+            "progressive_444_65x67",
+            include_bytes!("../../../test-images/jpeg/progressive_444_65x67.jpg")
+        )
+    ];
+
+    for &(name, data) in fixtures {
+        for percent in [50usize, 75, 95] {
+            let trunc_len = data.len() * percent / 100;
+            let truncated = &data[..trunc_len];
+            let expected = decode_with_mode(truncated, false, false)
+                .expect("lenient one-shot should decode truncated progressive image");
+
+            let limit = Rc::new(Cell::new(0usize));
+            let cursor = GrowableCursor::new(truncated, Rc::clone(&limit));
+            let mut decoder = JpegDecoder::new(cursor);
+            decoder.set_incremental_mode(true);
+
+            let step = (trunc_len / 6).max(1);
+            let mut available = 0usize;
+            let mut headers_done = false;
+            let mut out = Vec::new();
+            loop {
+                available = (available + step).min(trunc_len);
+                limit.set(available);
+                if !headers_done {
+                    match decoder.decode_headers() {
+                        Ok(()) => headers_done = true,
+                        Err(ref e) if e.is_recoverable_eof() && available < trunc_len => continue,
+                        Err(e) => panic!("{name} ({percent}%): header error {e:?}")
+                    }
+                }
+                if out.is_empty() {
+                    out = vec![0u8; decoder.output_buffer_size().unwrap()];
+                }
+                match decoder.decode_into(&mut out) {
+                    Ok(()) => break,
+                    Err(ref e) if e.is_recoverable_eof() && available < trunc_len => continue,
+                    Err(ref e) if e.is_recoverable_eof() => {
+                        decoder.set_incremental_mode(false);
+                        decoder
+                            .decode_into(&mut out)
+                            .expect("finalizing truncated stream after incremental EOF should succeed");
+                        break;
+                    }
+                    Err(e) => panic!("{name} ({percent}%): scan error {e:?}")
+                }
+            }
+            assert_pixels_match(
+                &out,
+                &expected,
+                &format!("{name} truncated {percent}% finalize"),
+                trunc_len
+            );
+        }
+    }
+}
+
+#[test]
+fn progressive_preview_survives_repeated_fine_suspensions_and_cancel() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct CancelOnce(AtomicBool);
+    impl zune_jpeg::CancelCheck for CancelOnce {
+        fn is_cancelled(&self) -> bool {
+            self.0.swap(false, Ordering::Relaxed)
+        }
+    }
+
+    let data = include_bytes!("../../../test-images/jpeg/progressive_restart_420.jpg");
+    let expected = decode_oneshot(data);
+    let scans = progressive_sos_scans(data);
+    let scan1_start = scans[1].data_start;
+    let scan2_start = sos_marker_offset(data, 2);
+
+    let limit = Rc::new(Cell::new((scan1_start + 32).min(scan2_start - 1)));
+    let cursor = GrowableCursor::new(data, Rc::clone(&limit));
+    let mut decoder = JpegDecoder::new(cursor);
+    decoder.set_incremental_mode(true);
+    decoder.decode_headers().unwrap();
+    let mut out = vec![0u8; decoder.output_buffer_size().unwrap()];
+
+    let err = decoder.decode_into(&mut out).unwrap_err();
+    assert!(err.is_recoverable_eof());
+    let published = decoder.decoded_preview_output_bytes();
+    assert_eq!(published, decoder.output_buffer_size());
+
+    limit.set((scan1_start + 96).min(scan2_start - 1));
+    let err = decoder.decode_into(&mut out).unwrap_err();
+    assert!(err.is_recoverable_eof());
+    assert_eq!(decoder.decoded_preview_output_bytes(), published);
+
+    decoder.set_cancel_interval(1);
+    decoder.set_cancel(CancelOnce(AtomicBool::new(true)));
+    limit.set(data.len());
+    assert!(matches!(
+        decoder.decode_into(&mut out),
+        Err(zune_jpeg::errors::DecodeErrors::Cancelled)
+    ));
+    assert_eq!(
+        decoder.decoded_preview_output_bytes(),
+        published,
+        "preview must remain published when cancelled after a fine checkpoint"
+    );
+
+    decoder.set_cancel(NeverCancel);
+    decoder.decode_into(&mut out).unwrap();
+    assert_pixels_match(&out, &expected, "preview_survives_fine_suspensions", data.len());
+}
+
+#[test]
 #[cfg(feature = "arith")]
 fn progressive_arithmetic_restart_replays_dc_scan_boundary() {
     let name = "arith_prog_restart_dc_boundary";
