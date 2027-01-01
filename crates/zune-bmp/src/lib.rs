@@ -17,9 +17,12 @@
 //! - Very minimal internal allocation. (most paths do not allocate any more than output buffer)
 //!
 //! # Supported formats
-//! - RLE (4 bit and 8 bit)
+//! - RLE (4 bit, 8 bit and 24 bit)
+//! - Huffman 1D (1 bit)
 //! - Paletted images(1 bit, 2 bits, 4  bits and 8 bits)
 //! - Masked images (16 bit and 32 bit formats)
+//! - 64 bit images, converted from linear light to sRGB
+//! - The first image of an OS/2 bitmap array
 //!
 //! # Unsupported formats
 //! - Embedded PNG and JPEGs
@@ -92,4 +95,5 @@ mod common;
 mod decoder;
 mod encoder;
 mod errors;
+mod huffman;
 mod utils;

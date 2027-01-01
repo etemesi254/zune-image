@@ -15,18 +15,43 @@ pub enum BmpCompression {
     RLE8,
     RLE4,
     BITFIELDS,
+    /// As `BITFIELDS`, with a mask for alpha after the other three
+    ALPHABITFIELDS,
+    /// Run lengths of pixels of 24 bits, in an OS/2 bitmap
+    RLE24,
+    /// The one dimensional coding of ITU-T T.4, in an OS/2 bitmap
+    HUFFMAN1D,
     Unknown
 }
 
 impl BmpCompression {
-    pub fn from_u32(num: u32) -> Option<BmpCompression> {
+    /// The compression of the number `num`, in a header of OS/2 or of Windows:
+    /// the two use the numbers after 2 for different ones
+    pub fn from_u32(num: u32, is_os2: bool) -> Option<BmpCompression> {
         match num {
             0 => Some(BmpCompression::RGB),
             1 => Some(BmpCompression::RLE8),
             2 => Some(BmpCompression::RLE4),
+            3 if is_os2 => Some(BmpCompression::HUFFMAN1D),
+            4 if is_os2 => Some(BmpCompression::RLE24),
+            _ if is_os2 => None,
             3 => Some(BmpCompression::BITFIELDS),
+            6 => Some(BmpCompression::ALPHABITFIELDS),
             _ => None
         }
+    }
+
+    /// Whether the pixels are coded, so that rows have no length of their own
+    pub fn is_coded(self) -> bool {
+        matches!(
+            self,
+            Self::RLE4 | Self::RLE8 | Self::RLE24 | Self::HUFFMAN1D
+        )
+    }
+
+    /// Whether the channels of a pixel are where the masks of the header say
+    pub fn has_masks(self) -> bool {
+        matches!(self, Self::BITFIELDS | Self::ALPHABITFIELDS)
     }
 }
 

@@ -56,7 +56,7 @@ fn test_rgb16_row_padding() {
         assert_eq!(pixels.len(), usize::from(width) * usize::from(height) * 3);
         for (i, pixel) in pixels.chunks_exact(3).enumerate() {
             let (x, y) = (i % usize::from(width), i / usize::from(width));
-            let scale = |v: usize| (v << 3 | v >> 2) as u8;
+            let scale = |v: usize| ((v * 255 + 15) / 31) as u8;
             assert_eq!(pixel, [0, scale(y), scale(x)], "{width}x{height}, {x}, {y}");
         }
     }
