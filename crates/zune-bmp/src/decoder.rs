@@ -90,8 +90,8 @@
 //   omitted fields are treated as zero. The first 40 bytes of these fields are
 //   nearly identical to the WinBMPv3 info header; the remaining 24 bytes are
 //   different.
-// - Also adds compression types "Huffman 1D" and "RLE24", which we don't
-//   support.
+// - Also adds compression types "Huffman 1D" and "RLE24", under the numbers
+//   that Windows uses for bit fields and for an embedded JPEG.
 // - We treat OS2-BMPv2 files as if they are WinBMPv3 (i.e. ignore the extra 24
 //   bytes in the info header), which in practice is good enough.
 
@@ -99,19 +99,26 @@ use alloc::vec::Vec;
 use alloc::{format, vec};
 
 use zune_core::bit_depth::BitDepth;
-use zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZReader};
+use zune_core::bytestream::{ZByteReaderTrait, ZReader};
 use zune_core::colorspace::{ColorPrimaries, ColorSpace, RenderingIntent};
 use zune_core::log::{error, trace, warn};
 use zune_core::options::DecoderOptions;
 
 use crate::common::{BmpCompression, BmpPixelFormat, PROFILE_EMBEDDED, PROFILE_LINKED};
-use crate::utils::expand_bits_to_byte;
+use crate::huffman::decode_huffman_1d;
+use crate::utils::{expand_bits_to_byte, fixed_to_byte, linear_to_srgb};
 use crate::BmpDecoderErrors;
 
 /// Probe some bytes to see
 /// if they consist of a BMP image
 pub fn probe_bmp(bytes: &[u8]) -> bool {
     if let Some(magic_bytes) = bytes.get(0..2) {
+        if magic_bytes == b"BA" {
+            // a bitmap array, whose first image is after a header of 14 bytes
+            return bytes
+                .get(14..)
+                .is_some_and(|image| image.starts_with(b"BM") && probe_bmp(image));
+        }
         if magic_bytes == b"BM" {
             // skip file_size   -> 4
             // skip reserved    -> 4
@@ -287,7 +294,17 @@ where
             return Ok(());
         }
 
-        if self.bytes.read_u8_err()? != b'B' || self.bytes.read_u8_err()? != b'M' {
+        let mut magic = self.bytes.read_fixed_bytes_or_error::<2>()?;
+        // where the file header of the image starts
+        let mut start = 0;
+        if &magic == b"BA" {
+            // An OS/2 bitmap array: a header of 14 bytes, then its first image. The
+            // offsets in that are from the start of the array.
+            start = 14;
+            self.bytes.set_position(start)?;
+            magic = self.bytes.read_fixed_bytes_or_error::<2>()?;
+        }
+        if &magic != b"BM" {
             return Err(BmpDecoderErrors::InvalidMagicBytes);
         }
         // 4 bytes file size
@@ -299,17 +316,20 @@ where
 
         let ihsize = self.bytes.get_u32_le_err()?;
 
-        if ihsize.saturating_add(14) > hsize {
-            return Err(BmpDecoderErrors::GenericStatic("Invalid header size"));
-        }
+        // how many bytes are between the headers and the pixels
+        let after_headers = hsize
+            .checked_sub(start as u32 + 14)
+            .and_then(|size| size.checked_sub(ihsize))
+            .ok_or(BmpDecoderErrors::GenericStatic("Invalid header size"))?;
 
-        let (width, height, _planes, bpp, compression);
+        let (width, height, planes, bpp, compression);
+        let mut colors_used = 0;
         match ihsize {
             12 => {
                 // os-v2 images
                 width = self.bytes.get_u16_le_err()? as u32;
                 height = self.bytes.get_u16_le_err()? as u32;
-                _planes = self.bytes.get_u16_le_err()?;
+                planes = self.bytes.get_u16_le_err()?;
                 bpp = self.bytes.get_u16_le_err()?;
                 compression = BmpCompression::RGB;
             }
@@ -317,10 +337,11 @@ where
                 // Microsoft Windows bmp file
                 width = self.bytes.get_u32_le_err()?;
                 height = self.bytes.get_u32_le_err()?;
-                _planes = self.bytes.get_u16_le_err()?;
+                planes = self.bytes.get_u16_le_err()?;
                 bpp = self.bytes.get_u16_le_err()?;
-                compression = if hsize >= 40 {
-                    match BmpCompression::from_u32(self.bytes.get_u32_le_err()?) {
+                // the header of 16 bytes ends before the compression
+                compression = if ihsize >= 40 {
+                    match BmpCompression::from_u32(self.bytes.get_u32_le_err()?, ihsize == 64) {
                         Some(c) => c,
                         None => {
                             return Err(BmpDecoderErrors::GenericStatic(
@@ -335,28 +356,30 @@ where
                     let size = self.bytes.get_u32_le_err()?;
                     let x_pixels = self.bytes.get_u32_le_err()?;
                     let y_pixels = self.bytes.get_u32_le_err()?;
-                    let color_used = self.bytes.get_u32_le_err()?;
+                    colors_used = self.bytes.get_u32_le_err()?;
                     let important_colors = self.bytes.get_u32_le_err()?;
 
                     trace!("Image size {size}");
                     trace!("X Pixels: {x_pixels}");
                     trace!("Y Pixels: {y_pixels}");
-                    trace!("Color used : {color_used}");
+                    trace!("Color used : {colors_used}");
                     trace!("Important Colors: {important_colors}");
 
-                    // after a 40 byte BITMAPINFOHEADER, masks are only present for BI_BITFIELDS
-                    if ihsize > 40 || compression == BmpCompression::BITFIELDS {
-                        self.rgb_bitfields[0] = self.bytes.get_u32_le_err()?;
-                        self.rgb_bitfields[1] = self.bytes.get_u32_le_err()?;
-                        self.rgb_bitfields[2] = self.bytes.get_u32_le_err()?;
+                    // The masks are part of the longer Windows headers. After a header of
+                    // 40 bytes there are three for BI_BITFIELDS, and a fourth for
+                    // BI_ALPHABITFIELDS. The OS/2 header of 64 bytes has none.
+                    let masks = match (ihsize, compression) {
+                        (40, BmpCompression::ALPHABITFIELDS) | (56 | 108 | 124, _) => 4,
+                        (40, BmpCompression::BITFIELDS) | (52, _) => 3,
+                        _ => 0
+                    };
+                    for mask in &mut self.rgb_bitfields[..masks] {
+                        *mask = self.bytes.get_u32_le_err()?;
                     }
 
                     let mut colorspace_type = 0;
 
-                    if ihsize > 40 {
-                        // alpha mask
-                        self.rgb_bitfields[3] = self.bytes.get_u32_le_err()?;
-
+                    if ihsize >= 108 {
                         colorspace_type = self.bytes.get_u32_le_err()?;
 
                         const BMP_DENOM: f64 = 0x40000000_u32 as f64;
@@ -447,7 +470,20 @@ where
             }
         }
 
+        if planes != 1 {
+            return Err(BmpDecoderErrors::GenericStatic(
+                "The number of planes is not one"
+            ));
+        }
+        if (width as i32) < 0 {
+            return Err(BmpDecoderErrors::GenericStatic("The width is negative"));
+        }
         self.flip_vertically = (height as i32) > 0;
+        if !self.flip_vertically && compression.is_coded() {
+            return Err(BmpDecoderErrors::GenericStatic(
+                "Only an image that is not compressed is stored from the top down"
+            ));
+        }
         self.height = (height as i32).unsigned_abs() as usize;
         self.width = width as usize;
 
@@ -487,18 +523,32 @@ where
 
         //
 
+        let is_of_its_depth = match compression {
+            BmpCompression::RLE8 => bpp == 8,
+            BmpCompression::RLE4 => bpp == 4,
+            BmpCompression::RLE24 => bpp == 24,
+            BmpCompression::HUFFMAN1D => bpp == 1,
+            _ => true
+        };
+        if !is_of_its_depth {
+            return Err(BmpDecoderErrors::Generic(format!(
+                "Compression {compression:?} of {bpp} bits a pixel"
+            )));
+        }
+
         match bpp {
+            64 if compression == BmpCompression::RGB => self.pix_fmt = BmpPixelFormat::RGBA,
             32 => self.pix_fmt = BmpPixelFormat::RGBA,
             24 => self.pix_fmt = BmpPixelFormat::RGB,
             16 => {
                 if compression == BmpCompression::RGB {
                     self.pix_fmt = BmpPixelFormat::RGB;
-                } else if compression == BmpCompression::BITFIELDS {
+                } else if compression.has_masks() {
                     self.pix_fmt = BmpPixelFormat::RGBA;
                 }
             }
             8 => {
-                if hsize.wrapping_sub(ihsize).wrapping_sub(14) > 0 {
+                if after_headers > 0 {
                     self.pix_fmt = BmpPixelFormat::PAL8;
                 } else {
                     self.pix_fmt = BmpPixelFormat::GRAY8;
@@ -509,7 +559,7 @@ where
                     warn!("Depth of 2 not officially supported");
                 }
 
-                if hsize.wrapping_sub(ihsize).wrapping_sub(14) > 0 {
+                if after_headers > 0 {
                     self.pix_fmt = BmpPixelFormat::PAL8;
                 } else {
                     let message = format!("Unknown palette for {}-color bmp", 1 << bpp);
@@ -526,60 +576,32 @@ where
             return Err(BmpDecoderErrors::GenericStatic("Unsupported Pixel format"));
         }
 
-        let p = self.hsize.wrapping_sub(self.ihszie).wrapping_sub(14);
-
         if self.pix_fmt == BmpPixelFormat::PAL8 {
-            let mut colors = 1_u32 << bpp;
-
-            if ihsize >= 36 {
-                self.bytes.set_position(46)?;
-                let t = self.bytes.get_u32_le_err()? as i32;
-
-                if t < 0 || t > (1 << bpp) {
-                    let msg = format!("Incorrect number of colors {t} for depth {bpp}");
-                    if self.options.strict_mode() {
-                        return Err(BmpDecoderErrors::Generic(msg));
-                    }
-                    warn!("{msg}");
-                } else if t != 0 {
-                    colors = t as u32;
-                }
-            } else {
-                colors = 256.min(p / 3);
-            }
-            // palette location
-            self.bytes.set_position((14 + ihsize) as usize)?;
-
             // OS/2 bitmap, 3 bytes per palette entry
-            if ihsize == 12 {
-                if p < colors * 3 {
-                    return Err(BmpDecoderErrors::GenericStatic("Invalid Palette entries"));
-                }
-                self.palette.resize(256, PaletteEntry::default());
+            let entry_size = if ihsize == 12 { 3 } else { 4 };
+            let room = after_headers / entry_size;
+            if colors_used > room {
+                return Err(BmpDecoderErrors::Generic(format!(
+                    "A palette of {colors_used} colors where there is room for {room}"
+                )));
+            }
+            // a palette may be shorter than the depth allows, or longer
+            let colors = if colors_used == 0 { room } else { colors_used }.min(1 << bpp);
 
-                self.palette.iter_mut().take(colors as usize).for_each(|x| {
-                    let [b, g, r] = self.bytes.read_fixed_bytes_or_zero::<3>();
+            self.bytes.set_position(start + 14 + ihsize as usize)?;
+            self.palette.resize(256, PaletteEntry::default());
 
-                    x.red = r;
-                    x.green = g;
-                    x.blue = b;
-                });
-            } else {
-                self.palette.resize(256, PaletteEntry::default());
+            for entry in self.palette.iter_mut().take(colors as usize) {
+                let [b, g, r] = self.bytes.read_fixed_bytes_or_error::<3>()?;
+                // The fourth byte is reserved. It is no alpha.
+                self.bytes.skip(entry_size as usize - 3)?;
 
-                self.palette.iter_mut().take(colors as usize).for_each(|x| {
-                    let [b, g, r, _] = self
-                        .bytes
-                        .read_fixed_bytes_or_error::<4>()
-                        .unwrap_or([0, 0, 0, 0]);
-
-                    x.red = r;
-                    x.green = g;
-                    x.blue = b;
-                    // alpha is silently ignored, which is weird
-                    // but i will match that behaviour
-                    x.alpha = 255;
-                });
+                *entry = PaletteEntry {
+                    red:   r,
+                    green: g,
+                    blue:  b,
+                    alpha: 255
+                };
             }
             self.palette_numbers = colors as usize;
         }
@@ -735,14 +757,29 @@ where
 
         let buf = &mut buf[0..output_size];
 
-        if self.comp == BmpCompression::RLE4 || self.comp == BmpCompression::RLE8 {
-            let scanline_data = self.decode_rle()?;
-
+        if self.comp.is_coded() {
+            // the rows of these are in the order of the file, the bottom one first
+            let rows = if self.comp == BmpCompression::HUFFMAN1D {
+                let mut coded = vec![];
+                self.bytes.read_all(&mut coded)?;
+                decode_huffman_1d(&coded, self.width, self.height)?
+            } else {
+                self.decode_rle()?
+            };
             if self.pix_fmt == BmpPixelFormat::PAL8 {
-                self.expand_palette(&scanline_data, buf, false);
-                // flip, orientation isn't good
-                self.flip_vertically = true;
+                self.expand_palette(&rows, buf, false)?;
+            } else {
+                let row_size = self.width * 3;
+                for (out, row) in buf
+                    .rchunks_exact_mut(row_size)
+                    .zip(rows.chunks_exact(row_size))
+                {
+                    for (pixel, bgr) in out.chunks_exact_mut(3).zip(row.chunks_exact(3)) {
+                        pixel.copy_from_slice(&[bgr[2], bgr[1], bgr[0]]);
+                    }
+                }
             }
+            self.flip_vertically = false;
         } else {
             match self.depth {
                 8 | 16 | 24 | 32 => {
@@ -774,23 +811,22 @@ where
 
                             let pad_size = self.width * self.pix_fmt.num_components();
 
-                            if (self.rgb_bitfields == [0; 4]
-                                || self.comp != BmpCompression::BITFIELDS)
+                            if (self.rgb_bitfields == [0; 4] || !self.comp.has_masks())
                                 && self.depth == 16
                             {
                                 // no bitfields. set default bitfields masks
                                 self.rgb_bitfields = [31 << 10, 31 << 5, 31, 31];
                             }
 
-                            if (self.rgb_bitfields == [0; 4]
-                                || self.comp != BmpCompression::BITFIELDS)
+                            if (self.rgb_bitfields == [0; 4] || !self.comp.has_masks())
                                 && self.depth == 32
                             {
                                 // if there are no bitfields, it's simply a copy, adding alpha channel
                                 // as 255
                                 for out in buf.rchunks_exact_mut(pad_size) {
                                     for a in out.chunks_exact_mut(4) {
-                                        let mut pixels = self.bytes.read_fixed_bytes_or_zero::<4>();
+                                        let mut pixels =
+                                            self.bytes.read_fixed_bytes_or_error::<4>()?;
                                         // swap bgr and rgb
                                         if !PRESERVE_BGRA {
                                             pixels.swap(0, 2);
@@ -842,7 +878,7 @@ where
 
                                     for out in buf.rchunks_exact_mut(pad_size) {
                                         for raw_pix in out.chunks_exact_mut(4) {
-                                            let v = self.bytes.get_u32_le();
+                                            let v = self.bytes.get_u32_le_err()?;
                                             conv_function(v, raw_pix);
                                         }
                                     }
@@ -865,7 +901,7 @@ where
                                             out.chunks_exact_mut(self.pix_fmt.num_components())
                                         {
                                             let v = u32::from(u16::from_le_bytes(
-                                                self.bytes.read_fixed_bytes_or_zero::<2>()
+                                                self.bytes.read_fixed_bytes_or_error::<2>()?
                                             ));
                                             conv_function(v, raw_pix);
                                         }
@@ -900,6 +936,24 @@ where
                             self.flip_vertically ^= true;
                         }
                     }
+                }
+                64 => {
+                    for out in buf.rchunks_exact_mut(self.width * 4) {
+                        for pixel in out.chunks_exact_mut(4) {
+                            let mut channel = [0; 4];
+                            for sample in &mut channel {
+                                *sample = self.bytes.get_u16_le_err()? as i16;
+                            }
+                            let [b, g, r, a] = channel;
+                            pixel.copy_from_slice(&[
+                                linear_to_srgb(r),
+                                linear_to_srgb(g),
+                                linear_to_srgb(b),
+                                fixed_to_byte(a)
+                            ]);
+                        }
+                    }
+                    self.flip_vertically ^= true;
                 }
                 1 | 2 | 4 => {
                     // For depths less than 8, we must have a palette present
@@ -936,7 +990,7 @@ where
                             &in_width_buf,
                             &mut scanline_bytes
                         );
-                        self.expand_palette(&scanline_bytes, out_bytes, true);
+                        self.expand_palette(&scanline_bytes, out_bytes, true)?;
                     }
                     self.flip_vertically ^= true;
                 }
@@ -1016,8 +1070,12 @@ where
     ///   callers like RLE bytes do not take padding into account but for non-rle data
     ///   we must take it into account
     ///
-    fn expand_palette(&self, in_bytes: &[u8], buf: &mut [u8], unpad: bool) {
-        let palette: &[PaletteEntry; 256] = &self.palette[0..256].try_into().unwrap();
+    /// # Errors
+    /// An index is of no color of the palette
+    fn expand_palette(
+        &self, in_bytes: &[u8], buf: &mut [u8], unpad: bool
+    ) -> Result<(), BmpDecoderErrors> {
+        let palette = &self.palette[..self.palette_numbers];
 
         let pad = usize::from(unpad) * (((-(self.width as i32)) as u32) & 3) as usize;
 
@@ -1031,7 +1089,7 @@ where
                 .zip(in_bytes.chunks_exact(self.width + pad))
             {
                 for (pal_byte, chunks) in in_stride.iter().zip(out_stride.chunks_exact_mut(4)) {
-                    let entry = palette[usize::from(*pal_byte)];
+                    let entry = palette_entry(palette, *pal_byte)?;
 
                     chunks[0] = entry.red;
                     chunks[1] = entry.green;
@@ -1046,7 +1104,7 @@ where
                 .zip(in_bytes.chunks_exact(self.width + pad))
             {
                 for (pal_byte, chunks) in in_stride.iter().zip(out_stride.chunks_exact_mut(3)) {
-                    let entry = palette[usize::from(*pal_byte)];
+                    let entry = palette_entry(palette, *pal_byte)?;
 
                     chunks[0] = entry.red;
                     chunks[1] = entry.green;
@@ -1054,13 +1112,14 @@ where
                 }
             }
         }
+        Ok(())
     }
     // RUST borrowing rules
     fn expand_palette_from_remaining_bytes(
         &mut self, buf: &mut [u8], unpad: bool
-    ) -> Result<(), ZByteIoError> {
+    ) -> Result<(), BmpDecoderErrors> {
         //let in_bytes = self.bytes.remaining_bytes()?;
-        let palette: &[PaletteEntry; 256] = &self.palette[0..256].try_into().unwrap();
+        let palette = &self.palette[..self.palette_numbers];
 
         let pad = usize::from(unpad) * (((-(self.width as i32)) as u32) & 3) as usize;
 
@@ -1071,7 +1130,7 @@ where
             for out_stride in buf.rchunks_exact_mut(self.width * 4).take(self.height) {
                 for chunks in out_stride.chunks_exact_mut(4) {
                     let byte = self.bytes.read_u8_err()?;
-                    let entry = palette[usize::from(byte)];
+                    let entry = palette_entry(palette, byte)?;
 
                     chunks[0] = entry.red;
                     chunks[1] = entry.green;
@@ -1084,7 +1143,7 @@ where
             for out_stride in buf.rchunks_exact_mut(self.width * 3).take(self.height) {
                 for chunks in out_stride.chunks_exact_mut(3) {
                     let byte = self.bytes.read_u8_err()?;
-                    let entry = palette[usize::from(byte)];
+                    let entry = palette_entry(palette, byte)?;
 
                     chunks[0] = entry.red;
                     chunks[1] = entry.green;
@@ -1096,319 +1155,116 @@ where
         }
         Ok(())
     }
+    /// Decode run lengths to rows in the order of the file, the bottom one first:
+    /// a byte a pixel for an image with a palette, and its three bytes for any other
+    ///
+    /// The first byte of a code says what it is:
+    /// * One that is not zero is how many times the color after it is repeated. The
+    ///   color is the index of a byte, two indices of four bits in turn, or the
+    ///   three bytes of a pixel.
+    /// * Zero is an escape, and the byte after it says which:
+    ///   * 0: the end of the row
+    ///   * 1: the end of the image
+    ///   * 2: the next two bytes are how far to move to the right, and up
+    ///   * any other: so many colors follow, padded to an even number of bytes
+    ///
+    /// # Errors
+    /// The codes write or move outside the image, or end before it does
     fn decode_rle(&mut self) -> Result<Vec<u8>, BmpDecoderErrors> {
-        // Docs are from imagine crate
-        //
-        // * If the first byte is **non-zero** it's the number of times that the second
-        //   byte appears in the output. The second byte is an index into the palette,
-        //   and you just put out that color and output it into the bitmap however many
-        //   times.
-        // * If the first byte is **zero**, it signals an "escape sequence" sort of
-        //   situation. The second byte will give us the details:
-        //   * 0: end of line
-        //   * 1: end of bitmap
-        //   * 2: "Delta", the *next* two bytes after this are unsigned offsets to the
-        //     right and up of where the output should move to (remember that this mode
-        //     always describes the BMP with a bottom-left origin).
-        //   * 3+: "Absolute", The second byte gives a count of how many bytes follow
-        //     that we'll output without repetition. The absolute output sequences
-        //     always have a padding byte on the ending if the sequence count is odd, so
-        //     we can keep pulling `[u8;2]` at a time from our data and it all works.
-        //
-        //
-        // Code is from ffmpeg
+        const OUTSIDE: BmpDecoderErrors =
+            BmpDecoderErrors::GenericStatic("The run lengths go outside the image");
 
-        // Allocate space for our RLE storage
-
-        // for depths less than 8(4 only), allocate full space for the expanded bits
-        let depth = if self.depth < 8 { 8 } else { self.depth };
-
-        // Use checked arithmetic to prevent overflow on 32-bit platforms
-        let pixel_bits = self
+        let is_nibbles = self.depth == 4;
+        let pixel_size = if self.depth == 24 { 3 } else { 1 };
+        let row_size = self
             .width
+            .checked_mul(pixel_size)
+            .ok_or(BmpDecoderErrors::OverFlowOccurred)?;
+        let size = row_size
             .checked_mul(self.height)
-            .and_then(|v| v.checked_mul(usize::from(depth)))
             .ok_or(BmpDecoderErrors::OverFlowOccurred)?;
 
-        let alloc_size = pixel_bits
-            .checked_add(7)
-            .ok_or(BmpDecoderErrors::OverFlowOccurred)?
-            >> 3;
+        // pixels that are skipped have the first color of the palette
+        let mut pixels = vec![0; size];
+        let (mut row, mut at) = (0, 0);
 
-        let mut pixels = vec![0; alloc_size];
-
-        //let rt = temp_scanline.len();
-        let mut line = (self.height - 1) as i32;
-        let mut output = &mut pixels[(line as usize) * self.width..];
-        let mut pos = 0;
-        //let t = buf.len();
-
-        if !(self.depth == 4 || self.depth == 8 || self.depth == 16 || self.depth == 32) {
-            return Err(BmpDecoderErrors::Generic(format!(
-                "Unknown Depth + RLE combination depth {}",
-                self.depth
-            )));
-        }
-
-        if self.depth == 4 {
-            //Handle bit depth 4
-            let mut rle_code: u16;
-            let mut stream_byte;
-            while line >= 0 && pos <= self.width {
-                rle_code = u16::from(self.bytes.read_u8());
-
-                if rle_code == 0 {
-                    /* fetch the next byte to see how to handle escape code */
-                    stream_byte = self.bytes.read_u8();
-
-                    if stream_byte == 0 {
-                        // move to the next line
-                        line -= 1;
-                        if line < 0 {
-                            return if self.bytes.get_u16_be_err()? == 1 {
-                                // end of picture
-                                Ok(pixels)
-                            } else {
-                                Err(BmpDecoderErrors::Generic(format!(
-                                    "Line less than 0 {line}"
-                                )))
-                            };
+        // an image that is complete may lack the code for its end
+        while row < self.height
+            && !(row + 1 == self.height && at == row_size && self.bytes.eof()?)
+        {
+            let count = usize::from(self.bytes.read_u8_err()?);
+            if count > 0 {
+                let out = pixels[row * row_size..][..row_size]
+                    .get_mut(at..at + count * pixel_size)
+                    .ok_or(OUTSIDE)?;
+                if pixel_size == 3 {
+                    let color = self.bytes.read_fixed_bytes_or_error::<3>()?;
+                    for pixel in out.chunks_exact_mut(3) {
+                        pixel.copy_from_slice(&color);
+                    }
+                } else {
+                    let color = self.bytes.read_u8_err()?;
+                    if is_nibbles {
+                        for (i, pixel) in out.iter_mut().enumerate() {
+                            *pixel = if i % 2 == 0 { color >> 4 } else { color & 0x0F };
                         }
-                        // move to the next line
-                        output = &mut pixels
-                            [line as usize * self.width..(line + 1) as usize * self.width];
-                        pos = 0;
-
-                        continue;
-                    } else if stream_byte == 1 {
-                        // decode is done
-                        return Ok(pixels);
-                    } else if stream_byte == 2 {
-                        // reposition frame decode coordinates
-                        stream_byte = self.bytes.read_u8();
-                        pos += usize::from(stream_byte);
-                        stream_byte = self.bytes.read_u8();
-                        line -= i32::from(stream_byte);
-
-                        if line < 0 {
-                            return Err(BmpDecoderErrors::Generic(format!(
-                                "Line less than 0 {line}"
-                            )));
-                        }
-                        output = &mut pixels
-                            [line as usize * self.width..(line + 1) as usize * self.width];
                     } else {
-                        // copy pixels from encoded stream
-                        let odd_pixel = usize::from(stream_byte & 1);
-                        rle_code = u16::from(stream_byte).div_ceil(2);
-                        let extra_byte = usize::from(rle_code & 0x01);
-
-                        for i in 0..rle_code {
-                            if pos >= self.width {
-                                break;
-                            }
-
-                            stream_byte = self.bytes.read_u8();
-                            output[pos] = stream_byte >> 4;
-                            pos += 1;
-
-                            if i + 1 == rle_code && odd_pixel > 0 {
-                                break;
-                            }
-                            if pos >= self.width {
-                                break;
-                            }
-                            output[pos] = stream_byte & 0x0F;
-                            pos += 1;
-                        }
-                        // if the RLE code is odd, skip a byte in the stream
-                        self.bytes.skip(usize::from(extra_byte > 0))?;
-                    }
-                } else {
-                    // decode a run of data
-                    if pos + usize::from(rle_code) > self.width + 1 {
-                        let msg = "Frame pointer went out of bounds";
-                        return Err(BmpDecoderErrors::GenericStatic(msg));
-                    }
-                    stream_byte = self.bytes.read_u8();
-
-                    for i in 0..rle_code {
-                        if pos >= self.width {
-                            break;
-                        }
-
-                        if (i & 1) == 0 {
-                            output[pos] = stream_byte >> 4;
-                        } else {
-                            output[pos] = stream_byte & 0x0F;
-                        }
-
-                        pos += 1;
+                        out.fill(color);
                     }
                 }
+                at += out.len();
+                continue;
             }
-            Ok(pixels)
-        } else {
-            let (mut p1, mut p2);
-            // loop until no more bytes are left
-            while !self.bytes.eof()? {
-                p1 = self.bytes.read_u8();
-                if p1 == 0 {
-                    // escape code
-                    p2 = self.bytes.read_u8();
-                    if p2 == 0 {
-                        // end of line
-                        line -= 1;
-                        if line < 0 {
-                            return if self.bytes.get_u16_be_err()? == 1 {
-                                // end of picture
-                                Ok(pixels)
-                            } else {
-                                let msg = "Next line is beyond picture bounds";
-                                Err(BmpDecoderErrors::GenericStatic(msg))
-                            };
-                        }
-                        if pos > output.len() {
-                            return Err(BmpDecoderErrors::Generic(format!(
-                                "Invalid image, out of bounds read in pos; pos={pos},length = {:?}",
-                                output.len()
-                            )));
-                        }
-                        // move to the next line
-                        output = &mut pixels
-                            [line as usize * self.width..(line + 1) as usize * self.width];
-                        pos = 0;
-
-                        continue;
-                    } else if p2 == 1 {
-                        // end of picture
-                        return Ok(pixels);
-                    } else if p2 == 2 {
-                        // skip
-                        p1 = self.bytes.read_u8();
-                        p2 = self.bytes.read_u8();
-
-                        pos += usize::from(p1);
-
-                        line -= i32::from(p2);
-                        if line < 0 {
-                            return Err(BmpDecoderErrors::Generic(format!(
-                                "Line less than 0 {line}"
-                            )));
-                        }
-
-                        output = &mut pixels
-                            [line as usize * self.width..(line + 1) as usize * self.width];
-
-                        continue;
-                    }
-                    // copy data
-                    if pos + usize::from(p2) * usize::from(self.depth >> 3) > output.len() {
-                        self.bytes.skip(2 * usize::from(self.depth >> 3))?;
-                        continue;
-                    }
-                    //
-                    // else if self.bytes.get_bytes_left()
-                    //     < usize::from(p2) * usize::from(self.depth >> 3)
-                    // {
-                    //     return Err(BmpDecoderErrors::GenericStatic("Bytestream overrun"));
-                    // }
-
-                    if self.depth == 8 || self.depth == 24 {
-                        let size = usize::from(p2) * usize::from(self.depth >> 3);
-                        self.bytes.read_exact_bytes(&mut output[pos..pos + size])?;
-                        pos += size;
-
-                        // RLE copy is padded- runs are not
-                        if self.depth == 8 && (p2 & 1) == 1 {
-                            self.bytes.skip(1)?;
-                        }
-                    } else if self.depth == 16 {
-                        output[pos..]
-                            .chunks_exact_mut(2)
-                            .take(usize::from(p2))
-                            .for_each(|x| {
-                                x[0] = self.bytes.read_u8();
-                                x[1] = self.bytes.read_u8();
-                            });
-                        pos += 2 * usize::from(p2);
-                    } else if self.depth == 32 {
-                        output[pos..]
-                            .chunks_exact_mut(4)
-                            .take(usize::from(p2))
-                            .for_each(|x| {
-                                x[0] = self.bytes.read_u8();
-                                x[1] = self.bytes.read_u8();
-                                x[2] = self.bytes.read_u8();
-                                x[3] = self.bytes.read_u8();
-                            });
-                        pos += 4 * usize::from(p2);
-                    }
-                } else {
-                    // run of pixels
-                    let mut pix: [u8; 4] = [0; 4];
-
-                    if pos + ((usize::from(p1) * usize::from(self.depth)) >> 3) > output.len() {
-                        return Err(BmpDecoderErrors::GenericStatic("Position overrun"));
-                    }
-                    match self.depth {
-                        8 => {
-                            pix[0] = self.bytes.read_u8();
-                            output[pos..pos + usize::from(p1)].fill(pix[0]);
-                            pos += usize::from(p1);
-                        }
-                        16 => {
-                            pix[0] = self.bytes.read_u8();
-                            pix[1] = self.bytes.read_u8();
-
-                            output[pos..]
-                                .chunks_exact_mut(2)
-                                .take(usize::from(p1))
-                                .for_each(|x| {
-                                    x[0..2].copy_from_slice(&pix[..2]);
-                                });
-                            pos += 2 * usize::from(p1);
-                        }
-                        24 => {
-                            pix[0] = self.bytes.read_u8();
-                            pix[1] = self.bytes.read_u8();
-                            pix[2] = self.bytes.read_u8();
-
-                            output[pos..]
-                                .chunks_exact_mut(3)
-                                .take(usize::from(p1))
-                                .for_each(|x| {
-                                    x[0..3].copy_from_slice(&pix[..3]);
-                                });
-                            pos += 3 * usize::from(p1);
-
-                            // for _ in 0..p1 {
-                            //     buf[pos] = pix[0];
-                            //     buf[pos + 1] = pix[1];
-                            //     buf[pos + 2] = pix[2];
-                            //     pos += 3;
-                            // }
-                        }
-                        32 => {
-                            pix[0] = self.bytes.read_u8();
-                            pix[1] = self.bytes.read_u8();
-                            pix[2] = self.bytes.read_u8();
-                            pix[3] = self.bytes.read_u8();
-
-                            output[pos..]
-                                .chunks_exact_mut(4)
-                                .take(usize::from(p1))
-                                .for_each(|x| x[0..4].copy_from_slice(&pix[..4]));
-                            pos += 4 * usize::from(p1);
-                        }
-                        _ => unreachable!("Uhh ohh")
+            match usize::from(self.bytes.read_u8_err()?) {
+                0 => {
+                    row += 1;
+                    at = 0;
+                }
+                1 => return Ok(pixels),
+                2 => {
+                    at += usize::from(self.bytes.read_u8_err()?) * pixel_size;
+                    row += usize::from(self.bytes.read_u8_err()?);
+                    if at > row_size || row > self.height {
+                        return Err(OUTSIDE);
                     }
                 }
+                count => {
+                    let out = pixels[row * row_size..][..row_size]
+                        .get_mut(at..at + count * pixel_size)
+                        .ok_or(OUTSIDE)?;
+                    let coded_size = if is_nibbles {
+                        for pair in out.chunks_mut(2) {
+                            let colors = self.bytes.read_u8_err()?;
+                            pair[0] = colors >> 4;
+                            if let Some(second) = pair.get_mut(1) {
+                                *second = colors & 0x0F;
+                            }
+                        }
+                        count.div_ceil(2)
+                    } else {
+                        self.bytes.read_exact_bytes(out)?;
+                        out.len()
+                    };
+                    self.bytes.skip(coded_size % 2)?;
+                    at += out.len();
+                }
             }
-            warn!("RLE warning, no end of picture code");
-            Ok(pixels)
         }
+        Ok(pixels)
     }
+}
+
+/// The color that `index` stands for
+///
+/// # Errors
+/// There is none in the palette
+fn palette_entry(palette: &[PaletteEntry], index: u8) -> Result<PaletteEntry, BmpDecoderErrors> {
+    palette
+        .get(usize::from(index))
+        .copied()
+        .ok_or(BmpDecoderErrors::GenericStatic(
+            "A pixel has a color that is not in the palette"
+        ))
 }
 
 fn shift_signed(mut v: u32, shift: i32, mut bits: u32) -> u32 {
