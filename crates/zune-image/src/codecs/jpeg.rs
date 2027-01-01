@@ -224,6 +224,47 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "uhdr")]
+    #[test]
+    fn grayscale_gain_map_matches_rgb() {
+        let primary = Image::fill(100u8, ColorSpace::RGB, 32, 32);
+        let mut base = primary.write_to_vec(ImageFormat::JPEG).unwrap();
+        base.splice(2..2, marker_segment(0xE2, b"urn:iso:std:iso:ts:21496:-1\0\0\0\0\0"));
+        let xmp = concat!(
+            "http://ns.adobe.com/xap/1.0/\0",
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
+                    hdrgm:Version="1.0" hdrgm:GainMapMin="0.0" hdrgm:GainMapMax="2.0"
+                    hdrgm:Gamma="1.0" hdrgm:OffsetSDR="0.015625" hdrgm:OffsetHDR="0.015625"
+                    hdrgm:HDRCapacityMin="0.0" hdrgm:HDRCapacityMax="0.2"
+                    hdrgm:BaseRenditionIsHDR="False"/>
+                </rdf:RDF></x:xmpmeta>"#
+        );
+
+        // Boost only the bottom half, both with and without gain map scaling.
+        for size in [32, 16] {
+            let decode = |colorspace| {
+                let map = Image::from_fn::<u8, _>(size, size, colorspace, |y, _, pixel| {
+                    pixel.fill(if y < size / 2 { 0 } else { 255 });
+                });
+                let mut jpeg = map.write_to_vec(ImageFormat::JPEG).unwrap();
+                jpeg.splice(2..2, marker_segment(0xE1, xmp.as_bytes()));
+                let mut data = base.clone();
+                data.extend(jpeg);
+                let image = Image::read(ZCursor::new(&data), Default::default()).unwrap();
+                assert_eq!(image.dimensions(), (32, 32));
+                assert_eq!(image.colorspace(), ColorSpace::RGB);
+                image.flatten_to_u8().remove(0)
+            };
+            let rgb = decode(ColorSpace::RGB);
+            let gray = decode(ColorSpace::Luma);
+            assert!(rgb[31 * 32 * 3] > rgb[0] + 40);
+            let max_diff = gray.iter().zip(&rgb).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(max_diff <= 4, "{size}x{size} gain map: max difference {max_diff}");
+        }
+    }
+
     #[test]
     fn dnl_decode_refreshes_public_image_metadata_dimensions() {
         let base = include_bytes!("../../../zune-jpeg/tests/images/dnl_read_ahead.jpg");
