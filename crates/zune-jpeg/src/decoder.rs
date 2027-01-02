@@ -4338,6 +4338,16 @@ where
         JpegDecoder::default(options, buf)
     }
 
+    /// Whether grayscale output can copy the Y component as it is. Y needs up-sampling
+    /// when another component has larger sampling factors.
+    pub(crate) fn copies_luma(&self) -> bool {
+        self.options.jpeg_get_out_colorspace() == ColorSpace::Luma
+            && self
+                .components
+                .first()
+                .is_some_and(|y| y.sample_ratio == SampleRatios::None)
+    }
+
     /// Set up-sampling routines in case an image is down sampled
     pub(crate) fn set_upsampling(&mut self) -> Result<(), DecodeErrors> {
         // no sampling, return early

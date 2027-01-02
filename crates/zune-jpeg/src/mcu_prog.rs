@@ -385,7 +385,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         };
         if self.is_interleaved
             && self.input_colorspace.num_components() > 1
-            && self.options.jpeg_get_out_colorspace().num_components() == 1
+            && self.copies_luma()
             && (self.info.sample_ratio == SampleRatios::V
                 || self.info.sample_ratio == SampleRatios::HV)
         {

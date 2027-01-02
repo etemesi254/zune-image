@@ -311,7 +311,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         }
         if self.is_interleaved
             && self.input_colorspace.num_components() > 1
-            && self.options.jpeg_get_out_colorspace().num_components() == 1
+            && self.copies_luma()
             && (self.info.sample_ratio == SampleRatios::V
                 || self.info.sample_ratio == SampleRatios::HV)
         {
@@ -2926,6 +2926,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                 Ok(())
             };
 
+        let copies_luma = self.copies_luma();
         let comps = &mut self.components[..];
 
         #[cfg(any(
@@ -3215,7 +3216,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             return Ok(());
         }
 
-        if self.is_interleaved && self.options.jpeg_get_out_colorspace() != ColorSpace::Luma {
+        if self.is_interleaved && !copies_luma {
             for comp in comps.iter_mut() {
                 upsample(
                     comp,
@@ -3335,7 +3336,7 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         &mut self, pixels: &mut [u8], output_stride: usize, width: usize, padded_width: usize,
         pixels_written: &mut usize, upsampler_scratch_space: &mut [i16]
     ) -> Result<(), DecodeErrors> {
-        if !self.is_interleaved || self.options.jpeg_get_out_colorspace() == ColorSpace::Luma {
+        if !self.is_interleaved || self.copies_luma() {
             return Ok(());
         }
         let is_vertically_sampled = self

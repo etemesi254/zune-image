@@ -15,7 +15,7 @@ use core::fmt;
 use zune_core::bytestream::ZByteReaderTrait;
 use zune_core::log::trace;
 
-use crate::components::{ComponentID, SampleRatios};
+use crate::components::SampleRatios;
 use crate::errors::DecodeErrors;
 use crate::huffman::HuffmanTable;
 use crate::JpegDecoder;
@@ -218,44 +218,6 @@ pub(crate) fn setup_component_params<T: ZByteReaderTrait>(
         component.y = y;
         // Use direct assignment (not *=) so this is idempotent on retry.
         component.width_stride = component.horizontal_sample * img.mcu_x * 8;
-    }
-    {
-        // Sampling factors are one thing that suck
-        // this fixes a specific problem with images like
-        //
-        // (2 2) None
-        // (2 1) H
-        // (2 1) H
-        //
-        // The images exist in the wild, the images are not meant to exist
-        // but they do, it's just an annoying horizontal sub-sampling that
-        // I don't know why it exists.
-        // But it does
-        // So we try to cope with that.
-        // I am not sure of how to explain how to fix it, but it involved a debugger
-        // and to much coke(the legal one)
-        //
-        // If this wasn't present, self.upsample_dest would have the wrong length
-        let mut handle_that_annoying_bug = false;
-
-        if let Some(y_component) = img
-            .components
-            .iter()
-            .find(|c| c.component_id == ComponentID::Y)
-        {
-            if y_component.horizontal_sample == 2 || y_component.vertical_sample == 2 {
-                handle_that_annoying_bug = true;
-            }
-        }
-        if handle_that_annoying_bug {
-            for comp in &mut img.components {
-                if (comp.component_id != ComponentID::Y)
-                    && (comp.horizontal_sample != 1 || comp.vertical_sample != 1)
-                {
-                    comp.fix_an_annoying_bug = 2;
-                }
-            }
-        }
     }
 
     // Abbreviated sequential JPEG streams (including MJPEG frames without an
